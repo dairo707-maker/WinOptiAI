@@ -222,4 +222,6 @@ def test_hardware_audit_smart_security_and_thermal_verification(monkeypatch: pyt
 def test_installer_iss_has_elevated_process_guard() -> None:
     iss = (Path(__file__).resolve().parents[1] / "packaging" / "installer.iss").read_text(encoding="utf-8")
     assert "PrepareToInstall" in iss
-    assert 'tasklist /FI "IMAGENAME eq WinOptiAI.exe"' in iss
+    # v0.6.11: detecta la app abierta (tambien elevada) por su mutex, sin tasklist ni taskkill.
+    assert "CheckForMutexes(AppInstanceMutex())" in iss
+    assert "CustomMessage('AppStillRunning')" in iss

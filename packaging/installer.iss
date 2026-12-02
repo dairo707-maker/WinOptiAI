@@ -77,6 +77,16 @@ en.LaunchNow=Launch {#MyAppName} now
 pt_br.LaunchNow=Executar {#MyAppName} agora
 pt.LaunchNow=Executar {#MyAppName} agora
 
+; v0.6.11: aviso cuando WinOptiAI sigue abierto (el instalador ya no cierra procesos a la fuerza).
+es.AppStillRunning=WinOptiAI sigue abierto, quiza como Administrador en la bandeja junto al reloj. Haga clic derecho en su icono y elija "Salir de WinOptiAI". Luego pulse Atras y Siguiente para continuar.
+en.AppStillRunning=WinOptiAI is still running, perhaps as Administrator in the system tray. Right-click its icon and choose "Salir de WinOptiAI". Then click Back and Next to continue.
+pt_br.AppStillRunning=O WinOptiAI ainda esta aberto, talvez como Administrador na bandeja do relogio. Clique com o botao direito no icone e escolha "Salir de WinOptiAI". Depois clique em Voltar e Avancar para continuar.
+pt.AppStillRunning=O WinOptiAI ainda esta aberto, talvez como Administrador na area de notificacao. Clique com o botao direito no icone e escolha "Salir de WinOptiAI". Depois clique em Retroceder e Seguinte para continuar.
+es.AppStillRunningUninstall=WinOptiAI sigue abierto. Cierrelo desde su icono junto al reloj (clic derecho, "Salir de WinOptiAI") y pulse Reintentar.
+en.AppStillRunningUninstall=WinOptiAI is still running. Close it from its tray icon (right-click, "Salir de WinOptiAI") and click Retry.
+pt_br.AppStillRunningUninstall=O WinOptiAI ainda esta aberto. Feche-o pelo icone na bandeja (botao direito, "Salir de WinOptiAI") e clique em Repetir.
+pt.AppStillRunningUninstall=O WinOptiAI ainda esta aberto. Feche-o pelo icone na area de notificacao (botao direito, "Salir de WinOptiAI") e clique em Repetir.
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"; GroupDescription: "{cm:ShortcutsGroup}"
 Name: "startmenuicon"; Description: "{cm:StartMenuIcon}"; GroupDescription: "{cm:ShortcutsGroup}"
@@ -113,15 +123,75 @@ Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent
 Type: filesandordirs; Name: "{app}\docs"
 
 [Code]
+{ v0.6.11: sin taskkill ni consolas ocultas (incidente Bitdefender ATC, 30/11/2026).
+  Antes el instalador mataba WinOptiAI.exe con "taskkill /F /T" y lo buscaba con
+  "cmd /c tasklist | find" en ventanas ocultas: patron tipico de malware y ademas cerraba la app
+  sin guardar. Ahora solo COMPRUEBA si la app sigue abierta mirando el mutex de instancia unica
+  (core/single_instance.py: "Local\WinOptiAI-" + 12 primeros hex de SHA1("WinOptiAI|<usuario>")),
+  espera a que se cierre sola (la actualizacion desde la app la cierra al abrir el instalador) y,
+  si sigue abierta, pide a la persona que la cierre. Nunca termina procesos. }
+
+const
+  WaitSilentMs = 45000;   { actualizacion desde la app: la app se esta cerrando sola }
+  WaitInteractiveMs = 3000;
+  PollMs = 500;
+
+function AppInstanceMutex(): String;
+var
+  UserName: String;
+begin
+  { Python: getpass.getuser() lee USERNAME en Windows; hashlib.sha1 sobre UTF-8. }
+  UserName := GetEnv('USERNAME');
+  if UserName = '' then
+    UserName := GetUserNameString();
+  Result := 'Local\WinOptiAI-' + Copy(GetSHA1OfString(Utf8Encode('WinOptiAI|' + UserName)), 1, 12);
+end;
+
+function AppIsRunning(): Boolean;
+begin
+  Result := CheckForMutexes(AppInstanceMutex());
+end;
+
+function WaitForAppToClose(TimeoutMs: Integer): Boolean;
+var
+  Waited: Integer;
+begin
+  Waited := 0;
+  while AppIsRunning() and (Waited < TimeoutMs) do
+  begin
+    Sleep(PollMs);
+    Waited := Waited + PollMs;
+  end;
+  Result := not AppIsRunning();
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  ResultCode: Integer;
+  TimeoutMs: Integer;
 begin
-  Exec('taskkill.exe', '/F /T /IM WinOptiAI.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(500);
-  Exec('cmd.exe', '/c tasklist /FI "IMAGENAME eq WinOptiAI.exe" | find /I "WinOptiAI.exe" >nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  if ResultCode = 0 then
-    Result := 'WinOptiAI sigue activo (probablemente ejecutandose como Administrador en la bandeja del reloj). Haga clic derecho en su icono junto al reloj -> "Salir de WinOptiAI", o ejecute este instalador como Administrador y vuelva a intentarlo.'
+  Result := '';
+  if WizardSilent() then
+    TimeoutMs := WaitSilentMs
   else
-    Result := '';
+    TimeoutMs := WaitInteractiveMs;
+  if not WaitForAppToClose(TimeoutMs) then
+    Result := CustomMessage('AppStillRunning');
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := True;
+  while AppIsRunning() do
+  begin
+    if UninstallSilent() then
+    begin
+      Result := WaitForAppToClose(WaitSilentMs);
+      Exit;
+    end;
+    if MsgBox(CustomMessage('AppStillRunningUninstall'), mbError, MB_RETRYCANCEL) = IDCANCEL then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
 end;

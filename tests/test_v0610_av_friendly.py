@@ -122,3 +122,23 @@ def test_backup_snapshots_are_pruned(tmp_path):
     left = [d.name for d in mgr.backups_dir.iterdir()]
     assert removed == 5 and sum(1 for n in left if n.endswith("_ai_boost")) == 20
     assert "20261130_150000_limpieza_temporales" in left
+
+
+def test_installer_never_kills_processes_or_hides_consoles():
+    """v0.6.11: el instalador ya no ejecuta taskkill/tasklist en consolas ocultas."""
+    iss = (Path(get_base_dir()) / "packaging" / "installer.iss").read_text(encoding="utf-8")
+    code = iss.split("[Code]")[1]
+    pascal = re.sub(r"\{.*?\}", "", code, flags=re.DOTALL)  # quita los comentarios { ... }
+    for forbidden in ("taskkill", "tasklist", "SW_HIDE", "cmd.exe", "powershell", "Exec("):
+        assert forbidden.lower() not in pascal.lower(), forbidden
+
+
+def test_installer_mutex_matches_single_instance_key():
+    """El mutex que revisa Inno es el mismo que crea core/single_instance.py."""
+    from winoptiai.core.single_instance import instance_key
+
+    iss = (Path(get_base_dir()) / "packaging" / "installer.iss").read_text(encoding="utf-8")
+    assert r"'Local\WinOptiAI-' + Copy(GetSHA1OfString(Utf8Encode('WinOptiAI|' + UserName)), 1, 12)" in iss
+    assert "GetEnv('USERNAME')" in iss
+    key = instance_key()
+    assert key.startswith("WinOptiAI-") and len(key) == len("WinOptiAI-") + 12

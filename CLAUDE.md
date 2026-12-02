@@ -41,6 +41,7 @@ Este archivo contiene el contexto operativo, arquitectonico y de diseno actual d
   - `EmptyWorkingSet` solo a `TRIM_ELIGIBLE_NAMES`, maximo `TRIM_MAX_PER_RUN` (12), y solo en AI Boost manual (el automatico `sre_auto` solo EcoQoS, sin copias). `prune_operation_snapshots("ai_boost", keep=20)`.
   - Standby: solo en proceso si la app ya es admin.
   - Actualizador: `_launch_setup_visible` + `build_setup_arguments` (/CLOSEAPPLICATIONS /RESTARTAPPLICATIONS); el .iss reabre la app con `skipifnotsilent`.
+  - Instalador (`installer.iss` `[Code]`, `v0.6.11`): NUNCA `taskkill`/`tasklist`/`Exec` con `SW_HIDE`. `PrepareToInstall` revisa el mutex de instancia unica (`AppInstanceMutex` = `Local\WinOptiAI-` + SHA1(`WinOptiAI|<USERNAME>`)[:12], igual que `single_instance.instance_key`), espera 45 s en silencioso / 3 s interactivo y, si sigue abierta, pide cerrarla desde la bandeja; `InitializeUninstall` hace lo mismo. Si cambia `instance_key`, cambiar tambien el .iss.
   - Build: el instalador empaqueta `dist\WinOptiAI\` (onedir, `--version-file` con CompanyName TRODAI); el portable onefile sigue aparte.
 - **Para que ningun antivirus lo marque, falta lo que no depende del codigo:** firma de codigo (opcion gratuita para open source: SignPath Foundation) y reportar el falso positivo a Bitdefender/Microsoft con el binario nuevo.
 
