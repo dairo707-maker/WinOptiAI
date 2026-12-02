@@ -1,0 +1,4 @@
+Verificacion v0.6.10 (Claude Code, 02/12/2026):
+- Incidente 30/11: Bitdefender ATC (Atc4.Detection) tras 3 AI Boost + Modo Enfoque; revirtio exe, config, notificaciones, copias, acceso directo y Run.
+- Prueba real con Bitdefender activo: onedir 2 min (arranque, auditoria, Windows Update) sin detecciones; instalada en el PC del propietario sin detecciones.
+- pytest: 230 aprobadas, 2 omitidas (capturas nativas). Build onedir + portable OK; prueba de humo sin detecciones de Bitdefender.
