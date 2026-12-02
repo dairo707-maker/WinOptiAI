@@ -56,23 +56,16 @@ class HardwareAuditReport:
 def _ps_json(script: str) -> dict:
     if not IS_WINDOWS:
         return {}
-    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    full_script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n" + script
-    encoded = base64.b64encode(full_script.encode("utf-16le")).decode("ascii")
+    # v0.6.10: script por stdin (ps_runner), sin -ExecutionPolicy Bypass ni -EncodedCommand
+    # (patrones que Bitdefender ATC asocia con malware; incidente 30/11/2026).
+    from ..core.ps_runner import run_ps
+
+    res = run_ps(script, timeout=25)
+    if res.returncode != 0 or not res.stdout.strip():
+        return {}
     try:
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=25,
-            creationflags=creation_flags,
-        )
-        if res.returncode != 0 or not res.stdout.strip():
-            return {}
         return json.loads(res.stdout)
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+    except json.JSONDecodeError:
         return {}
 
 

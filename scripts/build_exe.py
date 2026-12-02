@@ -240,6 +240,49 @@ def maybe_sign_binary(binary: Path) -> None:
     print(f"Firmado Authenticode OK: {binary.name}")
 
 
+def write_version_file(version: str, path: Path, original_name: str) -> Path:
+    """v0.6.10: recurso de version de Windows (editor, producto, descripcion, version).
+
+    Un .exe sin informacion de version ni editor es una de las senales que los antivirus usan para
+    desconfiar (WER mostraba 'version 0.0.0.0'). PyInstaller la incrusta con --version-file.
+    """
+    nums = [int(x) for x in (version.split(".") + ["0", "0", "0"])[:4] if x.isdigit()] + [0, 0, 0, 0]
+    v = tuple(nums[:4])
+    text = f"""VSVersionInfo(
+  ffi=FixedFileInfo(filevers={v}, prodvers={v}, mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[
+    StringFileInfo([StringTable('040904B0', [
+      StringStruct('CompanyName', 'TRODAI'),
+      StringStruct('FileDescription', 'WinOptiAI - optimizador de PC y almacenamiento'),
+      StringStruct('FileVersion', '{version}'),
+      StringStruct('InternalName', 'WinOptiAI'),
+      StringStruct('LegalCopyright', 'Copyright (c) 2026 TRODAI (Dairo). Licencia MIT.'),
+      StringStruct('OriginalFilename', '{original_name}'),
+      StringStruct('ProductName', 'WinOptiAI'),
+      StringStruct('ProductVersion', '{version}')])]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
+"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def clear_readonly_tree(path: Path) -> None:
+    """v0.6.10: OneDrive marca como solo lectura las carpetas sincronizadas de dist y PyInstaller no
+    puede borrarlas (Acceso denegado). Quitar la marca antes de reconstruir."""
+    import stat
+
+    if not path.exists():
+        return
+    for item in [path, *path.rglob("*")]:
+        try:
+            os.chmod(item, item.stat().st_mode | stat.S_IWRITE)
+        except OSError:
+            continue
+
+
 def run_pyinstaller(args: list[str]) -> None:
     # Ensure Python's own DLLs (libssl-3-x64.dll, libcrypto-3-x64.dll) precede external PATH tools like PHP
     env = os.environ.copy()
@@ -296,12 +339,41 @@ def main() -> int:
     work_dir = Path(os.environ.get("TEMP", str(BUILD))) / "winoptiai_pyi_build"
     work_dir.mkdir(parents=True, exist_ok=True)
 
+    common_data = [
+        "--paths", str(ROOT / "src"),
+        "--add-data", f"{ROOT / 'VERSION'};.",
+        "--add-data", f"{ASSETS / 'fonts'};assets/fonts",
+        "--add-data", f"{ASSETS / 'icons'};assets/icons",
+    ]
+
+    # 1a. v0.6.10: version INSTALADA en carpeta (onedir). No se desempaca en %TEMP%\_MEI en cada
+    # arranque (patron que Bitdefender ATC y otros antivirus vigilan) y abre mas rapido.
+    clear_readonly_tree(DIST / "WinOptiAI")
+    onedir_ver = write_version_file(version, BUILD / "version_winoptiai.txt", "WinOptiAI.exe")
+    run_pyinstaller(
+        [
+            "--onedir",
+            "--windowed",
+            "--name", "WinOptiAI",
+            "--icon", str(ico_path),
+            "--version-file", str(onedir_ver),
+            "--workpath", str(work_dir),
+            *common_data,
+            *qt_excludes,
+            str(entry_script),
+        ]
+    )
+    maybe_sign_binary(DIST / "WinOptiAI" / "WinOptiAI.exe")
+
+    # 1b. Portable de un solo archivo (para llevar en USB); el instalador ya no lo usa.
+    portable_ver = write_version_file(version, BUILD / "version_portable.txt", "WinOptiAI-Portable.exe")
     run_pyinstaller(
         [
             "--onefile",
             "--windowed",
             "--name", "WinOptiAI-Portable",
             "--icon", str(ico_path),
+            "--version-file", str(portable_ver),
             "--workpath", str(work_dir),
             "--paths", str(ROOT / "src"),
             "--add-data", f"{ROOT / 'VERSION'};.",

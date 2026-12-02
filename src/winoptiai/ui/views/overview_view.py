@@ -239,6 +239,9 @@ class OverviewView(QWidget):
         dot, btn, label = entry
         dot.set_tone(tone, self._theme_mode)
         btn.setText(f"{label}: {state_text}")
+        # v0.6.10: recalcular el ancho al cambiar el texto ("Termica: ALTA" quedaba recortado)
+        btn.setMinimumWidth(btn.sizeHint().width())
+        btn.updateGeometry()
 
     def attach_metrics(self, history: MetricsHistory, threshold_fn) -> None:
         """Conectar el historial local (lecturas siempre en la hebra de MetricsHistory)."""

@@ -1392,11 +1392,17 @@ class MainWindow(QMainWindow):
         self.processes_view.boost_btn.setEnabled(False)
         self._set_status("Optimizando Working Set y EcoQoS...")
 
+        manual = actor != "sre_auto"
+
         def _work(progress_cb=None) -> dict[str, float | int]:
-            snap = get_memory_snapshot()
-            self.backup_mgr.create_operation_snapshot("ai_boost", [snap])
+            # v0.6.10: el alivio automatico solo aplica EcoQoS (sin compactar procesos ajenos ni
+            # escribir copias cada pocos minutos: dejo 616 carpetas y alerto a Bitdefender ATC).
+            if manual:
+                snap = get_memory_snapshot()
+                self.backup_mgr.create_operation_snapshot("ai_boost", [snap])
+                self.backup_mgr.prune_operation_snapshots("ai_boost", keep=20)
             return run_ai_boost(
-                trim_heavy_apps=True,
+                trim_heavy_apps=manual,
                 apply_ecoqos=self.policy.config.auto_ecoqos_background_browsers,
                 progress_cb=progress_cb,
             )

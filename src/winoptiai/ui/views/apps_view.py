@@ -466,6 +466,20 @@ class AppsView(QWidget):
 
     def _confirm_apps_closed(self, targets: list[InstalledApp]) -> bool:
         """v0.6.4: con la app abierta el instalador falla o se queda esperando: pedir cerrarla antes."""
+        # v0.6.10: Visual C++/.NET los usa la propia WinOptiAI (y casi todos los programas). Caso real
+        # 30/11: al reemplazarlos con la app abierta, WinOptiAI se cerro (0xC0000005 en python311.dll).
+        runtimes = [a for a in targets if any(k in (a.name or "").lower() for k in ("visual c++", ".net", "desktop runtime"))]
+        if runtimes:
+            names = ", ".join(a.name for a in runtimes[:3])
+            ans = QMessageBox.question(
+                self,
+                "Componente compartido de Windows",
+                f"{names} lo usan WinOptiAI y muchos otros programas.\n\n"
+                "Para evitar cierres inesperados, guarda tu trabajo: al terminar la actualizacion conviene "
+                "reiniciar el equipo (o al menos cerrar y abrir WinOptiAI). Continuar?",
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return False
         open_apps = [(a, procs) for a in targets if (procs := running_app_processes(a))]
         if not open_apps:
             return True

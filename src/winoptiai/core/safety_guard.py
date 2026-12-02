@@ -1008,6 +1008,26 @@ class PreOpBackupManager:
             pass
         return bdir
 
+    def prune_operation_snapshots(self, operation: str, keep: int = 20) -> int:
+        """v0.6.10: conservar solo las ultimas ``keep`` copias de una operacion repetitiva."""
+        import shutil as _sh
+
+        root = getattr(self, "backups_dir", None)
+        if root is None or not Path(root).exists():
+            return 0
+        dirs = sorted(
+            (d for d in Path(root).iterdir() if d.is_dir() and d.name.endswith(f"_{operation}")),
+            key=lambda d: d.name,
+        )
+        removed = 0
+        for d in dirs[: max(0, len(dirs) - keep)]:
+            try:
+                _sh.rmtree(d)
+                removed += 1
+            except OSError:
+                continue
+        return removed
+
     def create_operation_snapshot(self, operation: str, items: list[dict]) -> Path:
         """Persist a JSON rollback/audit manifest of affected targets prior to execution."""
         bdir = self._stamp_dir(operation)

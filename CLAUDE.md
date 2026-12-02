@@ -1,6 +1,6 @@
 # CLAUDE.md — Contexto de Ingenieria para Agentes (Claude Code / Antigravity / Codex)
 
-Este archivo contiene el contexto operativo, arquitectonico y de diseno actual de **WinOptiAI · by TRODAI** (`v0.6.9`, publicada en GitHub) para garantizar continuidad exacta entre sesiones de agentes y desarrolladores.
+Este archivo contiene el contexto operativo, arquitectonico y de diseno actual de **WinOptiAI · by TRODAI** (`v0.6.10`, publicada en GitHub tras el incidente Bitdefender) para garantizar continuidad exacta entre sesiones de agentes y desarrolladores.
 
 ## Perfil del Proyecto y Propietario
 
@@ -31,6 +31,18 @@ Este archivo contiene el contexto operativo, arquitectonico y de diseno actual d
    - **Monitoreo con historial (`v0.5.8`–`v0.6.1`):** `core/metrics_history.py` guarda 1 punto/min (promedio de lecturas de 2 s via `MinuteAggregator`) en `%LOCALAPPDATA%\WinOptiAI\metrics.sqlite` (retencion 7 dias) usando una hebra unica (`MetricsHistory.submit`, FIFO: escribir y luego recargar). `ui/history_charts.py` dibuja con QPainter (`TimeSeriesChart`, `FreedSpaceChart`, `_FreedLegend`, `SystemGaugesWidget` 2x2) con margenes dinamicos via `QFontMetrics` para no recortar ejes Y ni leyendas. Desde `v0.6.0`, `Resumen` va sin `QScrollArea` para caber limpio en `980x650`.
    - **Instancia unica (`v0.5.8` / `v0.6.2`, `core/single_instance.py`):** mutex `Local\WinOptiAI-<hash>` antes del crash guard; la segunda copia avisa por `QLocalSocket` y termina (tambien rechaza arranque duplicado en `ERROR_ACCESS_DENIED`). `--elevated-relaunch` espera 30 s al mutex y usa `run_elevated_command(..., track=False, directory=...)` para que `_shutdown_everything` no mate la nueva instancia elevada (`v0.6.2`). Causa de los AI Boost duplicados del 16/11: dos procesos abiertos.
    - **Modo Arbol (`v0.5.4`):** pestanas `Mapa jerarquico` (treemap squarified propio en `ui/treemap.py`, opaco con paleta por categoria, 2 niveles, clic = entrar, doble clic = Explorador, breadcrumbs clickables), `Carpetas y formatos` y `Archivos mas pesados` (top 100 global o agrupado por extension, filtro por categoria/extension, doble clic = Explorador con el archivo seleccionado). El analizador guarda solo tops acotados (60 subcarpetas por nivel, 30 archivos por extension, 100 global) para no inflar RAM.
+
+## v0.6.10 — INCIDENTE BITDEFENDER ATC (30/11/2026) y reglas antivirus (Claude Code; release publicado)
+
+- **Que paso:** a las 14:38 Bitdefender ATC (`Atc4.Detection`, comportamiento, no firma) marco `WinOptiAI.exe` (onefile sin firma) justo despues de 3 AI Boost seguidos y Modo Enfoque, y revirtio TODO lo creado por el proceso: `_MEI` en %TEMP%, `config.json`, `notifications.json`, `session_lock.json`, copias de `Backups`, acceso directo del menu Inicio y `Run\WinOptiAI`; el .exe quedo bloqueado ("Acceso denegado"). Aparte, a las 11:44 la app se cerro (0xC0000005 en python311.dll) al actualizar Visual C++ con ella abierta.
+- **REGLAS INVIOLABLES (verificadas por `tests/test_v0610_av_friendly.py`):**
+  - Todo PowerShell pasa por `core/ps_runner.run_ps` (script legible en `-Command`). PROHIBIDO: `-EncodedCommand`, `-ExecutionPolicy Bypass`, `-WindowStyle Hidden`, `Add-Type -TypeDefinition`/`DllImport` desde PowerShell, `vssadmin`, `taskkill`, `Set-MpPreference`.
+  - Nunca bajar prioridad de disco (ionice) de procesos ajenos; EcoQoS solo a `ECOQOS_ELIGIBLE_NAMES`.
+  - `EmptyWorkingSet` solo a `TRIM_ELIGIBLE_NAMES`, maximo `TRIM_MAX_PER_RUN` (12), y solo en AI Boost manual (el automatico `sre_auto` solo EcoQoS, sin copias). `prune_operation_snapshots("ai_boost", keep=20)`.
+  - Standby: solo en proceso si la app ya es admin.
+  - Actualizador: `_launch_setup_visible` + `build_setup_arguments` (/CLOSEAPPLICATIONS /RESTARTAPPLICATIONS); el .iss reabre la app con `skipifnotsilent`.
+  - Build: el instalador empaqueta `dist\WinOptiAI\` (onedir, `--version-file` con CompanyName TRODAI); el portable onefile sigue aparte.
+- **Para que ningun antivirus lo marque, falta lo que no depende del codigo:** firma de codigo (opcion gratuita para open source: SignPath Foundation) y reportar el falso positivo a Bitdefender/Microsoft con el binario nuevo.
 
 ## Cambios Consolidados v0.6.9 (28/11/2026, Claude Code; release v0.6.9 publicado)
 
@@ -169,7 +181,7 @@ uv run --no-sync python scripts/build_exe.py
 ## Convenciones de Git, Versionado y Notas
 
 - Rama principal: `main`.
-- Version unica en `VERSION` (actualmente `0.6.9`), sincronizada con `pyproject.toml`, `packaging/installer.iss`, `tests/test_sre_and_hardware.py` y `CHANGELOG.md`.
+- Version unica en `VERSION` (actualmente `0.6.10`), sincronizada con `pyproject.toml`, `packaging/installer.iss`, `tests/test_sre_and_hardware.py` y `CHANGELOG.md`.
 - En Windows con `gh release create`, escribir notas en archivo temporal y pasar `--notes-file`.
 - Usar commits semanticos descriptivos en espanol (`feat(core): ...`, `fix(ui): ...`, `docs: ...`).
 - Adjuntar `git notes` tecnicas con contexto de verificacion a los commits principales (`git log --show-notes`, `git push origin main "refs/notes/*"`).

@@ -577,7 +577,7 @@ def interpret_temperature_probe(data: dict | None, launcher_stderr: str = "") ->
 def probe_elevated_temperatures() -> tuple[float | None, float | None, str]:
     """Lectura puntual de temperatura ACPI (CPU) y S.M.A.R.T. (NVMe/SSD) con permisos de administrador.
 
-    v0.6.5: el script va codificado (-EncodedCommand; antes la PowerShell externa borraba $cpu, $tz...
+    v0.6.5: antes la PowerShell externa borraba $cpu, $tz... (se uso -EncodedCommand; desde v0.6.10 ya no)
     y se informaba 'UAC cancelada' aunque se aceptara). El resultado vuelve por el codigo de salida
     (via UAC) o por stdout (si la app ya es administradora): ningun proceso elevado escribe archivos.
     """
@@ -585,36 +585,32 @@ def probe_elevated_temperatures() -> tuple[float | None, float | None, str]:
         return None, None, "Solo Windows"
     from .win32_bridge import is_user_admin
 
-    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    stderr_txt = ""
+    from .ps_runner import ps_single_quote, run_ps
+
+    # v0.6.10 (incidente Bitdefender): sin -EncodedCommand ni ventanas ocultas. El script viaja
+    # legible por stdin; el proceso elevado recibe el script en texto plano y se ve minimizado.
     data: dict | None = None
-    try:
-        if is_user_admin():
-            cmd = ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
-                   _encode_ps(build_temperature_probe_script("stdout"))]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, creationflags=no_window)
-            try:
-                parsed = json.loads((res.stdout or "").strip() or "null")
-                data = parsed if isinstance(parsed, dict) else None
-            except json.JSONDecodeError:
-                data = None
-        else:
-            encoded = _encode_ps(build_temperature_probe_script("exit"))
-            launcher = (
-                "$ProgressPreference='SilentlyContinue'; "
-                "$p=Start-Process -FilePath powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru "
-                f"-ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'; "
-                "if($p){ [Console]::Out.Write($p.ExitCode) }"
-            )
-            cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command", launcher]
-            res = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=TEMP_PROBE_UAC_WAIT_S, creationflags=no_window
-            )
-            out = (res.stdout or "").strip()
-            data = decode_probe_exit_code(int(out)) if out.lstrip("-").isdigit() else None
-        stderr_txt = (res.stderr or "").strip()
-    except subprocess.TimeoutExpired:
-        stderr_txt = ""
-    except OSError as exc:
-        return None, None, f"Error leyendo sensores: {exc}"
-    return interpret_temperature_probe(data, stderr_txt)
+    if is_user_admin():
+        res = run_ps(build_temperature_probe_script("stdout"), timeout=60)
+        try:
+            parsed = json.loads((res.stdout or "").strip() or "null")
+            data = parsed if isinstance(parsed, dict) else None
+        except json.JSONDecodeError:
+            data = None
+    else:
+        inner = build_temperature_probe_script("exit")
+        if '"' in inner:
+            return None, None, "Error interno: el script de sensores no puede contener comillas dobles."
+        launcher = (
+            "$ProgressPreference='SilentlyContinue'\n"
+            "$a = '-NoLogo -NoProfile -NonInteractive -Command \"' + "
+            f"{ps_single_quote(inner)} + '\"'\n"
+            "$p = Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Minimized -Wait -PassThru -ArgumentList $a\n"
+            "if ($p) { [Console]::Out.Write($p.ExitCode) }"
+        )
+        res = run_ps(launcher, timeout=TEMP_PROBE_UAC_WAIT_S)
+        out = (res.stdout or "").strip()
+        data = decode_probe_exit_code(int(out)) if out.lstrip("-").isdigit() else None
+    if res.returncode == -3:
+        return None, None, f"Error leyendo sensores: {res.stderr}"
+    return interpret_temperature_probe(data, "" if res.returncode == -2 else (res.stderr or "").strip())

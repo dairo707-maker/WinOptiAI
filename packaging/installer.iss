@@ -1,13 +1,14 @@
 ; Inno Setup 6 script for WinOptiAI — Multilingual Dual-Mode Windows Installer Wizard
 #ifndef MyAppVersion
-  #define MyAppVersion "0.6.9"
+  #define MyAppVersion "0.6.10"
 #endif
 
 #define MyAppName "WinOptiAI"
 #define MyAppPublisher "TRODAI (Dairo · dairo707-maker) - WinOptiAI Open Source"
 #define MyAppURL "https://github.com/dairo707-maker/WinOptiAI"
 #define MyAppExeName "WinOptiAI.exe"
-#define SourcePortableExe "..\dist\WinOptiAI-Portable.exe"
+; v0.6.10: se instala la compilacion en carpeta (onedir), no el portable de un solo archivo.
+#define SourceAppDir "..\dist\WinOptiAI"
 
 [Setup]
 AppId={{8F9D4A1C-3E2B-49A7-9C5D-7F120A98B31E}
@@ -82,7 +83,7 @@ Name: "startmenuicon"; Description: "{cm:StartMenuIcon}"; GroupDescription: "{cm
 Name: "autostart"; Description: "{cm:AutoStartTask}"; GroupDescription: "{cm:SreGroup}"; Flags: unchecked
 
 [Files]
-Source: "{#SourcePortableExe}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
+Source: "{#SourceAppDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -105,6 +106,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ; v0.6.1: refrescar la cache de iconos de Windows para que barra de tareas e Inicio muestren el icono nuevo.
 Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden skipifdoesntexist
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent
+; v0.6.10: tras una actualizacion silenciosa desde la app, volver a abrir WinOptiAI (sin .cmd puente).
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\docs"

@@ -148,6 +148,7 @@ class ProcessesView(QWidget):
         self.manual_io_btn.setToolTip(TOOLTIPS["proc_iolow_manual"])
         self.manual_io_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.manual_io_btn.clicked.connect(self._toggle_selected_io_low)
+        self.manual_io_btn.setVisible(False)  # v0.6.10: desactivado (compatibilidad con antivirus)
         sre_layout.addWidget(self.manual_io_btn)
 
         self.refresh_btn = QPushButton("Actualizar")
@@ -498,11 +499,9 @@ class ProcessesView(QWidget):
                     self._toggle_selected_ecoqos,
                     True,
                 ))
-                extras_list.append((
-                    "Prioridad E/S Normal" if ent.io_low else "Prioridad E/S Baja",
-                    self._toggle_selected_io_low,
-                    True,
-                ))
+                # v0.6.10: solo se ofrece RESTAURAR la prioridad de disco (bajarla en otros programas
+                # se desactivo por el incidente Bitdefender ATC).
+                extras_list.append(("Prioridad E/S Normal", self._toggle_selected_io_low, bool(ent.io_low)))
         extras_list.extend([
             ("Abrir ubicacion del archivo", lambda: reveal_in_explorer(exe), bool(exe)),
             ("Copiar nombre", lambda: copy_text(name_item.text() if name_item else ""), name_item is not None),

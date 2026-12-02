@@ -161,7 +161,8 @@ def test_io_priority_manual_controls_standby_and_focus_mode() -> None:
     ok_sys, reason_sys = apply_manual_process_ecoqos(999999, "csrss.exe", True)
     assert not ok_sys and "protegido" in reason_sys.lower()
     ok_ai, reason_ai = apply_manual_process_io_priority(999999, "claude.exe", True)
-    assert not ok_ai and "protegida" in reason_ai.lower()
+    # v0.6.10: bajar la prioridad de disco de otros programas se desactivo (incidente Bitdefender)
+    assert not ok_ai and "antivirus" in reason_ai.lower()
     ok_inst, _ = apply_manual_process_ecoqos(999999, "WinOptiAI-Setup.exe", True)
     assert not ok_inst
 

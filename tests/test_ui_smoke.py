@@ -14,7 +14,9 @@ from winoptiai.ui.main_window import MainWindow
 from winoptiai.ui.theme import build_obsidian_qss, register_embedded_fonts
 
 
-def test_ui_instantiation_themes_sorting_and_about() -> None:
+def test_ui_instantiation_themes_sorting_and_about(tmp_path, monkeypatch) -> None:
+    # v0.6.10: carpeta de datos aislada (antes escribia en el %LOCALAPPDATA% real del equipo)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
 

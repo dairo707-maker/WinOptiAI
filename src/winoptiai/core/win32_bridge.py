@@ -402,33 +402,13 @@ def purge_standby_memory_list(allow_uac: bool = False) -> tuple[bool, str]:
     if not IS_WINDOWS:
         return False, "Solo compatible con Windows"
     if not is_user_admin():
-        if not allow_uac:
-            return False, "Requiere Administrador (UAC) para depurar la lista Standby."
-        import base64
-
-        cs = (
-            "using System; using System.Runtime.InteropServices; "
-            "public class WinOptiMem { "
-            "[DllImport(\"ntdll.dll\")] public static extern int NtSetSystemInformation(int c, ref int d, int l); "
-            "[DllImport(\"advapi32.dll\", SetLastError=true)] static extern bool OpenProcessToken(IntPtr h, uint a, out IntPtr t); "
-            "[DllImport(\"advapi32.dll\", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool LookupPrivilegeValue(string s, string n, out long l); "
-            "[DllImport(\"advapi32.dll\", SetLastError=true)] static extern bool AdjustTokenPrivileges(IntPtr t, bool d, ref TP n, int bl, IntPtr p, IntPtr rl); "
-            "[StructLayout(LayoutKind.Sequential, Pack=1)] struct TP { public int C; public long L; public int A; } "
-            "public static int Purge() { "
-            "IntPtr t; if (!OpenProcessToken(System.Diagnostics.Process.GetCurrentProcess().Handle, 0x28, out t)) return -1; "
-            "long l; if (!LookupPrivilegeValue(null, \"SeProfileSingleProcessPrivilege\", out l)) return -2; "
-            "TP tp = new TP { C=1, L=l, A=2 }; AdjustTokenPrivileges(t, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero); "
-            "int cmd = 4; return NtSetSystemInformation(80, ref cmd, 4); } }"
+        # v0.6.10 (incidente Bitdefender 30/11): antes se lanzaba una PowerShell OCULTA que compilaba
+        # C# con llamadas a ntdll (patron de malware "fileless"). Ahora solo se hace dentro de la
+        # propia app cuando ya es administradora ("Elevar Admin").
+        return False, (
+            "Purgar la memoria Standby requiere ejecutar WinOptiAI como administrador: usa 'Elevar Admin' "
+            "y vuelve a pulsar el boton."
         )
-        ps_cmd = (
-            f"Add-Type -TypeDefinition '{cs}'; "
-            "$rc = [WinOptiMem]::Purge(); if ($rc -eq 0) { exit 0 } else { exit 2 }"
-        )
-        enc = base64.b64encode(ps_cmd.encode("utf-16le")).decode("ascii")
-        ok = run_elevated_command("powershell.exe", f"-NoProfile -WindowStyle Hidden -EncodedCommand {enc}", track=False)
-        if ok:
-            return True, "Solicitud UAC de depuracion Standby lanzada."
-        return False, "Autorizacion UAC cancelada."
 
     if not _enable_token_privilege("SeProfileSingleProcessPrivilege"):
         return False, "No se pudo habilitar SeProfileSingleProcessPrivilege."

@@ -90,17 +90,13 @@ def check_pending_driver_updates(timeout: float = 120.0) -> tuple[list[DriverUpd
     """Busca controladores/firmware pendientes en Windows Update (sin UAC, ~15 s)."""
     if not IS_WINDOWS:
         return [], "Solo Windows"
-    encoded = base64.b64encode(_PS_SEARCH.encode("utf-16-le")).decode("ascii")
-    try:
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except subprocess.TimeoutExpired:
+    from ..core.ps_runner import run_ps  # v0.6.10: stdin, sin -EncodedCommand
+
+    res = run_ps(_PS_SEARCH, timeout=timeout)
+    if res.returncode == -2:
         return [], "Windows Update tardo demasiado en responder (revisa tu conexion)"
-    except OSError as exc:
-        return [], f"No se pudo consultar Windows Update: {exc}"
+    if res.returncode == -3:
+        return [], f"No se pudo consultar Windows Update: {res.stderr}"
     return parse_driver_search(res.stdout)
 
 

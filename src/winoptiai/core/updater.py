@@ -207,71 +207,32 @@ def detect_installed_dir() -> Path:
     return Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "Programs" / "WinOptiAI"
 
 
-def build_detached_update_script(
-    setup_path: Path,
-    install_dir: Path,
-    log_path: Path,
-) -> str:
-    """Build an independent .cmd bridge script that clears PyInstaller _MEI env vars, installs, and relaunches."""
-    exe_path = install_dir / "WinOptiAI.exe"
-    bridge_log = log_path.with_name("bridge.log")
+def build_setup_arguments(install_dir: Path, log_path: Path) -> str:
+    """v0.6.10: argumentos del instalador oficial para actualizar (visible, cierre ordenado)."""
     return (
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        'set "_MEIPASS="\r\n'
-        'set "_MEIPASS2="\r\n'
-        'set "_PYI_ARCHIVE_FILE="\r\n'
-        'set "_PYI_APPLICATION_HOME_DIR="\r\n'
-        'set "_PYI_PARENT_PROCESS_LEVEL="\r\n'
-        'set "_PYI_SPLASH_IPC="\r\n'
-        f'echo [%DATE% %TIME%] Bridge started > "{bridge_log}"\r\n'
-        "ping -n 3 127.0.0.1 >nul\r\n"
-        f'taskkill /F /T /IM WinOptiAI.exe >> "{bridge_log}" 2>&1\r\n'
-        "ping -n 2 127.0.0.1 >nul\r\n"
-        f'"{setup_path}" /SP- /SILENT /CURRENTUSER /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS '
-        f'/DIR="{install_dir}" /LOG="{log_path}"\r\n'
-        "set RC=%ERRORLEVEL%\r\n"
-        f'echo [%DATE% %TIME%] Setup exit=%RC% >> "{bridge_log}"\r\n'
-        "if NOT %RC%==0 (\r\n"
-        '    powershell -NoProfile -Command "Add-Type -AssemblyName PresentationFramework; '
-        f"[System.Windows.MessageBox]::Show('Error al instalar actualizacion (codigo ' + $env:RC + '). Revise: {bridge_log}', 'WinOptiAI Updater', 'OK', 'Error')\" >nul 2>&1\r\n"
-        "    exit /b %RC%\r\n"
-        ")\r\n"
-        "ping -n 2 127.0.0.1 >nul\r\n"
-        f'if exist "{exe_path}" (\r\n'
-        f'    start "" /D "{install_dir}" "{exe_path}"\r\n'
-        ")\r\n"
+        f'/SP- /SILENT /CURRENTUSER /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS '
+        f'/DIR="{install_dir}" /LOG="{log_path}"'
     )
 
 
-def _launch_detached_cmd(cmd_script: Path, work_dir: Path) -> bool:
-    """Launch bridge script completely detached from parent PyInstaller Job Object via ShellExecuteW."""
+def _launch_setup_visible(setup_path: Path, args: str, work_dir: Path) -> bool:
+    """Abre el instalador verificado de forma VISIBLE (sin .cmd oculto ni taskkill /F).
+
+    v0.6.10 (incidente Bitdefender 30/11/2026): un .cmd oculto que mata la app y ejecuta un .exe
+    recien descargado es el patron tipico de un 'dropper'. Ahora se abre el instalador oficial con
+    su ventana de progreso; Inno Setup cierra WinOptiAI con el Restart Manager y la vuelve a abrir.
+    """
     if os.name != "nt":
         return False
     pyi_keys = (
-        "_MEIPASS",
-        "_MEIPASS2",
-        "_PYI_ARCHIVE_FILE",
-        "_PYI_APPLICATION_HOME_DIR",
-        "_PYI_PARENT_PROCESS_LEVEL",
-        "_PYI_SPLASH_IPC",
+        "_MEIPASS", "_MEIPASS2", "_PYI_ARCHIVE_FILE", "_PYI_APPLICATION_HOME_DIR",
+        "_PYI_PARENT_PROCESS_LEVEL", "_PYI_SPLASH_IPC",
     )
     saved = {k: os.environ.pop(k) for k in pyi_keys if k in os.environ}
     try:
-        # v0.5.9: el puente del actualizador debe sobrevivir al cierre total de procesos de la app.
         from .win32_bridge import shell_open_protected
 
-        if shell_open_protected("cmd.exe", f'/c "{cmd_script}"', str(work_dir), 0):
-            return True
-        rc = ctypes.windll.shell32.ShellExecuteW(
-            None,
-            "open",
-            "cmd.exe",
-            f'/c "{cmd_script}"',
-            str(work_dir),
-            0,
-        )
-        return int(rc) > 32
+        return bool(shell_open_protected(str(setup_path), args, str(work_dir), 1))
     finally:
         os.environ.update(saved)
 
@@ -310,17 +271,14 @@ def download_and_launch_update(
             return False, "Actualizacion solo soportada en Windows."
 
         if progress_cb:
-            progress_cb(96, "Iniciando proceso puente de instalacion independiente...")
+            progress_cb(96, "Abriendo el instalador oficial verificado...")
         install_dir = detect_installed_dir()
-        bridge_cmd.write_text(
-            build_detached_update_script(setup_path, install_dir, log_path),
-            encoding="utf-8",
-        )
-        if not _launch_detached_cmd(bridge_cmd, dl_dir):
-            return False, "No se pudo iniciar el proceso puente de actualizacion."
+        bridge_cmd.unlink(missing_ok=True)  # puente .cmd de versiones anteriores
+        if not _launch_setup_visible(setup_path, build_setup_arguments(install_dir, log_path), dl_dir):
+            return False, "No se pudo abrir el instalador de la actualizacion."
 
         if progress_cb:
-            progress_cb(100, "Instalador lanzado en proceso separado. Reiniciando...")
-        return True, "Actualizador independiente iniciado. WinOptiAI se cerrara y reabrira actualizado."
+            progress_cb(100, "Instalador abierto. WinOptiAI se cerrara y volvera a abrirse actualizado.")
+        return True, "Instalador oficial abierto: WinOptiAI se cerrara y volvera a abrirse actualizado."
     except (OSError, urllib.error.URLError, TimeoutError) as exc:
         return False, f"Fallo al descargar la actualizacion: {exc}"

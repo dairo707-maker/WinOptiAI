@@ -80,16 +80,9 @@ class VolumeInfo:
 
 
 def _run_ps(script: str, timeout: float = 60.0) -> str:
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    try:
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        return res.stdout or ""
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
+    from ..core.ps_runner import run_ps  # v0.6.10: stdin, sin -EncodedCommand
+
+    return run_ps(script, timeout=timeout).stdout
 
 
 def parse_volumes(raw: str) -> list[VolumeInfo]:
@@ -185,8 +178,9 @@ def system_space_items() -> list[SpaceItem]:
         ),
         SpaceItem(
             "restore", "Puntos de restauracion", 0,
-            "Limita su espacio al 5 % del disco: Windows borra solo los mas antiguos y conserva los recientes.",
-            "Limitar al 5 % (UAC)",
+            "Abre 'Proteccion del sistema' de Windows: en Configurar puedes ajustar cuanto espacio usan "
+            "(Windows borra solo los mas antiguos). WinOptiAI no toca las instantaneas de volumen.",
+            "Abrir Proteccion del sistema",
         ),
     ]
     if hib:
@@ -220,8 +214,14 @@ def run_space_action(key: str) -> tuple[bool, str]:
         )
         return ok, ("Limpieza de componentes en curso (puede tardar varios minutos)." if ok else "Operacion cancelada (UAC).")
     if key == "restore":
-        ok = run_elevated_command("cmd.exe", "/c vssadmin resize shadowstorage /for=C: /on=C: /maxsize=5% & pause")
-        return ok, ("Espacio de puntos de restauracion limitado al 5 %." if ok else "Operacion cancelada (UAC).")
+        # v0.6.10: manipular instantaneas (vssadmin) es un indicador clasico de ransomware para los
+        # antivirus; se abre el panel oficial de Windows y la persona ajusta el espacio ahi.
+        import ctypes
+
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "open", "SystemPropertiesProtection.exe", None, None, 1)
+        ok = int(rc) > 32
+        return ok, ("Se abrio 'Proteccion del sistema': pulsa Configurar para ajustar el espacio." if ok
+                    else "No se pudo abrir 'Proteccion del sistema'.")
     if key == "hiber_off":
         ok = run_elevated_command("powercfg.exe", "/hibernate off", track=False)
         return ok, ("Hibernacion desactivada: hiberfil.sys se borra en unos segundos." if ok else "Operacion cancelada (UAC).")

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from winoptiai.core.notifications import NotificationCenter, PeriodicAdvisor
-from winoptiai.core.updater import build_detached_update_script, detect_installed_dir
+from winoptiai.core.updater import build_setup_arguments, detect_installed_dir
 from winoptiai.storage.duplicate_finder import find_duplicates
 from winoptiai.storage.junk_scanner import JunkTarget, scan_junk_targets
 from winoptiai.storage.tree_analyzer import analyze_storage_hierarchy
@@ -89,18 +89,12 @@ def test_progress_callbacks_on_engines(tmp_path: Path) -> None:
     assert junk_pcts[-1] == 100
 
 
-def test_detached_updater_script_generation(tmp_path: Path) -> None:
-    setup = tmp_path / "WinOptiAI-Setup.exe"
+def test_updater_opens_official_installer_without_cmd_bridge(tmp_path: Path) -> None:
+    # v0.6.10 (incidente Bitdefender): sin .cmd oculto ni taskkill /F; el instalador cierra y reabre.
     inst = Path(r"D:\Custom\WinOptiAI")
-    log = tmp_path / "install.log"
-    script = build_detached_update_script(setup, inst, log)
-    assert "chcp 65001 >nul" in script
-    assert 'set "_MEIPASS2="' in script
-    assert 'set "_PYI_APPLICATION_HOME_DIR="' in script
-    assert "ping -n 3 127.0.0.1" in script
-    assert "taskkill /F /T /IM WinOptiAI.exe" in script
-    assert "/SILENT /CURRENTUSER /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS" in script
-    assert str(inst) in script
+    args = build_setup_arguments(inst, tmp_path / "install.log")
+    assert "/SILENT /CURRENTUSER /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS" in args
+    assert str(inst) in args and "taskkill" not in args
     assert detect_installed_dir() is not None
 
 

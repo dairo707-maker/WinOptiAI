@@ -83,6 +83,16 @@ def is_installer_process_name(name: str) -> bool:
     return any(m in low for m in _INSTALLER_NAME_MARKERS)
 
 
+# v0.6.10: unicas apps cuya memoria inactiva se compacta (navegadores y apps de chat/Electron).
+TRIM_ELIGIBLE_NAMES: frozenset[str] = frozenset(
+    {
+        "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe",
+        "teams.exe", "ms-teams.exe", "slack.exe", "discord.exe", "spotify.exe", "whatsapp.exe",
+        "whatsapp.root.exe", "telegram.exe", "zoom.exe",
+    }
+)
+TRIM_MAX_PER_RUN = 12
+
 ZOMBIE_AI_WORKER_NAMES: frozenset[str] = frozenset(
     {
         "node.exe",
@@ -170,7 +180,12 @@ def apply_manual_process_ecoqos(pid: int, name: str, enable: bool) -> tuple[bool
 
 
 def apply_manual_process_io_priority(pid: int, name: str, low: bool) -> tuple[bool, str]:
-    """Manually throttle or restore disk I/O priority (IOPRIO_VERYLOW vs NORMAL) for a PID."""
+    """Manually throttle or restore disk I/O priority (IOPRIO_VERYLOW vs NORMAL) for a PID.
+
+    v0.6.10: desactivado (incidente Bitdefender ATC 30/11/2026). Solo se permite RESTAURAR a normal.
+    """
+    if low:
+        return False, "Bajar la prioridad de disco de otros programas se desactivo para no activar antivirus."
     reason = is_protected_or_agent(pid, name, respect_foreground=False) if low else ""
     if reason:
         return False, reason
@@ -343,8 +358,15 @@ def run_ai_boost(
                 if set_process_ecoqos(pid, enable=True):
                     ecoqos_count += 1
 
-            # Compact inactive working-set pages on heavy background & Electron apps
-            if trim_heavy_apps and ram_mb >= min_ram_mb_to_trim:
+            # v0.6.10: compactar SOLO apps conocidas de segundo plano (navegadores, chat) y como mucho
+            # TRIM_MAX_PER_RUN por pasada. Antes se tocaban todos los procesos grandes en cada boost
+            # automatico y Bitdefender ATC lo trato como manipulacion masiva de procesos.
+            if (
+                trim_heavy_apps
+                and ram_mb >= min_ram_mb_to_trim
+                and name in TRIM_ELIGIBLE_NAMES
+                and trimmed_count < TRIM_MAX_PER_RUN
+            ):
                 if trim_process_working_set(pid):
                     trimmed_count += 1
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
@@ -401,8 +423,8 @@ class FocusModeManager:
                 if set_process_ecoqos(pid, enable=True):
                     self._ecoqos_pids.add(pid)
                     _MANUAL_ECOQOS_PIDS.add(pid)
-                if not get_process_io_low(pid) and set_process_io_priority(pid, low=True):
-                    self._iolow_pids.add(pid)
+                # v0.6.10: ya NO se baja la prioridad de disco de procesos ajenos (Bitdefender ATC lo
+                # trato como manipulacion de procesos). EcoQoS es el modo Eficiencia oficial de Windows.
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
         awake_ok = set_focus_keep_awake(True)

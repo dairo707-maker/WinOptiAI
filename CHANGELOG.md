@@ -2,6 +2,21 @@
 
 Todos los cambios notables de **WinOptiAI** se documentan en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.6.10] - 2026-11-30
+
+### Seguridad y compatibilidad con antivirus (incidente Bitdefender 30/11/2026)
+Bitdefender (Advanced Threat Control) detecto a WinOptiAI por su comportamiento y revirtio lo que habia creado. Se eliminaron todos los patrones que los antivirus asocian con malware:
+- **PowerShell sin disfraces:** un solo ejecutor (`core/ps_runner.py`) con el script legible; nunca `-EncodedCommand`, `-ExecutionPolicy Bypass` ni ventanas ocultas.
+- **Purgar memoria Standby** ya no lanza una PowerShell oculta que compilaba C#: se hace dentro de la app cuando es administradora ("Elevar Admin").
+- **Modo Enfoque** ya no baja la prioridad de disco de otros programas (solo el modo Eficiencia oficial de Windows).
+- **AI Boost** compacta solo apps conocidas de segundo plano (navegadores, chat), maximo 12 por pasada; el alivio automatico ya no compacta ni crea copias cada pocos minutos (se conservan las ultimas 20).
+- **Puntos de restauracion:** se abre "Proteccion del sistema" de Windows en lugar de usar `vssadmin`.
+- **Actualizador:** abre el instalador oficial verificado (SHA-256) de forma visible; ya no usa un .cmd oculto con `taskkill`.
+- **Instalacion en carpeta:** el instalador ya no copia el ejecutable de un solo archivo que se desempacaba en la carpeta temporal en cada arranque; ademas el .exe incluye editor (TRODAI), producto y version.
+
+### Corregido
+- **Actualizar Visual C++/.NET con WinOptiAI abierta** podia cerrarla (esos archivos los usa la propia app): ahora avisa y recomienda reiniciar al terminar.
+
 ## [0.6.9] - 2026-11-28
 
 ### Corregido
