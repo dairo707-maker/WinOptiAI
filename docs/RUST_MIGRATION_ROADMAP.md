@@ -20,6 +20,7 @@
 | `winopti-storage` | Escáner/hasher `blake3` paralelo en Rust respetando `is_cloud_only_file` y `is_protected_path`. |
 | `winopti-process` | Telemetría PDH (`TelemetrySampler`), diagnóstico de cuellos (`SustainedBottleneckMonitor`), `AI Boost` acotado (tope 12), `FocusModeManager` reversible, apps en 2º plano sin ventana y cazador de workers MCP huérfanos. |
 | `winopti-system` | Perfiles térmicos `powercfg.exe`, auditoría HW/BIOS/S.M.A.R.T./TPM/HVCI/eventos 14 d, catálogo WUA drivers/firmware, estado unidades TRIM/HDD, espacio Windows y limpiador de Registro Win32 con respaldo `.reg` obligatorio. |
+| `winopti-apps` | Telemetría real `ULTIMO USO` (ventanas visibles + BAM/DAM + UserAssist ROT13 + Jumplist + `.lnk` + Prefetch), inventario + `winget` WinINet/UAC/interactivo/`show`/desinstalador y gestor de Inicio (`StartupApproved` + tareas + servicios + Uptime). |
 | `winopti-app` | Aplicación gráfica `eframe`/`egui`, fuentes embebidas, SVG `resvg`, gráficas 2D, medidores 2×2 y pestañas. |
 
 ## Fases de Migración (`M0` – `M6`)
@@ -29,5 +30,5 @@
 - **M2 — Almacenamiento (Completado en `rust-v1`):** `junk_scanner`, `duplicate_finder` (`blake3` + Rayon + `HashCache` SQLite + `program_guard` + hardlinks NTFS), `tree_analyzer` + Treemap squarified `egui`, `orphan_hunter`, `QuarantineVault` transaccional (`BATCH:` + purga/vaciado), OneDrive local `+U -P` y previsualizador nativo de imágenes/texto (PDF/media vía app predeterminada de Windows).
 - **M3 — Telemetría PDH y Procesos/IA (Completado en `rust-v1`):** Contadores PDH completos (`pdh.dll` + `GetPerformanceInfo`), diagnóstico de cuellos (`diagnose_bottleneck` + monitor 30 s), `AI Boost` acotado anti-Bitdefender (`TRIM_MAX_PER_RUN = 12`), `Modo Enfoque` reversible, apps en segundo plano sin ventana, cazador MCP zombis y Standby RAM directa (Admin).
 - **M4 — Térmica/BIOS y Mantenimiento (Completado en `rust-v1`):** `powercfg`, S.M.A.R.T., eventos 14 d, TPM/BitLocker/HVCI, Windows Update drivers, limpiador de Registro Win32 con respaldo `.reg` verificado, SSD TRIM / HDD Defrag y espacio del sistema.
-- **M5 — Aplicaciones e Inicio:** Inventario Registro + `winget` (`ULTIMO USO` UserAssist/Jumplist/EnumWindows, `SOLO EDITOR`, UAC, `INTERACTIVO`, progreso por ítem, Info de app) e Inicio (`Run`/`StartupApproved`/`schtasks`/servicios + Uptime).
+- **M5 — Aplicaciones e Inicio (Completado en `rust-v1`):** Inventario Registro + `winget` (`ULTIMO USO` UserAssist/Jumplist/EnumWindows, `SOLO EDITOR`, UAC, `INTERACTIVO`, progreso por ítem, Info de app, restos a Cuarentena) e Inicio (`Run`/`StartupApproved`/`schtasks`/servicios + Uptime).
 - **M6 — Cierre `v1.0.0`:** Bandeja del sistema (`tray-icon`), auto-actualizador SHA-256 visible, Tour 7 pasos, i18n `ES/EN/PT`, instalador Inno Setup 6 (`rust`), firma SignPath y fusión `rust-v1 -> main`.

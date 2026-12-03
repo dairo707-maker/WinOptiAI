@@ -21,8 +21,9 @@ pub use process::{
     terminate_process_pid, trim_process_working_set, visible_window_pids,
 };
 pub use registry::{
-    list_reg_subkeys, read_onedrive_accounts, read_reg_values, read_uninstall_program_tokens,
-    OneDriveRegistryAccount, RegHive, RegVal,
+    list_reg_subkeys, read_onedrive_accounts, read_reg_raw_values, read_reg_values,
+    read_uninstall_program_tokens, set_reg_binary_value, OneDriveRegistryAccount, RegHive,
+    RegRawVal, RegVal,
 };
 pub use shell::{
     open_uri_or_tool, open_with_default_app, pick_folder_dialog, reveal_in_explorer,

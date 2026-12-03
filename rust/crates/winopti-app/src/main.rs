@@ -2,11 +2,13 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apps_view;
 mod charts;
 mod maintenance_view;
 mod motion;
 mod preview;
 mod processes_view;
+mod startup_view;
 mod storage_view;
 mod theme;
 mod thermal_bios_view;
@@ -34,10 +36,12 @@ use winopti_win32::{
     MemorySnapshot,
 };
 
+use crate::apps_view::AppsViewState;
 use crate::charts::{draw_system_gauges, draw_time_series_chart, GaugeItem, TimeSeriesChartArgs};
 use crate::maintenance_view::MaintenanceViewState;
 use crate::motion::{draw_polygonal_mesh, MotionPerformanceGuard};
 use crate::processes_view::ProcessesViewState;
+use crate::startup_view::StartupViewState;
 use crate::storage_view::StorageViewState;
 use crate::theme::{
     apply_trodai_style, draw_status_tag, get_palette, install_embedded_fonts, rasterize_svg,
@@ -135,6 +139,8 @@ struct WinOptiRustApp {
     storage: StorageViewState,
     processes: ProcessesViewState,
     thermal_bios: ThermalBiosViewState,
+    apps: AppsViewState,
+    startup: StartupViewState,
     maintenance: MaintenanceViewState,
 }
 
@@ -186,6 +192,8 @@ impl WinOptiRustApp {
             storage: StorageViewState::default(),
             processes: ProcessesViewState::default(),
             thermal_bios: ThermalBiosViewState::default(),
+            apps: AppsViewState::default(),
+            startup: StartupViewState::default(),
             maintenance: MaintenanceViewState::default(),
         };
         app.reload_history_ro();
@@ -282,15 +290,21 @@ impl eframe::App for WinOptiRustApp {
         self.storage.poll_bg();
         self.processes.poll_bg();
         self.thermal_bios.poll_bg();
+        self.apps.poll_bg();
+        self.startup.poll_bg();
         self.maintenance.poll_bg();
         if self.storage.audit_dirty
             || self.processes.audit_dirty
             || self.thermal_bios.audit_dirty
+            || self.apps.audit_dirty
+            || self.startup.audit_dirty
             || self.maintenance.audit_dirty
         {
             self.storage.audit_dirty = false;
             self.processes.audit_dirty = false;
             self.thermal_bios.audit_dirty = false;
+            self.apps.audit_dirty = false;
+            self.startup.audit_dirty = false;
             self.maintenance.audit_dirty = false;
             self.reload_history_ro();
         }
@@ -316,6 +330,8 @@ impl eframe::App for WinOptiRustApp {
         } else if self.storage.is_busy()
             || self.processes.is_busy()
             || self.thermal_bios.is_busy()
+            || self.apps.is_busy()
+            || self.startup.is_busy()
             || self.maintenance.is_busy()
         {
             ctx.request_repaint_after(Duration::from_millis(80));
@@ -532,8 +548,9 @@ impl eframe::App for WinOptiRustApp {
                 NavTab::Almacenamiento => self.storage.ui(ctx, ui, &pal),
                 NavTab::Procesos => self.processes.ui(ctx, ui, &pal),
                 NavTab::TermicaBios => self.thermal_bios.ui(ctx, ui, &pal),
+                NavTab::Aplicaciones => self.apps.ui(ctx, ui, &pal),
+                NavTab::Inicio => self.startup.ui(ctx, ui, &pal),
                 NavTab::Mantenimiento => self.maintenance.ui(ctx, ui, &pal),
-                other => self.ui_placeholder(ui, other, &pal),
             });
     }
 }
@@ -1046,37 +1063,6 @@ impl WinOptiRustApp {
                 }
             });
     }
-
-    fn ui_placeholder(&self, ui: &mut egui::Ui, tab: NavTab, pal: &TrodaiPalette) {
-        ui.label(
-            egui::RichText::new(tab.title())
-                .size(19.0)
-                .strong()
-                .color(pal.text_primary),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(tab.milestone())
-                .font(FontId::monospace(12.0))
-                .color(pal.text_secondary),
-        );
-        ui.add_space(12.0);
-        egui::Frame::none()
-            .fill(pal.bg_glass)
-            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-            .inner_margin(egui::Margin::same(16.0))
-            .show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(
-                        "Modulo planificado en la hoja de ruta Rust (docs/RUST_MIGRATION_ROADMAP.md). "
-                            .to_owned()
-                            + "Este ejecutable M1 valida el nucleo compatible (safety_guard, sre_policy, metrics.sqlite, ps_runner) y la interfaz TRODAI 100 % Rust.",
-                    )
-                    .size(12.5)
-                    .color(pal.text_secondary),
-                );
-            });
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1146,7 +1132,7 @@ fn run_self_check() -> i32 {
     let audit_count = load_audit_events(&policy.audit_path, 0.0).len();
     let report = serde_json::json!({
         "status": "ok",
-        "runtime": "winoptiai-rust-m4",
+        "runtime": "winoptiai-rust-m5",
         "app_dir": app_dir.display().to_string(),
         "theme_mode": policy.config.theme_mode,
         "language": policy.config.language,

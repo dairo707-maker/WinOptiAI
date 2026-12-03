@@ -6,6 +6,7 @@ members = [
     "crates/winopti-storage",
     "crates/winopti-process",
     "crates/winopti-system",
+    "crates/winopti-apps",
     "crates/winopti-app",
 ]
 
@@ -22,6 +23,7 @@ winopti-core = { path = "crates/winopti-core" }
 winopti-storage = { path = "crates/winopti-storage" }
 winopti-process = { path = "crates/winopti-process" }
 winopti-system = { path = "crates/winopti-system" }
+winopti-apps = { path = "crates/winopti-apps" }
 
 windows = { version = "0.58", features = [
     "Win32_Foundation",

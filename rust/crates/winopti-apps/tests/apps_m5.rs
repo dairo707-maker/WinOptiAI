@@ -1,0 +1,188 @@
+use std::collections::HashMap;
+use tempfile::tempdir;
+use winopti_apps::{
+    bulk_upgrade_skip_reason, can_upgrade, classify_startup_item, classify_third_party_services,
+    classify_winget_failure, decode_userassist_name, ensure_winget_direct_download,
+    format_app_last_used, format_last_used, lookup_usage_ts, msi_packed_guid, parse_display_icon,
+    parse_schtasks_logon_csv, parse_userassist_blob, parse_winget_show,
+    parse_winget_upgrade_output, retired_reason, startup_approved_payload, upgrade_block_reason,
+    InstalledApp, ServiceRow,
+};
+
+#[test]
+fn parses_winget_upgrade_table_es_and_en_with_unicode_columns() {
+    let es_table = "\
+- \r
+Nombre                   Id                         Versión   Disponible Origen\r
+--------------------------------------------------------------------------------\r
+Git                      Git.Git                    2.46.0    2.47.1     winget\r
+Visual Studio Code       Microsoft.VisualStudioCode 1.94.2    1.95.3     winget\r
+2 actualizaciones disponibles.\r
+";
+    let rows = parse_winget_upgrade_output(es_table);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, "Git.Git");
+    assert_eq!(rows[0].available, "2.47.1");
+    assert_eq!(rows[1].name, "Visual Studio Code");
+}
+
+#[test]
+fn handles_upgrade_exceptions_bulk_skips_and_failures() {
+    let vcpp = InstalledApp {
+        name: "Microsoft Visual C++ 2015-2022 Redistributable (x64)".to_string(),
+        version: "14.40.33810.0".to_string(),
+        available_version: "14.42.34433.0".to_string(),
+        protected_reason: "Componente critico de sistema, seguridad o runtime".to_string(),
+        ..Default::default()
+    };
+    assert!(can_upgrade(&vcpp));
+    assert!(!bulk_upgrade_skip_reason(&vcpp).is_empty());
+
+    let teams_old = InstalledApp {
+        name: "Teams Machine-Wide Installer".to_string(),
+        available_version: "1.7.0".to_string(),
+        ..Default::default()
+    };
+    assert!(!retired_reason(&teams_old).is_empty());
+    assert!(!can_upgrade(&teams_old));
+
+    let py = InstalledApp {
+        name: "Python 3.12.7".to_string(),
+        version: "3.12.7".to_string(),
+        available_version: "3.13.0".to_string(),
+        ..Default::default()
+    };
+    assert!(!bulk_upgrade_skip_reason(&py).is_empty());
+
+    let (cat, _msg, url) = classify_winget_failure(
+        1,
+        "El instalador falló 1603. Consulta https://example.com/setup",
+    );
+    assert_eq!(cat, "needs_interactive");
+    assert_eq!(url, "https://example.com/setup");
+}
+
+#[test]
+fn parses_winget_show_display_icon_and_msi_guid_safely() {
+    let show = concat!(
+        "Nombre: Git\r\n",
+        "Editor: The Git Development Community\r\n",
+        "Página principal: https://git-scm.com/\r\n",
+        "Descripción: Distributed version control system\r\n",
+        "  for fast collaboration.\r\n",
+        "Licencia: GPL-2.0\r\n",
+    );
+    let info = parse_winget_show(show);
+    assert_eq!(info.publisher, "The Git Development Community");
+    assert_eq!(info.homepage, "https://git-scm.com/");
+    assert!(info.description.contains("for fast collaboration."));
+
+    assert_eq!(
+        msi_packed_guid("{12345678-1234-5678-1234-567812345678}"),
+        "87654321432187652143658721436587"
+    );
+    assert_eq!(parse_display_icon(r"\\servidor\share\app.exe,0"), "");
+    assert_eq!(
+        parse_display_icon(r#""C:\Windows\System32\notepad.exe",0"#),
+        r"C:\Windows\System32\notepad.exe"
+    );
+    assert!(upgrade_block_reason(&InstalledApp {
+        upgrade_status: "editor_only".to_string(),
+        ..Default::default()
+    })
+    .contains("actualizador propio"));
+}
+
+#[test]
+fn ensures_winget_direct_download_preserves_existing_keys_and_backups() {
+    let dir = tempdir().unwrap();
+    let cfg = dir.path().join("settings.json");
+    std::fs::write(&cfg, "{\"visual\":{\"progressBar\":\"accent\"}}\n").unwrap();
+    let res1 = ensure_winget_direct_download(Some(&cfg));
+    assert_eq!(res1, "aplicado");
+    let res2 = ensure_winget_direct_download(Some(&cfg));
+    assert_eq!(res2, "ok");
+    let raw = std::fs::read_to_string(&cfg).unwrap();
+    assert!(raw.contains("\"wininet\""));
+    assert!(raw.contains("\"progressBar\""));
+    assert!(dir.path().join("settings.json.winoptiai.bak").exists());
+}
+
+#[test]
+fn usage_telemetry_rot13_userassist_and_lookup_work_accurately() {
+    let now = 1_764_700_000.0;
+    assert_eq!(format_last_used(now - 60.0, Some(now)), "Hoy");
+    assert_eq!(format_last_used(now - 86_400.0, Some(now)), "Ayer");
+    assert!(format_app_last_used(0.0, now - 86_400.0 * 60.0, Some(now)).starts_with("Inst. "));
+
+    let decoded = decode_userassist_name("P:\\Cebtenz Svyrf\\Tvg\\ovt.rkr");
+    assert_eq!(decoded, r"C:\Program Files\Git\big.exe");
+    assert_eq!(parse_userassist_blob(&[0u8; 40]), 0.0);
+
+    let mut usage = HashMap::new();
+    usage.insert("__norm:excel".to_string(), now - 120.0);
+    assert!(lookup_usage_ts(&usage, "Microsoft 365 Apps", "", "") > 0.0);
+    assert_eq!(
+        lookup_usage_ts(&usage, "Microsoft 365 Language Pack", "", ""),
+        0.0
+    );
+}
+
+#[test]
+fn startup_classifier_payload_schtasks_and_services_behave_accurately() {
+    let now = 1_764_700_000.0;
+    let (rec_sec, _, _, prot) = classify_startup_item(
+        "SecurityHealth",
+        r"C:\Windows\System32\SecurityHealthSystray.exe",
+        0.0,
+        20.0,
+        "",
+        "Sistema",
+        Some(now),
+    );
+    assert_eq!(rec_sec, "MANTENER");
+    assert!(prot);
+
+    let (rec_stale, _, _, _) = classify_startup_item(
+        "Spotify",
+        r"C:\Users\u\AppData\Roaming\Spotify\Spotify.exe",
+        now - 40.0 * 86_400.0,
+        180.0,
+        "",
+        "Usuario",
+        Some(now),
+    );
+    assert_eq!(rec_stale, "DESACTIVAR");
+
+    assert_eq!(startup_approved_payload(true, None)[0], 0x02);
+    assert_eq!(startup_approved_payload(false, Some(now))[0], 0x03);
+
+    let csv = "\"Host\",\"Nombre de tarea\",\"Siguiente\",\"Estado\",\"Modo\",\"Ultima\",\"Resultado\",\"Autor\",\"Tarea que se ejecutara\",\"Tipo de programacion\"\n\
+    \"PC\",\"\\Custom\\SlackAuto\",\"N/D\",\"Listo\",\"No\",\"N/D\",\"0\",\"Slack\",\"C:\\Apps\\slack.exe\",\"Al iniciar sesion\"\n\
+    \"PC\",\"\\Microsoft\\Windows\\WinTask\",\"N/D\",\"Listo\",\"No\",\"N/D\",\"0\",\"Microsoft\",\"sc.exe\",\"Al iniciar sesion\"\n";
+    let tasks = parse_schtasks_logon_csv(csv, &HashMap::new(), &HashMap::new(), Some(now));
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].name, "SlackAuto");
+
+    let svcs = classify_third_party_services(
+        &[
+            ServiceRow {
+                name: "SysSvc".into(),
+                display_name: "SystemSvc".into(),
+                path_name: r"C:\Windows\System32\svchost.exe -k netsvcs".into(),
+                start_mode: "Auto".into(),
+            },
+            ServiceRow {
+                name: "OllamaSvc".into(),
+                display_name: "Ollama Local".into(),
+                path_name: r"C:\Apps\ollama\ollama.exe serve".into(),
+                start_mode: "Auto".into(),
+            },
+        ],
+        &HashMap::new(),
+        &HashMap::new(),
+        Some(now),
+    );
+    assert_eq!(svcs.len(), 1);
+    assert_eq!(svcs[0].name, "Ollama Local");
+}

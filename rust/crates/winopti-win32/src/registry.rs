@@ -3,9 +3,10 @@ use std::collections::HashSet;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, HKEY,
-    HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ,
-    REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegCreateKeyExW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+    KEY_SET_VALUE, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ,
+    REG_VALUE_TYPE,
 };
 
 use crate::fs::to_wide_null;
@@ -354,6 +355,134 @@ pub fn read_reg_values(hive: RegHive, subkey: &str) -> Vec<RegVal> {
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegRawVal {
+    pub name: String,
+    pub reg_type: u32,
+    pub data: Vec<u8>,
+}
+
+/// Lee todos los valores directos bajo `hive\\subkey` devolviendo bytes crudos (REG_BINARY, REG_QWORD, etc.).
+pub fn read_reg_raw_values(hive: RegHive, subkey: &str) -> Vec<RegRawVal> {
+    let subkey_w = to_wide_null(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        RegOpenKeyExW(
+            hive.as_hkey(),
+            PCWSTR(subkey_w.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if res != ERROR_SUCCESS {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut idx = 0u32;
+    loop {
+        let mut name_buf = vec![0u16; 512];
+        let mut name_len = name_buf.len() as u32;
+        let mut reg_ty: u32 = 0;
+        let mut data_buf = vec![0u8; 4096];
+        let mut data_len = data_buf.len() as u32;
+        let q = unsafe {
+            RegEnumValueW(
+                hkey,
+                idx,
+                PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                Some(&mut reg_ty),
+                Some(data_buf.as_mut_ptr()),
+                Some(&mut data_len),
+            )
+        };
+        if q == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if q == ERROR_MORE_DATA && data_len > 0 {
+            name_len = name_buf.len() as u32;
+            data_buf.resize(data_len as usize + 4, 0);
+            data_len = data_buf.len() as u32;
+            let q2 = unsafe {
+                RegEnumValueW(
+                    hkey,
+                    idx,
+                    PWSTR(name_buf.as_mut_ptr()),
+                    &mut name_len,
+                    None,
+                    Some(&mut reg_ty),
+                    Some(data_buf.as_mut_ptr()),
+                    Some(&mut data_len),
+                )
+            };
+            if q2 != ERROR_SUCCESS {
+                idx += 1;
+                continue;
+            }
+        } else if q != ERROR_SUCCESS {
+            idx += 1;
+            continue;
+        }
+
+        let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+        let actual = (data_len as usize).min(data_buf.len());
+        out.push(RegRawVal {
+            name,
+            reg_type: reg_ty,
+            data: data_buf[..actual].to_vec(),
+        });
+        idx += 1;
+    }
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    out
+}
+
+/// Escribe un valor `REG_BINARY` en `hive\\subkey\\value_name` (usado para StartupApproved).
+pub fn set_reg_binary_value(
+    hive: RegHive,
+    subkey: &str,
+    value_name: &str,
+    data: &[u8],
+) -> Result<(), String> {
+    let subkey_w = to_wide_null(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        RegCreateKeyExW(
+            hive.as_hkey(),
+            PCWSTR(subkey_w.as_ptr()),
+            0,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+    };
+    if res != ERROR_SUCCESS {
+        if res.0 == 5 {
+            return Err("ACCESS_DENIED".to_string());
+        }
+        return Err(format!("RegCreateKeyExW error {}", res.0));
+    }
+    let val_w = to_wide_null(value_name);
+    let w_res = unsafe { RegSetValueExW(hkey, PCWSTR(val_w.as_ptr()), 0, REG_BINARY, Some(data)) };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if w_res != ERROR_SUCCESS {
+        if w_res.0 == 5 {
+            return Err("ACCESS_DENIED".to_string());
+        }
+        return Err(format!("RegSetValueExW error {}", w_res.0));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,5 +501,16 @@ mod tests {
         let vals = read_reg_values(RegHive::HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion");
         assert!(!vals.is_empty());
         assert!(list_reg_subkeys(RegHive::HKCU, r"SOFTWARE\WinOptiAI_NonExistent_M4").is_empty());
+    }
+
+    #[test]
+    fn reads_raw_registry_values_without_panic() {
+        let _approved = read_reg_raw_values(
+            RegHive::HKCU,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+        );
+        assert!(
+            read_reg_raw_values(RegHive::HKCU, r"SOFTWARE\WinOptiAI_NonExistent_M5").is_empty()
+        );
     }
 }

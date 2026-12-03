@@ -4303,12 +4303,26 @@ dependencies = [
  "image",
  "resvg",
  "serde_json",
+ "winopti-apps",
  "winopti-core",
  "winopti-process",
  "winopti-storage",
  "winopti-system",
  "winopti-win32",
  "winresource",
+]
+
+[[package]]
+name = "winopti-apps"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "winopti-core",
+ "winopti-win32",
 ]
 
 [[package]]
