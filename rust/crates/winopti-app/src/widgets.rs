@@ -19,14 +19,9 @@ pub enum ActionRole {
     ModeTab { selected: bool },
 }
 
-/// Dibuja el lienzo acrilico ~95% con brillo diagonal TRODAI y cuadricula arquitectonica cada 24 px.
+/// Dibuja el lienzo opaco TRODAI con brillo diagonal sutil y cuadricula arquitectonica cada 24 px.
 pub fn draw_acrylic_notebook_backdrop(painter: &egui::Painter, rect: Rect, pal: &TrodaiPalette) {
-    let base_bg = if pal.is_dark {
-        Color32::from_rgba_unmultiplied(10, 15, 29, 242)
-    } else {
-        Color32::from_rgba_unmultiplied(248, 250, 252, 246)
-    };
-    painter.rect_filled(rect, Rounding::ZERO, base_bg);
+    painter.rect_filled(rect, Rounding::ZERO, pal.bg_window);
 
     let glow_tl = if pal.is_dark {
         Color32::from_rgba_unmultiplied(14, 165, 233, 11)

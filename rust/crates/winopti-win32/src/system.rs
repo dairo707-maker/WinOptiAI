@@ -5,8 +5,7 @@ use std::path::Path;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW,
-    DWMWA_BORDER_COLOR, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
@@ -15,7 +14,6 @@ use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, OpenProcessToken};
-use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, IsWindowVisible, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -134,7 +132,7 @@ pub fn is_battery_saver_active() -> bool {
     }
 }
 
-/// Aplica Acrilico Windows 11 (`DWMSBT_TRANSIENTWINDOW`), modo oscuro/claro, borde sutil y esquinas `0px` (`DWMWCP_DONOTROUND`).
+/// Aplica modo oscuro/claro nativo en barra de titulo, borde sutil y esquinas `0px` (`DWMWCP_DONOTROUND`).
 pub fn apply_window_theme(hwnd_val: isize, dark: bool) {
     if hwnd_val == 0 {
         return;
@@ -144,15 +142,7 @@ pub fn apply_window_theme(hwnd_val: isize, dark: bool) {
     let corner_pref: i32 = DWMWCP_DONOTROUND.0;
     // 0x00BBGGRR: pizarra sutil en oscuro, gris frio en claro (igual a win32_bridge.py).
     let border_color: u32 = if dark { 0x002C_2621 } else { 0x00D0_C8C0 };
-    let backdrop: i32 = DWMSBT_TRANSIENTWINDOW.0;
-    let margins = MARGINS {
-        cxLeftWidth: -1,
-        cxRightWidth: -1,
-        cyTopHeight: -1,
-        cyBottomHeight: -1,
-    };
     unsafe {
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -170,12 +160,6 @@ pub fn apply_window_theme(hwnd_val: isize, dark: bool) {
             DWMWA_BORDER_COLOR,
             &border_color as *const _ as *const c_void,
             size_of::<u32>() as u32,
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop as *const _ as *const c_void,
-            size_of::<i32>() as u32,
         );
     }
 }

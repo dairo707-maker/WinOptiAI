@@ -674,7 +674,9 @@ impl WinOptiRustApp {
 
 impl eframe::App for WinOptiRustApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0, 0.0, 0.0, 0.0]
+        get_palette(self.dark_mode)
+            .bg_window
+            .to_normalized_gamma_f32()
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -810,18 +812,30 @@ impl eframe::App for WinOptiRustApp {
         let pal = get_palette(self.dark_mode);
         apply_trodai_style(ctx, &pal);
         let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
-        let panel_fill = Color32::from_rgba_unmultiplied(
-            pal.bg_sidebar.r(),
-            pal.bg_sidebar.g(),
-            pal.bg_sidebar.b(),
-            244,
-        );
+        let vp = ctx.screen_rect();
+        let sidebar_w = if vp.width() < 1040.0 {
+            206.0
+        } else if vp.width() < 1260.0 {
+            226.0
+        } else {
+            244.0
+        };
+        let row_h = if vp.height() < 640.0 {
+            31.0
+        } else if vp.height() < 720.0 {
+            34.0
+        } else {
+            38.0
+        };
+        let pad_x = (vp.width() * 0.014).clamp(10.0, 18.0);
+        let pad_y = (vp.height() * 0.012).clamp(6.0, 12.0);
+        let panel_fill = pal.bg_sidebar;
         let sidebar_mesh_opacity = if self.dark_mode { 0.22 } else { 0.16 };
         let topbar_mesh_opacity = if self.dark_mode { 0.18 } else { 0.13 };
 
-        // Barra lateral fija 248px con ancho sellado (evita desborde/franja negra) y pildora simetrica
+        // Barra lateral responsiva sellada con pildora simetrica y pie anclado top-down siempre visible
         egui::SidePanel::left("sidebar")
-            .exact_width(248.0)
+            .exact_width(sidebar_w)
             .resizable(false)
             .frame(
                 egui::Frame::none()
@@ -829,8 +843,8 @@ impl eframe::App for WinOptiRustApp {
                     .inner_margin(egui::Margin::ZERO),
             )
             .show(ctx, |ui| {
-                ui.set_min_width(248.0);
-                ui.set_max_width(248.0);
+                ui.set_min_width(sidebar_w);
+                ui.set_max_width(sidebar_w);
                 let sb_rect = ui.max_rect();
                 ui.set_clip_rect(sb_rect);
                 if animate {
@@ -851,11 +865,11 @@ impl eframe::App for WinOptiRustApp {
                     Stroke::new(1.0_f32, pal.border_hairline),
                 );
 
-                ui.add_space(16.0);
+                ui.add_space(if vp.height() < 640.0 { 10.0 } else { 14.0 });
                 ui.horizontal(|ui| {
-                    ui.add_space(16.0);
+                    ui.add_space(14.0);
                     if let Some(tid) = self.icons.logo(ctx) {
-                        ui.image((tid, Vec2::splat(26.0)));
+                        ui.image((tid, Vec2::splat(24.0)));
                     }
                     ui.vertical(|ui| {
                         ui.label(
@@ -871,10 +885,9 @@ impl eframe::App for WinOptiRustApp {
                         );
                     });
                 });
-                ui.add_space(14.0);
+                ui.add_space(if vp.height() < 640.0 { 8.0 } else { 12.0 });
 
                 // Navegacion lateral con pildora OutQuint (190 ms) pintada exactamente detras de la fila activa
-                let row_h = 38.0;
                 let row_gap = 2.0;
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -905,8 +918,8 @@ impl eframe::App for WinOptiRustApp {
                         };
                         if let Some(tid) = self.icons.get(ctx, tab.icon(), tint, &pal) {
                             let ico_rect = Rect::from_center_size(
-                                Pos2::new(rect.left() + 24.0, rect.center().y),
-                                Vec2::splat(16.0),
+                                Pos2::new(rect.left() + 22.0, rect.center().y),
+                                Vec2::splat(15.5),
                             );
                             ui.painter().image(
                                 tid,
@@ -921,7 +934,7 @@ impl eframe::App for WinOptiRustApp {
                             pal.text_secondary
                         };
                         ui.painter().text(
-                            Pos2::new(rect.left() + 44.0, rect.center().y),
+                            Pos2::new(rect.left() + 42.0, rect.center().y),
                             Align2::LEFT_CENTER,
                             tab.title_i18n(self.lang),
                             FontId::proportional(13.0),
@@ -961,154 +974,142 @@ impl eframe::App for WinOptiRustApp {
                         ),
                     );
                 });
+                let nav_end_y = ui.cursor().top();
 
-                // Pie ordenado (caja de 220px simetrica, separador 1px y estado truncado)
+                // Pie anclado top-down al borde inferior del sidebar (siempre visible sin recortes)
                 let task_sum = self.current_task_summary();
-                let footer_bg = Color32::from_rgba_unmultiplied(
-                    pal.bg_sidebar.r(),
-                    pal.bg_sidebar.g(),
-                    pal.bg_sidebar.b(),
-                    236,
+                let footer_h = 128.0_f32;
+                let footer_top = (sb_rect.bottom() - footer_h - 8.0).max(nav_end_y + 6.0);
+                let footer_rect = Rect::from_min_max(
+                    Pos2::new(sb_rect.left() + 12.0, footer_top),
+                    Pos2::new(
+                        sb_rect.right() - 12.0,
+                        (sb_rect.bottom() - 8.0).max(footer_top + footer_h),
+                    ),
                 );
-                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        ui.vertical(|ui| {
-                            ui.set_width(220.0);
-                            ui.spacing_mut().item_spacing.y = 6.0;
+                let inner_w = footer_rect.width().max(160.0);
+                let btn_w = ((inner_w - 8.0) * 0.5).max(70.0);
+                ui.allocate_new_ui(UiBuilder::new().max_rect(footer_rect), |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
 
-                            let (sep_r, _) =
-                                ui.allocate_exact_size(Vec2::new(220.0, 1.0), Sense::hover());
-                            ui.painter().line_segment(
-                                [
-                                    Pos2::new(sep_r.left(), sep_r.top()),
-                                    Pos2::new(sep_r.right(), sep_r.top()),
-                                ],
-                                Stroke::new(1.0_f32, pal.border_hairline),
-                            );
+                    let (sep_r, _) =
+                        ui.allocate_exact_size(Vec2::new(inner_w, 1.0), Sense::hover());
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(sep_r.left(), sep_r.top()),
+                            Pos2::new(sep_r.right(), sep_r.top()),
+                        ],
+                        Stroke::new(1.0_f32, pal.border_hairline),
+                    );
 
-                            // Tarjeta de privilegios simetrica (MODO ESTANDAR / ADMIN + Elevar)
-                            egui::Frame::none()
-                                .fill(footer_bg)
-                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-                                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
-                                .rounding(Rounding::ZERO)
-                                .show(ui, |ui| {
-                                    ui.set_width(204.0);
-                                    ui.horizontal(|ui| {
-                                        if self.is_admin {
-                                            draw_status_tag(ui, "ADMIN UAC", TagTone::Ok, &pal);
-                                        } else {
-                                            draw_status_tag(
-                                                ui,
-                                                "MODO ESTANDAR",
-                                                TagTone::Neutral,
-                                                &pal,
-                                            );
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    let elev_btn = egui::Button::new(
-                                                        egui::RichText::new("Elevar")
-                                                            .size(11.0)
-                                                            .color(pal.text_primary),
-                                                    )
-                                                    .min_size(Vec2::new(56.0, 22.0))
-                                                    .fill(pal.bg_glass_elevated)
-                                                    .stroke(Stroke::new(1.0_f32, pal.border_strong))
-                                                    .rounding(Rounding::ZERO);
-                                                    if ui.add(elev_btn).clicked() {
-                                                        self.request_admin_relaunch();
-                                                    }
-                                                },
-                                            );
+                    // Tarjeta de privilegios adaptativa (MODO ESTANDAR / ADMIN + Elevar)
+                    egui::Frame::none()
+                        .fill(pal.bg_glass)
+                        .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                        .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                        .rounding(Rounding::ZERO)
+                        .show(ui, |ui| {
+                            ui.set_width((inner_w - 16.0).max(120.0));
+                            ui.horizontal(|ui| {
+                                if self.is_admin {
+                                    draw_status_tag(ui, "ADMIN UAC", TagTone::Ok, &pal);
+                                } else {
+                                    draw_status_tag(ui, "MODO ESTANDAR", TagTone::Neutral, &pal);
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let elev_btn = egui::Button::new(
+                                            egui::RichText::new("Elevar")
+                                                .size(11.0)
+                                                .color(pal.text_primary),
+                                        )
+                                        .min_size(Vec2::new(54.0, 22.0))
+                                        .fill(pal.bg_glass_elevated)
+                                        .stroke(Stroke::new(1.0_f32, pal.border_strong))
+                                        .rounding(Rounding::ZERO);
+                                        if ui.add(elev_btn).clicked() {
+                                            self.request_admin_relaunch();
                                         }
                                     });
-                                });
-
-                            // Fila simetrica de 2 columnas iguales (106 + 8 + 106 = 220 px)
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let tour_tid = self.icons.get(
-                                    ctx,
-                                    IconId::Overview,
-                                    IconTint::Secondary,
-                                    &pal,
-                                );
-                                let tour_btn = if let Some(tid) = tour_tid {
-                                    egui::Button::image_and_text(
-                                        (tid, Vec2::splat(13.0)),
-                                        egui::RichText::new(tr(self.lang, "btn_tour"))
-                                            .size(11.5)
-                                            .color(pal.text_primary),
-                                    )
-                                } else {
-                                    egui::Button::new(tr(self.lang, "btn_tour"))
                                 }
-                                .min_size(Vec2::new(106.0, 28.0))
-                                .fill(footer_bg)
-                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-                                .rounding(Rounding::ZERO);
-                                if ui.add(tour_btn).clicked() {
-                                    self.tour.show_from_start();
-                                }
-
-                                let about_tid =
-                                    self.icons
-                                        .get(ctx, IconId::Shield, IconTint::Secondary, &pal);
-                                let about_btn = if let Some(tid) = about_tid {
-                                    egui::Button::image_and_text(
-                                        (tid, Vec2::splat(13.0)),
-                                        egui::RichText::new(tr(self.lang, "btn_about"))
-                                            .size(11.5)
-                                            .color(pal.text_primary),
-                                    )
-                                } else {
-                                    egui::Button::new(tr(self.lang, "btn_about"))
-                                }
-                                .min_size(Vec2::new(106.0, 28.0))
-                                .fill(footer_bg)
-                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-                                .rounding(Rounding::ZERO);
-                                if ui.add(about_btn).clicked() {
-                                    self.about_updater.open = true;
-                                }
-                            });
-
-                            // Linea de estado truncada dentro de 220px (evita expansion de panel)
-                            let st_line = task_sum
-                                .clone()
-                                .unwrap_or_else(|| tr(self.lang, "status_ready").to_string());
-                            ui.horizontal(|ui| {
-                                let dot_tone = if task_sum.is_some() {
-                                    TagTone::Warn
-                                } else {
-                                    TagTone::Ok
-                                };
-                                draw_semaphore_dot(ui, dot_tone, &pal);
-                                ui.add_sized(
-                                    [202.0, 16.0],
-                                    egui::Label::new(
-                                        egui::RichText::new(st_line)
-                                            .size(11.0)
-                                            .color(pal.text_secondary),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-
-                            ui.horizontal(|ui| {
-                                if let Some(tid) = self.icons.brand(ctx, self.dark_mode) {
-                                    ui.image((tid, Vec2::splat(14.0)));
-                                }
-                                ui.label(
-                                    egui::RichText::new("by TRODAI")
-                                        .size(11.0)
-                                        .color(pal.text_muted),
-                                );
                             });
                         });
+
+                    // Fila simetrica de 2 columnas iguales adaptadas al ancho del sidebar
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let tour_tid =
+                            self.icons
+                                .get(ctx, IconId::Overview, IconTint::Secondary, &pal);
+                        let tour_btn = if let Some(tid) = tour_tid {
+                            egui::Button::image_and_text(
+                                (tid, Vec2::splat(13.0)),
+                                egui::RichText::new(tr(self.lang, "btn_tour"))
+                                    .size(11.5)
+                                    .color(pal.text_primary),
+                            )
+                        } else {
+                            egui::Button::new(tr(self.lang, "btn_tour"))
+                        }
+                        .min_size(Vec2::new(btn_w, 26.0))
+                        .fill(pal.bg_glass)
+                        .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                        .rounding(Rounding::ZERO);
+                        if ui.add(tour_btn).clicked() {
+                            self.tour.show_from_start();
+                        }
+
+                        let about_tid =
+                            self.icons
+                                .get(ctx, IconId::Shield, IconTint::Secondary, &pal);
+                        let about_btn = if let Some(tid) = about_tid {
+                            egui::Button::image_and_text(
+                                (tid, Vec2::splat(13.0)),
+                                egui::RichText::new(tr(self.lang, "btn_about"))
+                                    .size(11.5)
+                                    .color(pal.text_primary),
+                            )
+                        } else {
+                            egui::Button::new(tr(self.lang, "btn_about"))
+                        }
+                        .min_size(Vec2::new(btn_w, 26.0))
+                        .fill(pal.bg_glass)
+                        .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                        .rounding(Rounding::ZERO);
+                        if ui.add(about_btn).clicked() {
+                            self.about_updater.open = true;
+                        }
+                    });
+
+                    // Linea de estado truncada dentro de inner_w
+                    let st_line = task_sum
+                        .clone()
+                        .unwrap_or_else(|| tr(self.lang, "status_ready").to_string());
+                    ui.horizontal(|ui| {
+                        let dot_tone = if task_sum.is_some() {
+                            TagTone::Warn
+                        } else {
+                            TagTone::Ok
+                        };
+                        draw_semaphore_dot(ui, dot_tone, &pal);
+                        ui.add_sized(
+                            [(inner_w - 18.0).max(90.0), 16.0],
+                            egui::Label::new(
+                                egui::RichText::new(st_line)
+                                    .size(11.0)
+                                    .color(pal.text_secondary),
+                            )
+                            .truncate(),
+                        );
+                    });
+
+                    ui.horizontal(|ui| {
+                        if let Some(tid) = self.icons.brand(ctx, self.dark_mode) {
+                            ui.image((tid, Vec2::splat(14.0)));
+                        }
+                        ui.label(
+                            egui::RichText::new("by TRODAI")
+                                .size(11.0)
+                                .color(pal.text_muted),
+                        );
                     });
                 });
             });
@@ -1119,7 +1120,7 @@ impl eframe::App for WinOptiRustApp {
             .frame(
                 egui::Frame::none()
                     .fill(panel_fill)
-                    .inner_margin(egui::Margin::symmetric(20.0, 6.0)),
+                    .inner_margin(egui::Margin::symmetric(pad_x, 6.0)),
             )
             .show(ctx, |ui| {
                 let tb_rect = ui.max_rect();
@@ -1229,12 +1230,12 @@ impl eframe::App for WinOptiRustApp {
                 });
             });
 
-        // Area principal con fondo acrilico ~95% + transicion horizontal 145 ms OutCubic
+        // Area principal 100 % opaca borde a borde + margenes responsivos + transicion 145 ms OutCubic
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::TRANSPARENT)
-                    .inner_margin(egui::Margin::symmetric(20.0, 12.0)),
+                    .fill(pal.bg_window)
+                    .inner_margin(egui::Margin::ZERO),
             )
             .show(ctx, |ui| {
                 let area_rect = ui.max_rect();
@@ -1247,26 +1248,36 @@ impl eframe::App for WinOptiRustApp {
                 self.view_transition.notify_tab(tab_idx, animate);
                 let (offset_x, opacity) = self.view_transition.frame_params(ctx, animate);
 
-                let content_rect = ui.available_rect_before_wrap();
-                let shifted = content_rect.translate(Vec2::new(offset_x, 0.0));
-                ui.allocate_new_ui(UiBuilder::new().max_rect(shifted), |ui| {
-                    if opacity < 0.999 {
-                        ui.set_opacity(opacity);
-                    }
-                    match self.active_tab {
-                        NavTab::Resumen => self.ui_overview(ctx, ui, &pal),
-                        NavTab::Almacenamiento => {
-                            self.storage.ui(ctx, ui, &mut self.icons, &pal, animate)
-                        }
-                        NavTab::Procesos => self.processes.ui(ctx, ui, &mut self.icons, &pal),
-                        NavTab::TermicaBios => self.thermal_bios.ui(ctx, ui, &mut self.icons, &pal),
-                        NavTab::Aplicaciones => self.apps.ui(ctx, ui, &mut self.icons, &pal),
-                        NavTab::Inicio => self.startup.ui(ctx, ui, &mut self.icons, &pal),
-                        NavTab::Mantenimiento => {
-                            self.maintenance.ui(ctx, ui, &mut self.icons, &pal)
-                        }
-                    }
-                });
+                egui::Frame::none()
+                    .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
+                    .show(ui, |ui| {
+                        let content_rect = ui.available_rect_before_wrap();
+                        let shifted = content_rect.translate(Vec2::new(offset_x, 0.0));
+                        ui.allocate_new_ui(UiBuilder::new().max_rect(shifted), |ui| {
+                            if opacity < 0.999 {
+                                ui.set_opacity(opacity);
+                            }
+                            match self.active_tab {
+                                NavTab::Resumen => self.ui_overview(ctx, ui, &pal),
+                                NavTab::Almacenamiento => {
+                                    self.storage.ui(ctx, ui, &mut self.icons, &pal, animate)
+                                }
+                                NavTab::Procesos => {
+                                    self.processes.ui(ctx, ui, &mut self.icons, &pal)
+                                }
+                                NavTab::TermicaBios => {
+                                    self.thermal_bios.ui(ctx, ui, &mut self.icons, &pal)
+                                }
+                                NavTab::Aplicaciones => {
+                                    self.apps.ui(ctx, ui, &mut self.icons, &pal)
+                                }
+                                NavTab::Inicio => self.startup.ui(ctx, ui, &mut self.icons, &pal),
+                                NavTab::Mantenimiento => {
+                                    self.maintenance.ui(ctx, ui, &mut self.icons, &pal)
+                                }
+                            }
+                        });
+                    });
             });
 
         if let Some(undo_ids) = self.undo_toast.ui(ctx, &mut self.icons, &pal, animate) {
@@ -2092,9 +2103,8 @@ fn main() -> eframe::Result<()> {
     }
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1200.0, 760.0])
-        .with_min_inner_size([980.0, 650.0])
-        .with_transparent(true)
+        .with_inner_size([1140.0, 620.0])
+        .with_min_inner_size([860.0, 520.0])
         .with_title("WinOptiAI 1.0.0");
     if std::env::args().any(|a| a == "--minimized") {
         viewport = viewport.with_visible(false);

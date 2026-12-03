@@ -139,7 +139,6 @@ impl TableCell {
         self
     }
 
-    #[allow(dead_code)]
     pub fn with_sort_num(mut self, val: f64) -> Self {
         self.sort_num = Some(val);
         self
@@ -321,10 +320,11 @@ pub fn draw_data_table(
         }
     }
     let total_w: f32 = render_widths.iter().sum::<f32>().max(avail_w);
-    let avail_h = ui.available_height();
+    let avail_h = (ui.available_height() - 2.0).max(88.0);
+    let safe_min = min_height.min(avail_h);
     let target_h = match max_height {
-        Some(mh) => mh.min(avail_h.max(min_height)),
-        None => avail_h.max(min_height),
+        Some(mh) => mh.min(avail_h).max(safe_min),
+        None => avail_h.max(safe_min),
     };
 
     egui::Frame::none()

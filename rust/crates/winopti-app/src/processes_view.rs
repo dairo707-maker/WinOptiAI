@@ -469,7 +469,10 @@ impl ProcessesViewState {
             })
             .collect();
 
-        let top_h = (ui.available_height() - 220.0).max(175.0);
+        let proc_avail_h = ui.available_height();
+        let bottom_box_h = (proc_avail_h * 0.36).clamp(132.0, 224.0);
+        let top_h = (proc_avail_h - bottom_box_h - 14.0).max(115.0);
+        let bottom_tbl_h = (bottom_box_h - 52.0).max(78.0);
         draw_data_table(
             ui,
             "processes_main_table",
@@ -647,8 +650,8 @@ impl ProcessesViewState {
                             BG_COLUMNS,
                             &bg_rows,
                             &mut self.bg_table,
-                            110.0,
-                            Some(145.0),
+                            88.0,
+                            Some(bottom_tbl_h),
                             "Pulsa 'Buscar Apps 2do Plano' para detectar programas sin ventana.",
                             |menu_ui, row_id| {
                                 if let Some(app) = self.bg_apps.get(row_id).cloned() {
@@ -691,8 +694,8 @@ impl ProcessesViewState {
                             ZOMBIE_COLUMNS,
                             &z_rows,
                             &mut self.zombie_table,
-                            110.0,
-                            Some(145.0),
+                            88.0,
+                            Some(bottom_tbl_h),
                             "Sin workers Node/Python/uv huerfanos detectados.",
                             |menu_ui, row_id| {
                                 if let Some(z) = self.zombies.get(row_id).cloned() {

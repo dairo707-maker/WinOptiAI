@@ -838,8 +838,12 @@ impl AppsViewState {
                         })
                         .with_color(pal.text_secondary),
                         TableCell::mono(new_ver).with_color(new_col),
-                        TableCell::mono(size_lbl).with_color(pal.text_secondary),
-                        TableCell::text(last_use).with_color(pal.text_secondary),
+                        TableCell::mono(size_lbl)
+                            .with_color(pal.text_secondary)
+                            .with_sort_num(app.size_bytes as f64),
+                        TableCell::text(last_use)
+                            .with_color(pal.text_secondary)
+                            .with_sort_num(app.last_used_ts),
                         TableCell::text(pub_txt).with_color(pal.text_secondary),
                     ],
                 }
