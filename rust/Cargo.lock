@@ -4306,6 +4306,7 @@ dependencies = [
  "winopti-core",
  "winopti-process",
  "winopti-storage",
+ "winopti-system",
  "winopti-win32",
  "winresource",
 ]
@@ -4347,6 +4348,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "winopti-core",
+ "winopti-win32",
+]
+
+[[package]]
+name = "winopti-system"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
  "winopti-core",
  "winopti-win32",
 ]

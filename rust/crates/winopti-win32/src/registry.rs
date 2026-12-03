@@ -3,8 +3,9 @@ use std::collections::HashSet;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
-    HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, HKEY,
+    HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ,
+    REG_SZ, REG_VALUE_TYPE,
 };
 
 use crate::fs::to_wide_null;
@@ -201,6 +202,158 @@ pub fn read_onedrive_accounts() -> Vec<OneDriveRegistryAccount> {
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegHive {
+    HKLM,
+    HKCU,
+    HKCR,
+}
+
+impl RegHive {
+    fn as_hkey(self) -> HKEY {
+        match self {
+            RegHive::HKLM => HKEY_LOCAL_MACHINE,
+            RegHive::HKCU => HKEY_CURRENT_USER,
+            RegHive::HKCR => HKEY_CLASSES_ROOT,
+        }
+    }
+
+    pub fn prefix(self) -> &'static str {
+        match self {
+            RegHive::HKLM => "HKLM",
+            RegHive::HKCU => "HKCU",
+            RegHive::HKCR => "HKCR",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegVal {
+    pub name: String,
+    pub value_str: String,
+    pub reg_type: u32,
+}
+
+/// Lista los nombres de subclaves directas bajo `hive\\subkey` (solo lectura).
+pub fn list_reg_subkeys(hive: RegHive, subkey: &str) -> Vec<String> {
+    let subkey_w = to_wide_null(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        RegOpenKeyExW(
+            hive.as_hkey(),
+            PCWSTR(subkey_w.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if res != ERROR_SUCCESS {
+        return Vec::new();
+    }
+    let out = enum_subkey_names(hkey);
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    out
+}
+
+/// Lee todos los valores directos (SZ, EXPAND_SZ, DWORD) bajo `hive\\subkey` (solo lectura).
+pub fn read_reg_values(hive: RegHive, subkey: &str) -> Vec<RegVal> {
+    let subkey_w = to_wide_null(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        RegOpenKeyExW(
+            hive.as_hkey(),
+            PCWSTR(subkey_w.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if res != ERROR_SUCCESS {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut idx = 0u32;
+    loop {
+        let mut name_buf = vec![0u16; 512];
+        let mut name_len = name_buf.len() as u32;
+        let mut reg_ty: u32 = 0;
+        let mut data_buf = vec![0u8; 4096];
+        let mut data_len = data_buf.len() as u32;
+        let q = unsafe {
+            RegEnumValueW(
+                hkey,
+                idx,
+                PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                Some(&mut reg_ty),
+                Some(data_buf.as_mut_ptr()),
+                Some(&mut data_len),
+            )
+        };
+        if q == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if q == ERROR_MORE_DATA && data_len > 0 {
+            name_len = name_buf.len() as u32;
+            data_buf.resize(data_len as usize + 4, 0);
+            data_len = data_buf.len() as u32;
+            let q2 = unsafe {
+                RegEnumValueW(
+                    hkey,
+                    idx,
+                    PWSTR(name_buf.as_mut_ptr()),
+                    &mut name_len,
+                    None,
+                    Some(&mut reg_ty),
+                    Some(data_buf.as_mut_ptr()),
+                    Some(&mut data_len),
+                )
+            };
+            if q2 != ERROR_SUCCESS {
+                idx += 1;
+                continue;
+            }
+        } else if q != ERROR_SUCCESS {
+            idx += 1;
+            continue;
+        }
+
+        let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+        let actual = (data_len as usize).min(data_buf.len());
+        let ty = REG_VALUE_TYPE(reg_ty);
+        let value_str = if ty == REG_SZ || ty == REG_EXPAND_SZ {
+            let u16s: Vec<u16> = data_buf[..actual]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .collect();
+            let end = u16s.iter().position(|&c| c == 0).unwrap_or(u16s.len());
+            String::from_utf16_lossy(&u16s[..end]).trim().to_string()
+        } else if ty == REG_DWORD && actual >= 4 {
+            let val = u32::from_le_bytes([data_buf[0], data_buf[1], data_buf[2], data_buf[3]]);
+            val.to_string()
+        } else {
+            String::new()
+        };
+        if !value_str.is_empty() || !name.is_empty() {
+            out.push(RegVal {
+                name,
+                value_str,
+                reg_type: reg_ty,
+            });
+        }
+        idx += 1;
+    }
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +363,14 @@ mod tests {
         let tokens = read_uninstall_program_tokens();
         assert!(!tokens.is_empty());
         let _accounts = read_onedrive_accounts();
+    }
+
+    #[test]
+    fn lists_subkeys_and_values_safely() {
+        let subkeys = list_reg_subkeys(RegHive::HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion");
+        assert!(!subkeys.is_empty());
+        let vals = read_reg_values(RegHive::HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion");
+        assert!(!vals.is_empty());
+        assert!(list_reg_subkeys(RegHive::HKCU, r"SOFTWARE\WinOptiAI_NonExistent_M4").is_empty());
     }
 }

@@ -56,6 +56,64 @@ pub fn open_with_default_app(path: &Path) -> bool {
     (res.0 as usize) > 32
 }
 
+/// Abre una URI de configuracion (`ms-settings:...`), enlace web `https://` o herramienta local del sistema (`SystemPropertiesProtection.exe`, etc.).
+pub fn open_uri_or_tool(target: &str) -> bool {
+    let trimmed = target.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let allowed = lower.starts_with("ms-settings:")
+        || lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("lenovo-vantage:")
+        || (!trimmed.contains('\\')
+            && !trimmed.contains('/')
+            && !trimmed.contains("..")
+            && lower.ends_with(".exe"));
+    if !allowed {
+        return false;
+    }
+    let target_w = to_wide_null(trimmed);
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(target_w.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    (res.0 as usize) > 32
+}
+
+/// Ejecuta una herramienta del sistema con elevacion UAC (`ShellExecuteW` verbo `"runas"`).
+pub fn run_elevated_command(exe: &str, args: &str) -> bool {
+    let exe_t = exe.trim();
+    if exe_t.is_empty() || exe_t.contains('\0') || args.contains('\0') {
+        return false;
+    }
+    let exe_w = to_wide_null(exe_t);
+    let args_w = to_wide_null(args.trim());
+    let params = if args.trim().is_empty() {
+        PCWSTR::null()
+    } else {
+        PCWSTR(args_w.as_ptr())
+    };
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("runas"),
+            PCWSTR(exe_w.as_ptr()),
+            params,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    (res.0 as usize) > 32
+}
+
 /// Abre el selector nativo de carpetas de Windows (`IFileOpenDialog`).
 pub fn pick_folder_dialog(title: &str, initial_dir: Option<&Path>) -> Option<PathBuf> {
     let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -102,4 +160,16 @@ pub fn pick_folder_dialog(title: &str, initial_dir: Option<&Path>) -> Option<Pat
         }
     }
     selected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_rejects_empty_or_unsafe_targets() {
+        assert!(!open_uri_or_tool(""));
+        assert!(!open_uri_or_tool("../bad.exe"));
+        assert!(!run_elevated_command("", ""));
+    }
 }

@@ -104,6 +104,18 @@ pub fn is_local_disk_path(path: &str) -> bool {
     kind == DRIVE_FIXED || kind == DRIVE_REMOVABLE
 }
 
+/// Acepta exclusivamente rutas en discos locales fijos (`DRIVE_FIXED`), excluyendo USB/red/UNC.
+pub fn is_fixed_drive_path(path: &str) -> bool {
+    let raw = path.trim();
+    if !is_local_disk_path(raw) {
+        return false;
+    }
+    let drive_root = format!("{}:\\", raw.chars().next().unwrap_or('C'));
+    let wide = to_wide_null(drive_root);
+    let kind = unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) };
+    kind == DRIVE_FIXED
+}
+
 /// Consulta Windows Restart Manager (`Rstrtmgr.dll`) para detectar procesos bloqueando archivos.
 pub fn get_locking_processes(paths: &[&Path]) -> Vec<LockingProcess> {
     let existing: Vec<Vec<u16>> = paths
@@ -238,6 +250,8 @@ mod tests {
         assert!(!is_local_disk_path("//servidor/compartido/app.exe"));
         assert!(!is_local_disk_path("relative\\path.exe"));
         assert!(is_local_disk_path(r"C:\Windows\System32\notepad.exe"));
+        assert!(is_fixed_drive_path(r"C:\Windows\System32\notepad.exe"));
+        assert!(!is_fixed_drive_path(r"\\servidor\compartido\app.exe"));
     }
 
     #[test]

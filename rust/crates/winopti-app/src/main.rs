@@ -3,11 +3,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod charts;
+mod maintenance_view;
 mod motion;
 mod preview;
 mod processes_view;
 mod storage_view;
 mod theme;
+mod thermal_bios_view;
 mod treemap;
 
 use std::time::{Duration, Instant};
@@ -33,6 +35,7 @@ use winopti_win32::{
 };
 
 use crate::charts::{draw_system_gauges, draw_time_series_chart, GaugeItem, TimeSeriesChartArgs};
+use crate::maintenance_view::MaintenanceViewState;
 use crate::motion::{draw_polygonal_mesh, MotionPerformanceGuard};
 use crate::processes_view::ProcessesViewState;
 use crate::storage_view::StorageViewState;
@@ -40,6 +43,7 @@ use crate::theme::{
     apply_trodai_style, draw_status_tag, get_palette, install_embedded_fonts, rasterize_svg,
     TagTone, TrodaiPalette, BRAND_SVG, LOGO_SVG,
 };
+use crate::thermal_bios_view::ThermalBiosViewState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
@@ -130,6 +134,8 @@ struct WinOptiRustApp {
     textures_loaded: bool,
     storage: StorageViewState,
     processes: ProcessesViewState,
+    thermal_bios: ThermalBiosViewState,
+    maintenance: MaintenanceViewState,
 }
 
 impl WinOptiRustApp {
@@ -179,6 +185,8 @@ impl WinOptiRustApp {
             textures_loaded: false,
             storage: StorageViewState::default(),
             processes: ProcessesViewState::default(),
+            thermal_bios: ThermalBiosViewState::default(),
+            maintenance: MaintenanceViewState::default(),
         };
         app.reload_history_ro();
         app
@@ -273,9 +281,17 @@ impl eframe::App for WinOptiRustApp {
         self.ensure_textures(ctx);
         self.storage.poll_bg();
         self.processes.poll_bg();
-        if self.storage.audit_dirty || self.processes.audit_dirty {
+        self.thermal_bios.poll_bg();
+        self.maintenance.poll_bg();
+        if self.storage.audit_dirty
+            || self.processes.audit_dirty
+            || self.thermal_bios.audit_dirty
+            || self.maintenance.audit_dirty
+        {
             self.storage.audit_dirty = false;
             self.processes.audit_dirty = false;
+            self.thermal_bios.audit_dirty = false;
+            self.maintenance.audit_dirty = false;
             self.reload_history_ro();
         }
         if self.dwm_theme_applied != Some(self.dark_mode) {
@@ -297,7 +313,11 @@ impl eframe::App for WinOptiRustApp {
         };
         if animate {
             ctx.request_repaint_after(Duration::from_millis(33));
-        } else if self.storage.is_busy() || self.processes.is_busy() {
+        } else if self.storage.is_busy()
+            || self.processes.is_busy()
+            || self.thermal_bios.is_busy()
+            || self.maintenance.is_busy()
+        {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else {
             ctx.request_repaint_after(Duration::from_secs(2));
@@ -511,6 +531,8 @@ impl eframe::App for WinOptiRustApp {
                 NavTab::Resumen => self.ui_overview(ui, &pal),
                 NavTab::Almacenamiento => self.storage.ui(ctx, ui, &pal),
                 NavTab::Procesos => self.processes.ui(ctx, ui, &pal),
+                NavTab::TermicaBios => self.thermal_bios.ui(ctx, ui, &pal),
+                NavTab::Mantenimiento => self.maintenance.ui(ctx, ui, &pal),
                 other => self.ui_placeholder(ui, other, &pal),
             });
     }
@@ -1124,7 +1146,7 @@ fn run_self_check() -> i32 {
     let audit_count = load_audit_events(&policy.audit_path, 0.0).len();
     let report = serde_json::json!({
         "status": "ok",
-        "runtime": "winoptiai-rust-m3",
+        "runtime": "winoptiai-rust-m4",
         "app_dir": app_dir.display().to_string(),
         "theme_mode": policy.config.theme_mode,
         "language": policy.config.language,

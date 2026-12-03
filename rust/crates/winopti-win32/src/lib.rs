@@ -12,8 +12,8 @@ pub mod system;
 pub use fs::{
     attrs_is_cloud_only, attrs_is_reparse_or_system, attrs_skip_entry, create_ntfs_hardlink,
     dehydrate_onedrive_file, file_volume_and_index, get_file_attributes, get_locking_processes,
-    is_cloud_only_file, is_local_disk_path, is_reparse_or_system_file, LockingProcess,
-    CLOUD_ONLY_DIR_MASK, CLOUD_ONLY_MASK,
+    is_cloud_only_file, is_fixed_drive_path, is_local_disk_path, is_reparse_or_system_file,
+    LockingProcess, CLOUD_ONLY_DIR_MASK, CLOUD_ONLY_MASK,
 };
 pub use pdh::{read_performance_info, PdhReader, PdhSnapshot, PerformanceInfoSnapshot};
 pub use process::{
@@ -21,9 +21,13 @@ pub use process::{
     terminate_process_pid, trim_process_working_set, visible_window_pids,
 };
 pub use registry::{
-    read_onedrive_accounts, read_uninstall_program_tokens, OneDriveRegistryAccount,
+    list_reg_subkeys, read_onedrive_accounts, read_reg_values, read_uninstall_program_tokens,
+    OneDriveRegistryAccount, RegHive, RegVal,
 };
-pub use shell::{open_with_default_app, pick_folder_dialog, reveal_in_explorer};
+pub use shell::{
+    open_uri_or_tool, open_with_default_app, pick_folder_dialog, reveal_in_explorer,
+    run_elevated_command,
+};
 pub use single_instance::SingleInstanceGuard;
 pub use system::{
     apply_window_theme, apply_window_theme_for_current_thread, disk_usage_gb, get_memory_snapshot,

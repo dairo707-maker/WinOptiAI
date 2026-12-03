@@ -12,6 +12,7 @@ winopti-win32 = { workspace = true }
 winopti-core = { workspace = true }
 winopti-storage = { workspace = true }
 winopti-process = { workspace = true }
+winopti-system = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
 image = { workspace = true }
