@@ -7,8 +7,9 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, ShellExecuteW,
-    FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+    SetCurrentProcessExplicitAppUserModelID, ShellExecuteW, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
+    FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -162,6 +163,53 @@ pub fn pick_folder_dialog(title: &str, initial_dir: Option<&Path>) -> Option<Pat
     selected
 }
 
+/// Fija el AppUserModelID en Windows para agrupar ventana y notificaciones bajo `TRODAI.WinOptiAI`.
+pub fn set_app_user_model_id(app_id: &str) -> bool {
+    let trimmed = app_id.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return false;
+    }
+    let wide = to_wide_null(trimmed);
+    unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(wide.as_ptr())).is_ok() }
+}
+
+/// Abre de forma visible un instalador oficial verificado `.exe` en disco local (sin .cmd ocultos).
+pub fn launch_installer_visible(setup_path: &Path, args: &str, work_dir: &Path) -> bool {
+    let raw = setup_path.to_string_lossy();
+    let lower = raw.to_ascii_lowercase();
+    if !is_local_disk_path(&raw) || !lower.ends_with(".exe") || !setup_path.is_file() {
+        return false;
+    }
+    if args.contains('\0') {
+        return false;
+    }
+    let path_w = to_wide_null(setup_path.as_os_str());
+    let args_w = to_wide_null(args.trim());
+    let params = if args.trim().is_empty() {
+        PCWSTR::null()
+    } else {
+        PCWSTR(args_w.as_ptr())
+    };
+    let wd_str = work_dir.to_string_lossy();
+    let wd_w = to_wide_null(work_dir.as_os_str());
+    let dir_ptr = if is_local_disk_path(&wd_str) && work_dir.is_dir() {
+        PCWSTR(wd_w.as_ptr())
+    } else {
+        PCWSTR::null()
+    };
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(path_w.as_ptr()),
+            params,
+            dir_ptr,
+            SW_SHOWNORMAL,
+        )
+    };
+    (res.0 as usize) > 32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,5 +219,15 @@ mod tests {
         assert!(!open_uri_or_tool(""));
         assert!(!open_uri_or_tool("../bad.exe"));
         assert!(!run_elevated_command("", ""));
+        assert!(!launch_installer_visible(
+            Path::new(r"\\servidor\compartido\setup.exe"),
+            "",
+            Path::new(r"C:\Temp"),
+        ));
+        assert!(!launch_installer_visible(
+            Path::new(r"C:\Windows\System32\notepad.txt"),
+            "",
+            Path::new(r"C:\Windows\System32"),
+        ));
     }
 }

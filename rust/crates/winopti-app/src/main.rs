@@ -2,18 +2,22 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about_updater_dialog;
 mod apps_view;
 mod charts;
 mod maintenance_view;
 mod motion;
+mod notifications_drawer;
 mod preview;
 mod processes_view;
 mod startup_view;
 mod storage_view;
 mod theme;
 mod thermal_bios_view;
+mod tour_dialog;
 mod treemap;
 
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
@@ -22,24 +26,28 @@ use egui::{
     Vec2,
 };
 
+use winopti_core::i18n::{detect_default_language, tr, Lang};
 use winopti_core::metrics_history::{
     epoch_now, load_audit_events, AuditEvent, MetricSample, MetricsStore, RANGE_24H, RANGE_7D,
 };
 use winopti_core::safety_guard::default_app_data_dir;
 use winopti_core::sre_policy::{AuditRecord, SREPolicyConfig, SREPolicyEngine};
+use winopti_core::updater::APP_VERSION;
 use winopti_process::telemetry::{
     diagnose_bottleneck, BottleneckDiagnosis, BottleneckTone, LiveSystemTelemetry,
     SustainedBottleneckMonitor, TelemetrySampler,
 };
 use winopti_win32::{
     apply_window_theme_for_current_thread, disk_usage_gb, get_memory_snapshot, is_user_admin,
-    MemorySnapshot,
+    set_app_user_model_id, MemorySnapshot, SingleInstanceGuard, SystemTrayHandle, TrayCommand,
 };
 
+use crate::about_updater_dialog::AboutUpdaterDialogState;
 use crate::apps_view::AppsViewState;
 use crate::charts::{draw_system_gauges, draw_time_series_chart, GaugeItem, TimeSeriesChartArgs};
 use crate::maintenance_view::MaintenanceViewState;
 use crate::motion::{draw_polygonal_mesh, MotionPerformanceGuard};
+use crate::notifications_drawer::NotificationsDrawerState;
 use crate::processes_view::ProcessesViewState;
 use crate::startup_view::StartupViewState;
 use crate::storage_view::StorageViewState;
@@ -48,6 +56,7 @@ use crate::theme::{
     TagTone, TrodaiPalette, BRAND_SVG, LOGO_SVG,
 };
 use crate::thermal_bios_view::ThermalBiosViewState;
+use crate::tour_dialog::TourDialogState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
@@ -71,16 +80,21 @@ impl NavTab {
         NavTab::Mantenimiento,
     ];
 
-    fn title(self) -> &'static str {
-        match self {
-            NavTab::Resumen => "Resumen",
-            NavTab::Almacenamiento => "Almacenamiento",
-            NavTab::Procesos => "Procesos",
-            NavTab::TermicaBios => "Termica / BIOS",
-            NavTab::Aplicaciones => "Aplicaciones",
-            NavTab::Inicio => "Inicio",
-            NavTab::Mantenimiento => "Mantenimiento",
-        }
+    fn from_index(idx: usize) -> Self {
+        Self::ALL.get(idx).copied().unwrap_or(NavTab::Resumen)
+    }
+
+    fn title_i18n(self, lang: Lang) -> &'static str {
+        let key = match self {
+            NavTab::Resumen => "nav_overview",
+            NavTab::Almacenamiento => "nav_storage",
+            NavTab::Procesos => "nav_processes",
+            NavTab::TermicaBios => "nav_thermal",
+            NavTab::Aplicaciones => "nav_apps",
+            NavTab::Inicio => "nav_startup",
+            NavTab::Mantenimiento => "nav_maintenance",
+        };
+        tr(lang, key)
     }
 
     fn milestone(self) -> &'static str {
@@ -142,6 +156,12 @@ struct WinOptiRustApp {
     apps: AppsViewState,
     startup: StartupViewState,
     maintenance: MaintenanceViewState,
+    lang: Lang,
+    tour: TourDialogState,
+    about_updater: AboutUpdaterDialogState,
+    notifications: NotificationsDrawerState,
+    _tray: Option<SystemTrayHandle>,
+    tray_rx: Option<Receiver<TrayCommand>>,
 }
 
 impl WinOptiRustApp {
@@ -150,6 +170,15 @@ impl WinOptiRustApp {
         let policy_ro = SREPolicyEngine::open_readonly(None);
         let config = policy_ro.config.clone();
         let dark_mode = config.theme_mode != "light";
+        let lang = if config.language.trim().is_empty() {
+            detect_default_language()
+        } else {
+            Lang::from_code(&config.language)
+        };
+        let (tray_handle, tray_rx) = match SystemTrayHandle::start("WinOptiAI v1.0.0 — TRODAI") {
+            Some((h, r)) => (Some(h), Some(r)),
+            None => (None, None),
+        };
         let pal = get_palette(dark_mode);
         apply_trodai_style(&cc.egui_ctx, &pal);
 
@@ -195,7 +224,14 @@ impl WinOptiRustApp {
             apps: AppsViewState::default(),
             startup: StartupViewState::default(),
             maintenance: MaintenanceViewState::default(),
+            lang,
+            tour: TourDialogState::default(),
+            about_updater: AboutUpdaterDialogState::default(),
+            notifications: NotificationsDrawerState::default(),
+            _tray: tray_handle,
+            tray_rx,
         };
+        app.notifications.ensure_loaded_ro();
         app.reload_history_ro();
         app
     }
@@ -293,6 +329,40 @@ impl eframe::App for WinOptiRustApp {
         self.apps.poll_bg();
         self.startup.poll_bg();
         self.maintenance.poll_bg();
+        if self.about_updater.poll_bg() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        let mut tray_cmds = Vec::new();
+        if let Some(ref rx) = self.tray_rx {
+            while let Ok(c) = rx.try_recv() {
+                tray_cmds.push(c);
+            }
+        }
+        for cmd in tray_cmds {
+            match cmd {
+                TrayCommand::Show => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayCommand::ToggleFocus => {
+                    self.active_tab = NavTab::Procesos;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayCommand::CheckUpdates => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.about_updater.open = true;
+                    self.about_updater.spawn_check();
+                }
+                TrayCommand::Quit => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
         if self.storage.audit_dirty
             || self.processes.audit_dirty
             || self.thermal_bios.audit_dirty
@@ -333,6 +403,7 @@ impl eframe::App for WinOptiRustApp {
             || self.apps.is_busy()
             || self.startup.is_busy()
             || self.maintenance.is_busy()
+            || self.about_updater.is_busy()
         {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else {
@@ -378,7 +449,7 @@ impl eframe::App for WinOptiRustApp {
                                 .color(pal.text_primary),
                         );
                         ui.label(
-                            egui::RichText::new("v1.0.0-alpha.1 (Rust)")
+                            egui::RichText::new("v1.0.0 (Rust)")
                                 .font(FontId::monospace(10.0))
                                 .color(pal.text_muted),
                         );
@@ -425,7 +496,7 @@ impl eframe::App for WinOptiRustApp {
                     ui.painter().text(
                         Pos2::new(rect.left() + 18.0, rect.center().y),
                         Align2::LEFT_CENTER,
-                        tab.title(),
+                        tab.title_i18n(self.lang),
                         FontId::proportional(13.0),
                         txt_col,
                     );
@@ -462,7 +533,7 @@ impl eframe::App for WinOptiRustApp {
                         } else {
                             draw_status_tag(ui, "MODO ESTANDAR", TagTone::Neutral, &pal);
                         }
-                        draw_status_tag(ui, "SOLO LECTURA", TagTone::Neutral, &pal);
+                        draw_status_tag(ui, "v1.0.0 RUST", TagTone::Ok, &pal);
                     });
                 });
             });
@@ -501,11 +572,14 @@ impl eframe::App for WinOptiRustApp {
                             .color(pal.text_secondary),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let theme_lbl = if self.dark_mode {
-                            "Tema Claro"
-                        } else {
-                            "Tema Oscuro"
-                        };
+                        let theme_lbl = tr(
+                            self.lang,
+                            if self.dark_mode {
+                                "btn_theme_light"
+                            } else {
+                                "btn_theme_dark"
+                            },
+                        );
                         let btn = egui::Button::new(
                             egui::RichText::new(theme_lbl)
                                 .size(11.5)
@@ -516,11 +590,89 @@ impl eframe::App for WinOptiRustApp {
                         .rounding(Rounding::same(6.0));
                         if ui.add(btn).clicked() {
                             self.dark_mode = !self.dark_mode;
+                            if let Ok(mut eng) = SREPolicyEngine::new(None) {
+                                eng.config.theme_mode = if self.dark_mode {
+                                    "dark".to_string()
+                                } else {
+                                    "light".to_string()
+                                };
+                                let _ = eng.save_config();
+                            }
                         }
                         if ui
                             .add(
                                 egui::Button::new(
-                                    egui::RichText::new("Recargar datos")
+                                    egui::RichText::new(self.lang.label())
+                                        .size(11.5)
+                                        .color(pal.text_primary),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                                .rounding(Rounding::same(6.0)),
+                            )
+                            .clicked()
+                        {
+                            self.lang = self.lang.next();
+                            if let Ok(mut eng) = SREPolicyEngine::new(None) {
+                                eng.config.language = self.lang.code().to_string();
+                                let _ = eng.save_config();
+                            }
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(tr(self.lang, "btn_about"))
+                                        .size(11.5)
+                                        .color(pal.text_primary),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                                .rounding(Rounding::same(6.0)),
+                            )
+                            .clicked()
+                        {
+                            self.about_updater.open = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(tr(self.lang, "btn_tour"))
+                                        .size(11.5)
+                                        .color(pal.text_primary),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                                .rounding(Rounding::same(6.0)),
+                            )
+                            .clicked()
+                        {
+                            self.tour.show_from_start();
+                        }
+                        let unread = self.notifications.unread_count();
+                        let notif_lbl = if unread > 0 {
+                            format!("{} ({unread})", tr(self.lang, "btn_notifications"))
+                        } else {
+                            tr(self.lang, "btn_notifications").to_string()
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(notif_lbl)
+                                        .size(11.5)
+                                        .color(pal.text_primary),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                                .rounding(Rounding::same(6.0)),
+                            )
+                            .clicked()
+                        {
+                            self.notifications.open = !self.notifications.open;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(tr(self.lang, "btn_reload"))
                                         .size(11.5)
                                         .color(pal.text_primary),
                                 )
@@ -531,6 +683,7 @@ impl eframe::App for WinOptiRustApp {
                             .clicked()
                         {
                             self.reload_history_ro();
+                            self.notifications.reload_ro();
                         }
                     });
                 });
@@ -552,6 +705,21 @@ impl eframe::App for WinOptiRustApp {
                 NavTab::Inicio => self.startup.ui(ctx, ui, &pal),
                 NavTab::Mantenimiento => self.maintenance.ui(ctx, ui, &pal),
             });
+
+        let (tour_tab, tour_done) = self.tour.ui(ctx, &pal, self.lang);
+        if let Some(t_idx) = tour_tab {
+            self.active_tab = NavTab::from_index(t_idx);
+        }
+        if tour_done {
+            if let Ok(mut eng) = SREPolicyEngine::new(None) {
+                eng.config.onboarding_completed = true;
+                let _ = eng.save_config();
+            }
+        }
+        self.about_updater.ui(ctx, &pal, self.lang);
+        if let Some(n_tab) = self.notifications.ui(ctx, &pal, self.lang) {
+            self.active_tab = NavTab::from_index(n_tab);
+        }
     }
 }
 
@@ -651,8 +819,11 @@ impl WinOptiRustApp {
                             };
                             if ui
                                 .add(
-                                    egui::Button::new(format!("Abrir {}", target_tab.title()))
-                                        .stroke(Stroke::new(1.0_f32, pal.border_hairline)),
+                                    egui::Button::new(format!(
+                                        "Abrir {}",
+                                        target_tab.title_i18n(self.lang)
+                                    ))
+                                    .stroke(Stroke::new(1.0_f32, pal.border_hairline)),
                                 )
                                 .clicked()
                             {
@@ -1132,7 +1303,8 @@ fn run_self_check() -> i32 {
     let audit_count = load_audit_events(&policy.audit_path, 0.0).len();
     let report = serde_json::json!({
         "status": "ok",
-        "runtime": "winoptiai-rust-m5",
+        "version": APP_VERSION,
+        "runtime": "winoptiai-rust-v1.0.0",
         "app_dir": app_dir.display().to_string(),
         "theme_mode": policy.config.theme_mode,
         "language": policy.config.language,
@@ -1170,10 +1342,19 @@ fn main() -> eframe::Result<()> {
         std::process::exit(code);
     }
 
+    let _ = set_app_user_model_id("TRODAI.WinOptiAI");
+    let _single_guard = SingleInstanceGuard::try_acquire("Local\\TRODAI_WinOptiAI_Rust_Instance");
+    if !_single_guard.acquired {
+        return Ok(());
+    }
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1200.0, 760.0])
         .with_min_inner_size([980.0, 650.0])
-        .with_title("WinOptiAI 1.0.0-alpha.1 (Rust)");
+        .with_title("WinOptiAI 1.0.0 (Rust)");
+    if std::env::args().any(|a| a == "--minimized") {
+        viewport = viewport.with_visible(false);
+    }
     if let Some(icon) = load_viewport_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }

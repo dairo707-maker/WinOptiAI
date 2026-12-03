@@ -1,0 +1,182 @@
+//! Panel flotante M6: Centro de Avisos (`notifications.json`) compatible con Python.
+
+use egui::{Align, Align2, FontId, Layout, Rounding, Stroke, Vec2};
+use winopti_core::i18n::{tr, Lang};
+use winopti_core::notifications::{NotificationCenter, NotificationItem};
+
+use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
+
+#[derive(Default)]
+pub struct NotificationsDrawerState {
+    pub open: bool,
+    loaded_once: bool,
+    items: Vec<NotificationItem>,
+    unread: usize,
+}
+
+impl NotificationsDrawerState {
+    pub fn ensure_loaded_ro(&mut self) {
+        if self.loaded_once {
+            return;
+        }
+        self.loaded_once = true;
+        self.reload_ro();
+    }
+
+    pub fn reload_ro(&mut self) {
+        let ro = NotificationCenter::open_readonly(None);
+        self.unread = ro.unread_count();
+        self.items = ro.list_items().to_vec();
+    }
+
+    pub fn unread_count(&self) -> usize {
+        self.unread
+    }
+
+    /// Dibuja el centro de notificaciones; devuelve `Some(tab_idx)` si el usuario pulsa un aviso.
+    pub fn ui(&mut self, ctx: &egui::Context, pal: &TrodaiPalette, lang: Lang) -> Option<usize> {
+        self.ensure_loaded_ro();
+        if !self.open {
+            return None;
+        }
+
+        let mut jump_tab = None;
+        let mut mark_read = false;
+        let mut clear_all = false;
+        let mut remove_id: Option<String> = None;
+
+        egui::Window::new(tr(lang, "notif_title"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::RIGHT_TOP, Vec2::new(-18.0, 52.0))
+            .fixed_size([430.0, 420.0])
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(pal.bg_glass_elevated)
+                    .stroke(Stroke::new(1.0_f32, pal.border_strong))
+                    .rounding(Rounding::ZERO),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            self.unread > 0,
+                            egui::Button::new("Marcar leidos").rounding(Rounding::ZERO),
+                        )
+                        .clicked()
+                    {
+                        mark_read = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.items.is_empty(),
+                            egui::Button::new("Limpiar").rounding(Rounding::ZERO),
+                        )
+                        .clicked()
+                    {
+                        clear_all = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::new(tr(lang, "close")).rounding(Rounding::ZERO))
+                            .clicked()
+                        {
+                            self.open = false;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if self.items.is_empty() {
+                            ui.label(
+                                egui::RichText::new(tr(lang, "notif_empty"))
+                                    .size(12.0)
+                                    .color(pal.text_muted),
+                            );
+                            return;
+                        }
+                        for it in &self.items {
+                            let tone = match it.kind.as_str() {
+                                "ERROR" => TagTone::Risk,
+                                "AVISO" | "SUGERENCIA" => TagTone::Warn,
+                                _ => TagTone::Ok,
+                            };
+                            egui::Frame::none()
+                                .fill(pal.bg_glass)
+                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                                .inner_margin(8.0)
+                                .rounding(Rounding::ZERO)
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        draw_status_tag(ui, &it.kind, tone, pal);
+                                        ui.label(
+                                            egui::RichText::new(&it.title)
+                                                .size(12.0)
+                                                .strong()
+                                                .color(pal.text_primary),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new("X")
+                                                            .rounding(Rounding::ZERO),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    remove_id = Some(it.notif_id.clone());
+                                                }
+                                                if let Some(tab) = it.action_tab {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new("Abrir")
+                                                                .rounding(Rounding::ZERO),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        jump_tab = Some(tab);
+                                                        self.open = false;
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.label(
+                                        egui::RichText::new(&it.detail)
+                                            .size(11.0)
+                                            .color(pal.text_secondary),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(&it.timestamp)
+                                            .font(FontId::monospace(10.0))
+                                            .color(pal.text_muted),
+                                    );
+                                });
+                            ui.add_space(4.0);
+                        }
+                    });
+            });
+
+        if mark_read || clear_all || remove_id.is_some() {
+            if let Ok(mut nc) = NotificationCenter::new(None, 80) {
+                if mark_read {
+                    let _ = nc.mark_all_read();
+                }
+                if clear_all {
+                    let _ = nc.clear_all();
+                }
+                if let Some(id) = remove_id {
+                    let _ = nc.remove(&id);
+                }
+                self.unread = nc.unread_count();
+                self.items = nc.list_items().to_vec();
+            }
+        }
+
+        jump_tab
+    }
+}

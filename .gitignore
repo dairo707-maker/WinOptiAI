@@ -29,4 +29,5 @@ desktop.ini
 
 # Rust build artifacts
 rust/target/
+dist_rust/
 *.pdb

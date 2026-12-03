@@ -4295,7 +4295,7 @@ dependencies = [
 
 [[package]]
 name = "winopti-app"
-version = "1.0.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -4314,7 +4314,7 @@ dependencies = [
 
 [[package]]
 name = "winopti-apps"
-version = "1.0.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "serde",
@@ -4327,7 +4327,7 @@ dependencies = [
 
 [[package]]
 name = "winopti-core"
-version = "1.0.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -4342,7 +4342,7 @@ dependencies = [
 
 [[package]]
 name = "winopti-process"
-version = "1.0.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "sysinfo",
  "tempfile",
@@ -4352,7 +4352,7 @@ dependencies = [
 
 [[package]]
 name = "winopti-storage"
-version = "1.0.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "chrono",
@@ -4368,7 +4368,7 @@ dependencies = [
 
 [[package]]
 name = "winopti-system"
-version = "1.0.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "serde",
@@ -4381,7 +4381,7 @@ dependencies = [
 
 [[package]]
 name = "winopti-win32"
-version = "1.0.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "tempfile",
  "windows 0.58.0",
