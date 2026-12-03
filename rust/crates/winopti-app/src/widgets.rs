@@ -19,10 +19,53 @@ pub enum ActionRole {
     ModeTab { selected: bool },
 }
 
-/// Dibuja la cuadricula arquitectonica sutil cada 24 px detras de los paneles.
-pub fn draw_notebook_grid(painter: &egui::Painter, rect: Rect, pal: &TrodaiPalette) {
+/// Dibuja el lienzo acrilico ~95% con brillo diagonal TRODAI y cuadricula arquitectonica cada 24 px.
+pub fn draw_acrylic_notebook_backdrop(painter: &egui::Painter, rect: Rect, pal: &TrodaiPalette) {
+    let base_bg = if pal.is_dark {
+        Color32::from_rgba_unmultiplied(10, 15, 29, 242)
+    } else {
+        Color32::from_rgba_unmultiplied(248, 250, 252, 246)
+    };
+    painter.rect_filled(rect, Rounding::ZERO, base_bg);
+
+    let glow_tl = if pal.is_dark {
+        Color32::from_rgba_unmultiplied(14, 165, 233, 11)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 38)
+    };
+    let glow_br = if pal.is_dark {
+        Color32::from_rgba_unmultiplied(59, 130, 246, 13)
+    } else {
+        Color32::from_rgba_unmultiplied(59, 130, 246, 11)
+    };
+    let mid = rect.center();
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            rect.left_top(),
+            Pos2::new(mid.x + 80.0, rect.top()),
+            Pos2::new(rect.left(), mid.y + 80.0),
+        ],
+        glow_tl,
+        Stroke::NONE,
+    ));
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            rect.right_bottom(),
+            Pos2::new(mid.x - 80.0, rect.bottom()),
+            Pos2::new(rect.right(), mid.y - 80.0),
+        ],
+        glow_br,
+        Stroke::NONE,
+    ));
+
     let step = 24.0_f32;
-    let stroke = Stroke::new(1.0_f32, pal.grid_line);
+    let line_col = Color32::from_rgba_unmultiplied(
+        pal.grid_line.r(),
+        pal.grid_line.g(),
+        pal.grid_line.b(),
+        if pal.is_dark { 190 } else { 205 },
+    );
+    let stroke = Stroke::new(1.0_f32, line_col);
     let mut x = rect.left() + step;
     while x < rect.right() {
         painter.line_segment(

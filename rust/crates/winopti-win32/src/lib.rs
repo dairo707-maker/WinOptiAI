@@ -33,6 +33,7 @@ pub use shell::{
 pub use single_instance::SingleInstanceGuard;
 pub use system::{
     apply_window_theme, apply_window_theme_for_current_thread, disk_usage_gb, get_memory_snapshot,
-    is_battery_saver_active, is_user_admin, windows_animations_enabled, MemorySnapshot,
+    is_battery_saver_active, is_user_admin, play_recycle_sound, primary_work_area,
+    recycle_sound_path, windows_animations_enabled, MemorySnapshot,
 };
 pub use tray::{notify_existing_instance, SystemTrayHandle, TrayCommand, TrayMenuState};

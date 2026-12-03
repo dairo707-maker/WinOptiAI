@@ -52,8 +52,10 @@ pub struct TableCell {
     pub bold: bool,
     pub badge: Option<TagTone>,
     pub icon: Option<TextureId>,
+    pub trash_icon: Option<TextureId>,
     pub checkbox: Option<bool>,
     pub tooltip: Option<String>,
+    pub sort_num: Option<f64>,
 }
 
 impl TableCell {
@@ -65,8 +67,10 @@ impl TableCell {
             bold: false,
             badge: None,
             icon: None,
+            trash_icon: None,
             checkbox: None,
             tooltip: None,
+            sort_num: None,
         }
     }
 
@@ -78,8 +82,10 @@ impl TableCell {
             bold: false,
             badge: None,
             icon: None,
+            trash_icon: None,
             checkbox: None,
             tooltip: None,
+            sort_num: None,
         }
     }
 
@@ -91,8 +97,10 @@ impl TableCell {
             bold: true,
             badge: Some(tone),
             icon: None,
+            trash_icon: None,
             checkbox: None,
             tooltip: None,
+            sort_num: None,
         }
     }
 
@@ -104,8 +112,10 @@ impl TableCell {
             bold: false,
             badge: None,
             icon: None,
+            trash_icon: None,
             checkbox: Some(checked),
             tooltip: None,
+            sort_num: None,
         }
     }
 
@@ -124,6 +134,17 @@ impl TableCell {
         self
     }
 
+    pub fn with_trash_icon(mut self, icon: Option<TextureId>) -> Self {
+        self.trash_icon = icon;
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn with_sort_num(mut self, val: f64) -> Self {
+        self.sort_num = Some(val);
+        self
+    }
+
     pub fn with_tooltip(mut self, tip: impl Into<String>) -> Self {
         let s = tip.into();
         if !s.is_empty() {
@@ -131,6 +152,59 @@ impl TableCell {
         }
         self
     }
+}
+
+pub fn parse_display_sort_key(text: &str) -> Option<f64> {
+    let raw = text.trim();
+    if raw.is_empty() || matches!(raw, "-" | "--" | "N/D" | "n/d") {
+        return None;
+    }
+    let low = raw.to_ascii_lowercase();
+    let units: &[(&str, f64)] = &[
+        ("gb/s", 1024.0),
+        ("mb/s", 1.0),
+        ("kb/s", 1.0 / 1024.0),
+        ("b/s", 1.0 / (1024.0 * 1024.0)),
+        ("tb", 1024.0 * 1024.0 * 1024.0 * 1024.0),
+        ("gb", 1024.0 * 1024.0 * 1024.0),
+        ("mb", 1024.0 * 1024.0),
+        ("kb", 1024.0),
+        ("ms", 1.0),
+        ("°c", 1.0),
+        ("°f", 1.0),
+        (" c", 1.0),
+        ("%", 1.0),
+        (" d", 1.0),
+        (" h", 1.0),
+        (" s", 1.0),
+        (" b", 1.0),
+    ];
+    for &(sfx, mult) in units {
+        if let Some(num_part) = low.strip_suffix(sfx) {
+            let cleaned = num_part.trim().replace(',', "");
+            if let Ok(v) = cleaned.parse::<f64>() {
+                if v.is_finite() {
+                    return Some(v * mult);
+                }
+            }
+            return None;
+        }
+    }
+    if let Some(num_part) = low.strip_suffix('b') {
+        let cleaned = num_part.trim().replace(',', "");
+        if let Ok(v) = cleaned.parse::<f64>() {
+            if v.is_finite() {
+                return Some(v);
+            }
+        }
+    }
+    let cleaned = low.replace(',', "");
+    if let Ok(v) = cleaned.parse::<f64>() {
+        if v.is_finite() {
+            return Some(v);
+        }
+    }
+    None
 }
 
 pub struct TableRow {
@@ -185,11 +259,41 @@ pub struct TableOutput {
     pub clicked_row: Option<usize>,
     pub double_clicked_row: Option<usize>,
     pub toggled_checkbox_row: Option<usize>,
+    pub trash_clicked_row: Option<usize>,
     pub sort_changed: bool,
 }
 
 const HEADER_H: f32 = 28.0;
 const ROW_H: f32 = 30.0;
+
+fn compare_cells(a: Option<&TableCell>, b: Option<&TableCell>, asc: bool) -> std::cmp::Ordering {
+    let ord = match (a, b) {
+        (None, None) => return std::cmp::Ordering::Equal,
+        (None, Some(_)) => return std::cmp::Ordering::Greater,
+        (Some(_), None) => return std::cmp::Ordering::Less,
+        (Some(ca), Some(cb)) => {
+            let na = ca.sort_num.or_else(|| parse_display_sort_key(&ca.text));
+            let nb = cb.sort_num.or_else(|| parse_display_sort_key(&cb.text));
+            match (na, nb) {
+                (Some(va), Some(vb)) => va.total_cmp(&vb),
+                (Some(_), None) => return std::cmp::Ordering::Less,
+                (None, Some(_)) => return std::cmp::Ordering::Greater,
+                (None, None) => {
+                    if let (Some(ba), Some(bb)) = (ca.checkbox, cb.checkbox) {
+                        ba.cmp(&bb)
+                    } else {
+                        ca.text.to_lowercase().cmp(&cb.text.to_lowercase())
+                    }
+                }
+            }
+        }
+    };
+    if asc {
+        ord
+    } else {
+        ord.reverse()
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_data_table(
@@ -237,6 +341,7 @@ pub fn draw_data_table(
                 .auto_shrink([false, false])
                 .max_height(target_h)
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     // Cabecera fija superior
                     let (hdr_rect, _) =
                         ui.allocate_exact_size(Vec2::new(total_w, HEADER_H), Sense::hover());
@@ -367,8 +472,17 @@ pub fn draw_data_table(
                         return;
                     }
 
+                    let mut ordered: Vec<&TableRow> = rows.iter().collect();
+                    if let Some(sc) = state.sort_col {
+                        let asc = state.sort_asc;
+                        ordered.sort_by(|a, b| {
+                            compare_cells(a.cells.get(sc), b.cells.get(sc), asc)
+                                .then_with(|| a.id.cmp(&b.id))
+                        });
+                    }
+
                     // Filas zebra
-                    for (vis_idx, row) in rows.iter().enumerate() {
+                    for (vis_idx, row) in ordered.into_iter().enumerate() {
                         let (row_rect, row_resp) =
                             ui.allocate_exact_size(Vec2::new(total_w, ROW_H), Sense::click());
                         if !ui.is_rect_visible(row_rect) {
@@ -403,18 +517,11 @@ pub fn draw_data_table(
                             );
                         }
 
-                        if row_resp.clicked() || row_resp.secondary_clicked() {
-                            state.selected_row = Some(row.id);
-                            out.clicked_row = Some(row.id);
-                        }
-                        if row_resp.double_clicked() {
-                            state.selected_row = Some(row.id);
-                            out.double_clicked_row = Some(row.id);
-                        }
                         row_resp.context_menu(|ui| row_context_menu(ui, row.id));
 
                         let mut cx = row_rect.left();
                         let mut hovered_tip: Option<String> = None;
+                        let mut child_clicked = false;
 
                         for (c_idx, col) in columns.iter().enumerate() {
                             let cw = render_widths
@@ -476,6 +583,7 @@ pub fn draw_data_table(
                                     }
                                     if cb_resp.clicked() {
                                         out.toggled_checkbox_row = Some(row.id);
+                                        child_clicked = true;
                                     }
                                     content_left += 22.0;
                                 }
@@ -493,6 +601,44 @@ pub fn draw_data_table(
                                         Color32::WHITE,
                                     );
                                     content_left += 22.0;
+                                }
+
+                                // Icono caneca inline al final de celda (opacidad 0.55 -> 1.0 en hover)
+                                let trash_reserve = if cell.trash_icon.is_some() {
+                                    26.0_f32
+                                } else {
+                                    0.0
+                                };
+                                if let Some(tid) = cell.trash_icon {
+                                    let t_rect = Rect::from_center_size(
+                                        Pos2::new(cell_rect.right() - 14.0, cell_rect.center().y),
+                                        Vec2::splat(15.0),
+                                    );
+                                    let t_resp = ui.interact(
+                                        t_rect.expand(3.0),
+                                        ui.make_persistent_id((id_salt, "trash", row.id, c_idx)),
+                                        Sense::click(),
+                                    );
+                                    let t_hover = t_resp.hovered();
+                                    if t_hover {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    let tint = if t_hover {
+                                        Color32::WHITE
+                                    } else {
+                                        Color32::from_white_alpha(140)
+                                    };
+                                    cell_clipped.image(
+                                        tid,
+                                        t_rect,
+                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                        tint,
+                                    );
+                                    if t_resp.clicked() {
+                                        out.trash_clicked_row = Some(row.id);
+                                        child_clicked = true;
+                                    }
+                                    let _ = t_resp.on_hover_text("Enviar a Cuarentena reversible");
                                 }
 
                                 // Badge / Pill o texto normal/monospace
@@ -539,7 +685,8 @@ pub fn draw_data_table(
                                     };
                                     let txt_col = cell.color.unwrap_or(pal.text_primary);
                                     let avail_txt_w =
-                                        (cell_rect.right() - 8.0 - content_left).max(16.0);
+                                        (cell_rect.right() - 8.0 - trash_reserve - content_left)
+                                            .max(16.0);
                                     let mut galley = cell_clipped.layout_no_wrap(
                                         cell.text.clone(),
                                         font.clone(),
@@ -612,6 +759,17 @@ pub fn draw_data_table(
                             cx += cw;
                         }
 
+                        if !child_clicked {
+                            if row_resp.clicked() || row_resp.secondary_clicked() {
+                                state.selected_row = Some(row.id);
+                                out.clicked_row = Some(row.id);
+                            }
+                            if row_resp.double_clicked() {
+                                state.selected_row = Some(row.id);
+                                out.double_clicked_row = Some(row.id);
+                            }
+                        }
+
                         if let Some(tip) = hovered_tip {
                             let _ = row_resp.on_hover_text(tip);
                         }
@@ -647,5 +805,38 @@ mod tests {
 
         st.resize_col(1, -200.0, cols[1].min_width);
         assert_eq!(st.col_widths[1], 60.0);
+    }
+
+    #[test]
+    fn sort_parses_sizes_rates_and_percentages() {
+        let a = parse_display_sort_key("12 KB").expect("kb");
+        let b = parse_display_sort_key("3.5 MB").expect("mb");
+        let c = parse_display_sort_key("1.2 GB").expect("gb");
+        assert!(a < b && b < c);
+
+        assert!(parse_display_sort_key("9%").unwrap() < parse_display_sort_key("100%").unwrap());
+        assert!(parse_display_sort_key("15 d").unwrap() < parse_display_sort_key("90 d").unwrap());
+        assert!(
+            parse_display_sort_key("512 KB/s").unwrap()
+                < parse_display_sort_key("12.5 MB/s").unwrap()
+        );
+        assert!(parse_display_sort_key("--").is_none());
+        assert!(parse_display_sort_key("1.2.3").is_none());
+
+        let r_small = TableCell::mono("12 KB");
+        let r_large = TableCell::mono("2.0 MB");
+        let r_none = TableCell::mono("--");
+        assert_eq!(
+            compare_cells(Some(&r_small), Some(&r_large), true),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_cells(Some(&r_large), Some(&r_small), false),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_cells(Some(&r_small), Some(&r_none), false),
+            std::cmp::Ordering::Less
+        );
     }
 }

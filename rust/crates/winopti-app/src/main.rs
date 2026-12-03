@@ -5,6 +5,8 @@
 mod about_updater_dialog;
 mod apps_view;
 mod charts;
+mod floating_hud;
+mod fx;
 mod icons;
 mod maintenance_view;
 mod motion;
@@ -20,27 +22,40 @@ mod tour_dialog;
 mod treemap;
 mod widgets;
 
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
-use egui::{Align, Align2, Color32, FontId, Layout, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
+use egui::{
+    Align, Align2, Color32, FontId, Layout, Pos2, Rect, Rounding, Sense, Shape, Stroke, UiBuilder,
+    Vec2, ViewportId,
+};
 
+use winopti_apps::app_manager::{
+    bulk_upgrade_skip_reason, can_upgrade, check_app_updates_winget, list_installed_apps,
+};
+use winopti_core::daily_watch::{
+    build_digest, digest_signature, due_slot, should_send, WatchFindings, JUNK_MIN_BYTES,
+};
 use winopti_core::i18n::{detect_default_language, tr, Lang};
 use winopti_core::metrics_history::{
-    epoch_now, load_audit_events, AuditEvent, MetricSample, MetricsStore, RANGE_24H, RANGE_7D,
+    epoch_now, load_audit_events, AuditEvent, MetricSample, MetricsStore, MinuteAggregator,
+    RANGE_24H, RANGE_7D,
 };
-use winopti_core::safety_guard::default_app_data_dir;
+use winopti_core::notifications::NotificationCenter;
+use winopti_core::safety_guard::{default_app_data_dir, QuarantineVault};
 use winopti_core::sre_policy::{AuditRecord, SREPolicyConfig, SREPolicyEngine};
 use winopti_core::updater::APP_VERSION;
 use winopti_process::telemetry::{
     diagnose_bottleneck, BottleneckDiagnosis, BottleneckTone, LiveSystemTelemetry,
     SustainedBottleneckMonitor, TelemetrySampler,
 };
+use winopti_storage::junk_scanner::scan_junk_targets;
 use winopti_win32::{
     apply_window_theme_for_current_thread, disk_usage_gb, get_memory_snapshot, is_user_admin,
-    notify_existing_instance, run_elevated_command, set_app_user_model_id, MemorySnapshot,
-    SingleInstanceGuard, SystemTrayHandle, TrayCommand, TrayMenuState,
+    notify_existing_instance, primary_work_area, run_elevated_command, set_app_user_model_id,
+    MemorySnapshot, SingleInstanceGuard, SystemTrayHandle, TrayCommand, TrayMenuState,
 };
 
 use crate::about_updater_dialog::AboutUpdaterDialogState;
@@ -49,6 +64,8 @@ use crate::charts::{
     draw_freed_space_chart, draw_system_gauges, draw_time_series_chart, GaugeItem,
     TimeSeriesChartArgs,
 };
+use crate::floating_hud::{draw_floating_hud, HudAction, HudRingHistory, HudSnapshot};
+use crate::fx::{SidebarPillState, UndoToastState, ViewTransitionState};
 use crate::icons::{IconAtlas, IconId, IconTint};
 use crate::maintenance_view::MaintenanceViewState;
 use crate::motion::{draw_polygonal_mesh, MotionPerformanceGuard};
@@ -64,8 +81,8 @@ use crate::theme::{
 use crate::thermal_bios_view::ThermalBiosViewState;
 use crate::tour_dialog::TourDialogState;
 use crate::widgets::{
-    draw_guide_strip, draw_kpi_card_v2, draw_notebook_grid, draw_semaphore_dot, trodai_button,
-    ActionRole,
+    draw_acrylic_notebook_backdrop, draw_guide_strip, draw_kpi_card_v2, draw_semaphore_dot,
+    trodai_button, ActionRole,
 };
 
 const AUDIT_COLUMNS: &[TableColumn] = &[
@@ -134,8 +151,11 @@ enum MonitorSubTab {
     Registro,
 }
 
+type WatchResult = (SREPolicyConfig, Option<(String, String)>);
+
 struct WinOptiRustApp {
     policy_ro: SREPolicyEngine,
+    sre_guard: SREPolicyEngine,
     config: SREPolicyConfig,
     dark_mode: bool,
     is_admin: bool,
@@ -150,6 +170,10 @@ struct WinOptiRustApp {
     profile_before_focus: String,
     force_quit: bool,
     tray_hint_shown: bool,
+    main_window_hidden: bool,
+    hud_visible: bool,
+    hud_positioned: bool,
+    hud_history: HudRingHistory,
 
     telemetry: TelemetrySampler,
     live: LiveSystemTelemetry,
@@ -164,11 +188,18 @@ struct WinOptiRustApp {
     audit_table: DataTableState,
     metrics_status: String,
 
+    metrics_agg: MinuteAggregator,
+    metrics_tx: Sender<MetricSample>,
+    last_watch_check: Instant,
+    watch_rx: Option<Receiver<WatchResult>>,
+
     last_sample: Instant,
     last_db_reload: Instant,
     motion_guard: MotionPerformanceGuard,
     anim_start: Instant,
-    nav_pill_y: f32,
+    nav_pill: SidebarPillState,
+    view_transition: ViewTransitionState,
+    undo_toast: UndoToastState,
     range_pill_x: f32,
     dwm_theme_applied: Option<bool>,
 
@@ -191,6 +222,8 @@ impl WinOptiRustApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_embedded_fonts(&cc.egui_ctx);
         let policy_ro = SREPolicyEngine::open_readonly(None);
+        let sre_guard =
+            SREPolicyEngine::new(None).unwrap_or_else(|_| SREPolicyEngine::open_readonly(None));
         let config = policy_ro.config.clone();
         let dark_mode = config.theme_mode != "light";
         let lang = if config.language.trim().is_empty() {
@@ -198,6 +231,19 @@ impl WinOptiRustApp {
         } else {
             Lang::from_code(&config.language)
         };
+        let start_minimized = std::env::args().any(|a| a == "--minimized");
+
+        // Hilo FIFO dedicado para escribir muestras en metrics.sqlite sin bloquear la UI.
+        let (metrics_tx, metrics_rx) = mpsc::channel::<MetricSample>();
+        thread::spawn(move || {
+            let db_path = default_app_data_dir().join("metrics.sqlite");
+            let Ok(store) = MetricsStore::open(db_path) else {
+                return;
+            };
+            while let Ok(sample) = metrics_rx.recv() {
+                let _ = store.add(&sample, None);
+            }
+        });
 
         let tray_img = rasterize_svg(LOGO_SVG, 32, None);
         let (tray_handle, tray_rx) = if let Some(ref img) = tray_img {
@@ -228,10 +274,23 @@ impl WinOptiRustApp {
         } else {
             config.active_thermal_profile.clone()
         };
+        let init_disk_pct = if disk_total_gb > 0.0 {
+            (((disk_total_gb - disk_free_gb) / disk_total_gb) * 100.0).clamp(0.0, 100.0) as f32
+        } else {
+            0.0
+        };
+        let mut hud_history = HudRingHistory::default();
+        hud_history.push_sample(
+            mem.used_pct as f32,
+            live.cpu_utility_pct as f32,
+            init_disk_pct,
+            (live.net_rx_mb_s + live.net_tx_mb_s) as f32,
+        );
 
         let mut app = Self {
             policy_ro,
-            config,
+            sre_guard,
+            config: config.clone(),
             dark_mode,
             is_admin: is_user_admin(),
             active_tab: NavTab::Resumen,
@@ -244,6 +303,10 @@ impl WinOptiRustApp {
             profile_before_focus: prev_prof,
             force_quit: false,
             tray_hint_shown: false,
+            main_window_hidden: start_minimized,
+            hud_visible: start_minimized && config.floating_hud_enabled,
+            hud_positioned: false,
+            hud_history,
             telemetry,
             live,
             bottleneck_monitor: SustainedBottleneckMonitor::new(30.0, 600.0),
@@ -256,11 +319,18 @@ impl WinOptiRustApp {
             audit_rows: Vec::new(),
             audit_table: DataTableState::default(),
             metrics_status: String::new(),
+            metrics_agg: MinuteAggregator::new(60.0, Some(10.0)),
+            metrics_tx,
+            // Primera comprobacion del Vigia Diario ~45 s tras el arranque (cadencia 300 s)
+            last_watch_check: Instant::now() - Duration::from_secs(255),
+            watch_rx: None,
             last_sample: Instant::now() - Duration::from_secs(5),
             last_db_reload: Instant::now() - Duration::from_secs(60),
             motion_guard: MotionPerformanceGuard::default(),
             anim_start: Instant::now(),
-            nav_pill_y: 0.0,
+            nav_pill: SidebarPillState::default(),
+            view_transition: ViewTransitionState::default(),
+            undo_toast: UndoToastState::default(),
             range_pill_x: 0.0,
             dwm_theme_applied: None,
             icons: IconAtlas::default(),
@@ -302,6 +372,7 @@ impl WinOptiRustApp {
                 focus_active: self.processes.focus_active(),
                 cool_active: self.cool_active,
                 thermal_profile: self.thermal_bios.active_profile_key().to_string(),
+                hud_visible: self.hud_visible,
                 sre_enabled: self.config.auto_ram_relief_enabled,
                 is_light_theme: !self.dark_mode,
                 available_update: String::new(),
@@ -361,7 +432,8 @@ impl WinOptiRustApp {
                 "light".to_string()
             };
             let _ = eng.save_config();
-            self.config = eng.config;
+            self.config = eng.config.clone();
+            self.sre_guard.config = eng.config;
         }
         self.sync_tray_state();
     }
@@ -370,8 +442,29 @@ impl WinOptiRustApp {
         if let Ok(mut eng) = SREPolicyEngine::new(None) {
             eng.config.auto_ram_relief_enabled = !eng.config.auto_ram_relief_enabled;
             let _ = eng.save_config();
-            self.config = eng.config;
+            self.config = eng.config.clone();
+            self.sre_guard.config = eng.config;
         }
+        self.sync_tray_state();
+    }
+
+    fn toggle_hud(&mut self) {
+        self.hud_visible = !self.hud_visible;
+        if let Ok(mut eng) = SREPolicyEngine::new(None) {
+            eng.config.floating_hud_enabled = self.hud_visible || !self.main_window_hidden;
+            let _ = eng.save_config();
+            self.config = eng.config.clone();
+            self.sre_guard.config = eng.config;
+        }
+        self.sync_tray_state();
+    }
+
+    fn restore_from_tray_or_hud(&mut self, ctx: &egui::Context) {
+        self.main_window_hidden = false;
+        self.hud_visible = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         self.sync_tray_state();
     }
 
@@ -389,16 +482,66 @@ impl WinOptiRustApp {
             self.disk_total_gb = t;
         }
         self.live = self.telemetry.sample();
+        let disk_pct = if self.disk_total_gb > 0.0 {
+            (((self.disk_total_gb - self.disk_free_gb) / self.disk_total_gb) * 100.0)
+                .clamp(0.0, 100.0) as f32
+        } else {
+            self.live.disk_active_pct as f32
+        };
+        let net_mbps = (self.live.net_rx_mb_s + self.live.net_tx_mb_s) as f32;
+        self.hud_history.push_sample(
+            self.mem.used_pct as f32,
+            self.live.cpu_utility_pct as f32,
+            disk_pct,
+            net_mbps,
+        );
+
+        let now_secs = self.anim_start.elapsed().as_secs_f64();
+        if let Some(sample) = self.metrics_agg.add(
+            self.mem.free_gb,
+            self.mem.total_gb,
+            self.live.cpu_utility_pct,
+            self.live.cpu_temp_c,
+            Some(self.live.disk_active_pct),
+            Some(self.live.commit_pct),
+            Some(self.live.gpu_vram_shared_mb),
+            Some((self.live.net_rx_mb_s + self.live.net_tx_mb_s) * 1024.0),
+            None,
+        ) {
+            let _ = self.metrics_tx.send(sample);
+        }
+
+        if self
+            .sre_guard
+            .evaluate_ram_pressure(self.mem.free_gb, Some(now_secs))
+            && !self.processes.is_busy()
+        {
+            self.processes.trigger_ai_boost();
+            let detail = format!(
+                "RAM libre bajo umbral ({:.2} GB < {:.1} GB). Se ejecuto alivio automatico.",
+                self.mem.free_gb, self.config.ram_threshold_gb
+            );
+            if let Ok(mut nc) = NotificationCenter::new(None, 80) {
+                let _ = nc.add(
+                    "COMPLETADO",
+                    "Guardia SRE: Alivio automatico RAM",
+                    &detail,
+                    Some(2),
+                );
+            }
+            self.notifications.reload_ro();
+            if let Some(ref tray) = self.tray {
+                tray.show_balloon("Guardia SRE Activo", &detail);
+            }
+        }
+
         let diag = diagnose_bottleneck(
             &self.live,
             self.mem.used_pct,
             self.mem.free_gb,
             self.config.ram_threshold_gb,
         );
-        if let Some(alert) = self
-            .bottleneck_monitor
-            .feed(&diag, self.anim_start.elapsed().as_secs_f64())
-        {
+        if let Some(alert) = self.bottleneck_monitor.feed(&diag, now_secs) {
             self.sustained_alert = Some(alert);
         } else if diag.tone != BottleneckTone::Risk {
             self.sustained_alert = None;
@@ -407,6 +550,92 @@ impl WinOptiRustApp {
             self.processes.refresh_processes();
         }
         self.last_sample = Instant::now();
+    }
+
+    fn poll_daily_watch(&mut self) {
+        if let Some(ref rx) = self.watch_rx {
+            if let Ok((updated_cfg, balloon)) = rx.try_recv() {
+                self.config = updated_cfg.clone();
+                self.sre_guard.config = updated_cfg;
+                self.watch_rx = None;
+                self.notifications.reload_ro();
+                if let Some((title, body)) = balloon {
+                    if let Some(ref tray) = self.tray {
+                        tray.show_balloon(&title, &body);
+                    }
+                }
+            }
+        }
+
+        if self.watch_rx.is_some()
+            || !self.config.daily_watch_enabled
+            || self.last_watch_check.elapsed() < Duration::from_secs(300)
+        {
+            return;
+        }
+        self.last_watch_check = Instant::now();
+        let Some(slot) = due_slot(
+            Local::now(),
+            &self.config.daily_watch_hours,
+            &self.config.daily_watch_last_slot,
+        ) else {
+            return;
+        };
+
+        let last_sig = self.config.daily_watch_last_signature.clone();
+        let last_sent = self.config.daily_watch_last_sent_ts;
+        let (tx, rx) = mpsc::channel();
+        self.watch_rx = Some(rx);
+        thread::spawn(move || {
+            let mut findings = WatchFindings::default();
+            let junk = scan_junk_targets(None, None, None);
+            for t in junk {
+                if !t.requires_admin {
+                    findings.junk_bytes += t.reclaimable_bytes;
+                    findings.junk_files += t.file_count;
+                }
+            }
+            let mut apps = list_installed_apps(|_, _| {});
+            let _ = check_app_updates_winget(&mut apps);
+            for app in &apps {
+                if can_upgrade(app) {
+                    if bulk_upgrade_skip_reason(app).is_empty() {
+                        findings.app_updates.push(app.name.clone());
+                    } else {
+                        findings.manual_updates += 1;
+                    }
+                }
+            }
+
+            let digest = build_digest(&findings, JUNK_MIN_BYTES);
+            let sig = digest_signature(&digest);
+            let now_ts = epoch_now() as f64;
+            let mut balloon: Option<(String, String)> = None;
+            let cfg_out = if let Ok(mut eng) = SREPolicyEngine::new(None) {
+                eng.config.daily_watch_last_slot = slot;
+                if !digest.is_empty() && should_send(&sig, &last_sig, last_sent, now_ts) {
+                    eng.config.daily_watch_last_signature = sig;
+                    eng.config.daily_watch_last_sent_ts = now_ts;
+                    if let Ok(mut nc) = NotificationCenter::new(None, 80) {
+                        for it in &digest {
+                            let _ =
+                                nc.add("SUGERENCIA", &it.title, &it.detail, Some(it.action_tab));
+                        }
+                    }
+                    let summary = digest
+                        .iter()
+                        .map(|d| d.title.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    balloon = Some(("Vigia Diario WinOptiAI".to_string(), summary));
+                }
+                let _ = eng.save_config();
+                eng.config
+            } else {
+                SREPolicyConfig::default()
+            };
+            let _ = tx.send((cfg_out, balloon));
+        });
     }
 
     fn reload_history_ro(&mut self) {
@@ -444,28 +673,41 @@ impl WinOptiRustApp {
 }
 
 impl eframe::App for WinOptiRustApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().close_requested()) && !self.force_quit && self.tray.is_some()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.main_window_hidden = true;
+            if self.config.floating_hud_enabled {
+                self.hud_visible = true;
+            }
+            self.sync_tray_state();
             if !self.tray_hint_shown {
                 self.tray_hint_shown = true;
                 if let Some(ref tray) = self.tray {
                     tray.show_balloon(
                         "WinOptiAI sigue activo",
-                        "La app quedo minimizada junto al reloj. Clic derecho en el icono para salir.",
+                        "La app quedo en segundo plano junto al reloj. Widget HUD y menu listos.",
                     );
                 }
             }
         }
 
         self.storage.poll_bg();
+        if let Some((msg, ids)) = self.storage.take_pending_toast() {
+            self.undo_toast.show(msg, ids);
+        }
         self.processes.poll_bg();
         self.thermal_bios.poll_bg();
         self.apps.poll_bg();
         self.startup.poll_bg();
         self.maintenance.poll_bg();
+        self.poll_daily_watch();
         if self.about_updater.poll_bg() {
             self.force_quit = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -480,9 +722,7 @@ impl eframe::App for WinOptiRustApp {
         for cmd in tray_cmds {
             match cmd {
                 TrayCommand::Show => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.restore_from_tray_or_hud(ctx);
                 }
                 TrayCommand::AiBoost => {
                     self.processes.trigger_ai_boost();
@@ -497,6 +737,9 @@ impl eframe::App for WinOptiRustApp {
                     self.cool_active = prof == "cool";
                     self.thermal_bios.apply_profile(&prof);
                 }
+                TrayCommand::ToggleHud => {
+                    self.toggle_hud();
+                }
                 TrayCommand::ToggleSre => {
                     self.toggle_sre();
                 }
@@ -504,9 +747,7 @@ impl eframe::App for WinOptiRustApp {
                     self.toggle_theme();
                 }
                 TrayCommand::CheckUpdates => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.restore_from_tray_or_hud(ctx);
                     self.about_updater.open = true;
                     self.about_updater.spawn_check();
                 }
@@ -536,7 +777,12 @@ impl eframe::App for WinOptiRustApp {
             apply_window_theme_for_current_thread(self.dark_mode);
             self.dwm_theme_applied = Some(self.dark_mode);
         }
-        if self.last_sample.elapsed() >= Duration::from_secs(2) {
+        let sample_secs = if self.main_window_hidden && self.hud_visible {
+            1
+        } else {
+            2
+        };
+        if self.last_sample.elapsed() >= Duration::from_secs(sample_secs) {
             self.refresh_live_telemetry();
             self.sync_tray_state();
         }
@@ -544,15 +790,18 @@ impl eframe::App for WinOptiRustApp {
             self.reload_history_ro();
         }
 
-        let animate = self.motion_guard.should_animate(false);
+        let heavy_task = self.current_task_summary().is_some();
+        let animate = self.motion_guard.should_animate(heavy_task);
         let phase = if animate {
             self.anim_start.elapsed().as_secs_f32() * 0.75
         } else {
             0.0
         };
-        if animate {
+        if self.hud_visible && self.main_window_hidden {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        } else if animate {
             ctx.request_repaint_after(Duration::from_millis(33));
-        } else if self.current_task_summary().is_some() || self.about_updater.is_busy() {
+        } else if heavy_task || self.about_updater.is_busy() {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else {
             ctx.request_repaint_after(Duration::from_secs(2));
@@ -561,19 +810,38 @@ impl eframe::App for WinOptiRustApp {
         let pal = get_palette(self.dark_mode);
         apply_trodai_style(ctx, &pal);
         let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
+        let panel_fill = Color32::from_rgba_unmultiplied(
+            pal.bg_sidebar.r(),
+            pal.bg_sidebar.g(),
+            pal.bg_sidebar.b(),
+            244,
+        );
+        let sidebar_mesh_opacity = if self.dark_mode { 0.22 } else { 0.16 };
+        let topbar_mesh_opacity = if self.dark_mode { 0.18 } else { 0.13 };
 
-        // Barra lateral fija 248px homologada a main_window.py
+        // Barra lateral fija 248px con ancho sellado (evita desborde/franja negra) y pildora simetrica
         egui::SidePanel::left("sidebar")
             .exact_width(248.0)
+            .resizable(false)
             .frame(
                 egui::Frame::none()
-                    .fill(pal.bg_sidebar)
+                    .fill(panel_fill)
                     .inner_margin(egui::Margin::ZERO),
             )
             .show(ctx, |ui| {
+                ui.set_min_width(248.0);
+                ui.set_max_width(248.0);
                 let sb_rect = ui.max_rect();
+                ui.set_clip_rect(sb_rect);
                 if animate {
-                    draw_polygonal_mesh(ui.painter(), sb_rect, phase, pointer_pos, &pal, 0.25);
+                    draw_polygonal_mesh(
+                        ui.painter(),
+                        sb_rect,
+                        phase,
+                        pointer_pos,
+                        &pal,
+                        sidebar_mesh_opacity,
+                    );
                 }
                 ui.painter().line_segment(
                     [
@@ -605,176 +873,252 @@ impl eframe::App for WinOptiRustApp {
                 });
                 ui.add_space(14.0);
 
-                // Navegacion lateral con iconos SVG monocromos y pildora deslizante
-                let row_h = 36.0;
+                // Navegacion lateral con pildora OutQuint (190 ms) pintada exactamente detras de la fila activa
+                let row_h = 38.0;
                 let row_gap = 2.0;
-                let nav_top = ui.cursor().top();
-                let target_idx = NavTab::ALL
-                    .iter()
-                    .position(|&t| t == self.active_tab)
-                    .unwrap_or(0) as f32;
-                let target_y = nav_top + target_idx * (row_h + row_gap);
-                if (self.nav_pill_y - target_y).abs() < 0.5 || self.nav_pill_y <= 0.0 || !animate {
-                    self.nav_pill_y = target_y;
-                } else {
-                    self.nav_pill_y += (target_y - self.nav_pill_y) * 0.28;
-                    ctx.request_repaint();
-                }
-
-                let pill_rect = Rect::from_min_size(
-                    Pos2::new(sb_rect.left(), self.nav_pill_y),
-                    Vec2::new(sb_rect.width(), row_h),
-                );
-                ui.painter()
-                    .rect_filled(pill_rect, Rounding::ZERO, pal.bg_active);
-                ui.painter().rect_stroke(
-                    pill_rect,
-                    Rounding::ZERO,
-                    Stroke::new(1.0_f32, pal.border_strong),
-                );
-                ui.painter().rect_filled(
-                    Rect::from_min_size(pill_rect.min, Vec2::new(3.0, row_h)),
-                    Rounding::ZERO,
-                    pal.accent,
-                );
-
-                for &tab in &NavTab::ALL {
-                    let (rect, resp) =
-                        ui.allocate_exact_size(Vec2::new(sb_rect.width(), row_h), Sense::click());
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    let is_sel = self.active_tab == tab;
-                    if resp.hovered() && !is_sel {
-                        ui.painter().rect_filled(rect, Rounding::ZERO, pal.bg_hover);
-                    }
-                    let tint = if is_sel {
-                        IconTint::Primary
-                    } else {
-                        IconTint::Secondary
-                    };
-                    if let Some(tid) = self.icons.get(ctx, tab.icon(), tint, &pal) {
-                        let ico_rect = Rect::from_center_size(
-                            Pos2::new(rect.left() + 24.0, rect.center().y),
-                            Vec2::splat(16.0),
-                        );
-                        ui.painter().image(
-                            tid,
-                            ico_rect,
-                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    }
-                    let txt_col = if is_sel {
-                        pal.text_primary
-                    } else {
-                        pal.text_secondary
-                    };
-                    ui.painter().text(
-                        Pos2::new(rect.left() + 42.0, rect.center().y),
-                        Align2::LEFT_CENTER,
-                        tab.title_i18n(self.lang),
-                        FontId::proportional(13.0),
-                        txt_col,
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let pill_bg_slot = ui.painter().add(Shape::Noop);
+                    let pill_border_slot = ui.painter().add(Shape::Noop);
+                    let pill_bar_slot = ui.painter().add(Shape::Noop);
+                    let mut active_rect = Rect::from_min_size(
+                        Pos2::new(sb_rect.left(), ui.cursor().top()),
+                        Vec2::new(sb_rect.width(), row_h),
                     );
-                    if resp.clicked() {
-                        self.active_tab = tab;
-                    }
-                    ui.add_space(row_gap);
-                }
 
-                // Pie de la barra lateral exacto a main_window.py
+                    for (idx, &tab) in NavTab::ALL.iter().enumerate() {
+                        let (rect, resp) = ui
+                            .allocate_exact_size(Vec2::new(sb_rect.width(), row_h), Sense::click());
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let is_sel = self.active_tab == tab;
+                        if is_sel {
+                            active_rect = rect;
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, Rounding::ZERO, pal.bg_hover);
+                        }
+                        let tint = if is_sel {
+                            IconTint::Primary
+                        } else {
+                            IconTint::Secondary
+                        };
+                        if let Some(tid) = self.icons.get(ctx, tab.icon(), tint, &pal) {
+                            let ico_rect = Rect::from_center_size(
+                                Pos2::new(rect.left() + 24.0, rect.center().y),
+                                Vec2::splat(16.0),
+                            );
+                            ui.painter().image(
+                                tid,
+                                ico_rect,
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        }
+                        let txt_col = if is_sel {
+                            pal.text_primary
+                        } else {
+                            pal.text_secondary
+                        };
+                        ui.painter().text(
+                            Pos2::new(rect.left() + 44.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            tab.title_i18n(self.lang),
+                            FontId::proportional(13.0),
+                            txt_col,
+                        );
+                        if resp.clicked() {
+                            self.active_tab = tab;
+                        }
+                        if idx + 1 < NavTab::ALL.len() {
+                            ui.allocate_space(Vec2::new(0.0, row_gap));
+                        }
+                    }
+
+                    let pill_y = self.nav_pill.step(ctx, active_rect.top(), animate);
+                    let pill_rect = Rect::from_min_size(
+                        Pos2::new(sb_rect.left(), pill_y),
+                        Vec2::new(sb_rect.width(), row_h),
+                    );
+                    ui.painter().set(
+                        pill_bg_slot,
+                        Shape::rect_filled(pill_rect, Rounding::ZERO, pal.bg_active),
+                    );
+                    ui.painter().set(
+                        pill_border_slot,
+                        Shape::rect_stroke(
+                            pill_rect,
+                            Rounding::ZERO,
+                            Stroke::new(1.0_f32, pal.border_strong),
+                        ),
+                    );
+                    ui.painter().set(
+                        pill_bar_slot,
+                        Shape::rect_filled(
+                            Rect::from_min_size(pill_rect.min, Vec2::new(3.0, row_h)),
+                            Rounding::ZERO,
+                            pal.accent,
+                        ),
+                    );
+                });
+
+                // Pie ordenado (caja de 220px simetrica, separador 1px y estado truncado)
                 let task_sum = self.current_task_summary();
+                let footer_bg = Color32::from_rgba_unmultiplied(
+                    pal.bg_sidebar.r(),
+                    pal.bg_sidebar.g(),
+                    pal.bg_sidebar.b(),
+                    236,
+                );
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         ui.add_space(14.0);
-                        if let Some(tid) = self.icons.brand(ctx, self.dark_mode) {
-                            ui.image((tid, Vec2::splat(14.0)));
-                        }
-                        ui.label(
-                            egui::RichText::new("by TRODAI")
-                                .size(11.0)
-                                .color(pal.text_muted),
-                        );
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        let st_line = task_sum
-                            .clone()
-                            .unwrap_or_else(|| tr(self.lang, "status_ready").to_string());
-                        ui.label(
-                            egui::RichText::new(st_line)
-                                .size(11.5)
-                                .color(pal.text_secondary),
-                        );
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        if trodai_button(
-                            ui,
-                            &mut self.icons,
-                            &pal,
-                            tr(self.lang, "btn_about"),
-                            Some(IconId::Shield),
-                            ActionRole::Ghost,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            self.about_updater.open = true;
-                        }
-                    });
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        if trodai_button(
-                            ui,
-                            &mut self.icons,
-                            &pal,
-                            tr(self.lang, "btn_tour"),
-                            Some(IconId::Overview),
-                            ActionRole::Ghost,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            self.tour.show_from_start();
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        if self.is_admin {
-                            draw_status_tag(ui, "ADMIN UAC", TagTone::Ok, &pal);
-                        } else {
-                            draw_status_tag(ui, "MODO ESTANDAR", TagTone::Neutral, &pal);
-                            if trodai_button(
-                                ui,
-                                &mut self.icons,
-                                &pal,
-                                "Elevar Admin",
-                                None,
-                                ActionRole::Ghost,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                self.request_admin_relaunch();
-                            }
-                        }
+                        ui.vertical(|ui| {
+                            ui.set_width(220.0);
+                            ui.spacing_mut().item_spacing.y = 6.0;
+
+                            let (sep_r, _) =
+                                ui.allocate_exact_size(Vec2::new(220.0, 1.0), Sense::hover());
+                            ui.painter().line_segment(
+                                [
+                                    Pos2::new(sep_r.left(), sep_r.top()),
+                                    Pos2::new(sep_r.right(), sep_r.top()),
+                                ],
+                                Stroke::new(1.0_f32, pal.border_hairline),
+                            );
+
+                            // Tarjeta de privilegios simetrica (MODO ESTANDAR / ADMIN + Elevar)
+                            egui::Frame::none()
+                                .fill(footer_bg)
+                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                                .rounding(Rounding::ZERO)
+                                .show(ui, |ui| {
+                                    ui.set_width(204.0);
+                                    ui.horizontal(|ui| {
+                                        if self.is_admin {
+                                            draw_status_tag(ui, "ADMIN UAC", TagTone::Ok, &pal);
+                                        } else {
+                                            draw_status_tag(
+                                                ui,
+                                                "MODO ESTANDAR",
+                                                TagTone::Neutral,
+                                                &pal,
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    let elev_btn = egui::Button::new(
+                                                        egui::RichText::new("Elevar")
+                                                            .size(11.0)
+                                                            .color(pal.text_primary),
+                                                    )
+                                                    .min_size(Vec2::new(56.0, 22.0))
+                                                    .fill(pal.bg_glass_elevated)
+                                                    .stroke(Stroke::new(1.0_f32, pal.border_strong))
+                                                    .rounding(Rounding::ZERO);
+                                                    if ui.add(elev_btn).clicked() {
+                                                        self.request_admin_relaunch();
+                                                    }
+                                                },
+                                            );
+                                        }
+                                    });
+                                });
+
+                            // Fila simetrica de 2 columnas iguales (106 + 8 + 106 = 220 px)
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let tour_tid = self.icons.get(
+                                    ctx,
+                                    IconId::Overview,
+                                    IconTint::Secondary,
+                                    &pal,
+                                );
+                                let tour_btn = if let Some(tid) = tour_tid {
+                                    egui::Button::image_and_text(
+                                        (tid, Vec2::splat(13.0)),
+                                        egui::RichText::new(tr(self.lang, "btn_tour"))
+                                            .size(11.5)
+                                            .color(pal.text_primary),
+                                    )
+                                } else {
+                                    egui::Button::new(tr(self.lang, "btn_tour"))
+                                }
+                                .min_size(Vec2::new(106.0, 28.0))
+                                .fill(footer_bg)
+                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                                .rounding(Rounding::ZERO);
+                                if ui.add(tour_btn).clicked() {
+                                    self.tour.show_from_start();
+                                }
+
+                                let about_tid =
+                                    self.icons
+                                        .get(ctx, IconId::Shield, IconTint::Secondary, &pal);
+                                let about_btn = if let Some(tid) = about_tid {
+                                    egui::Button::image_and_text(
+                                        (tid, Vec2::splat(13.0)),
+                                        egui::RichText::new(tr(self.lang, "btn_about"))
+                                            .size(11.5)
+                                            .color(pal.text_primary),
+                                    )
+                                } else {
+                                    egui::Button::new(tr(self.lang, "btn_about"))
+                                }
+                                .min_size(Vec2::new(106.0, 28.0))
+                                .fill(footer_bg)
+                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                                .rounding(Rounding::ZERO);
+                                if ui.add(about_btn).clicked() {
+                                    self.about_updater.open = true;
+                                }
+                            });
+
+                            // Linea de estado truncada dentro de 220px (evita expansion de panel)
+                            let st_line = task_sum
+                                .clone()
+                                .unwrap_or_else(|| tr(self.lang, "status_ready").to_string());
+                            ui.horizontal(|ui| {
+                                let dot_tone = if task_sum.is_some() {
+                                    TagTone::Warn
+                                } else {
+                                    TagTone::Ok
+                                };
+                                draw_semaphore_dot(ui, dot_tone, &pal);
+                                ui.add_sized(
+                                    [202.0, 16.0],
+                                    egui::Label::new(
+                                        egui::RichText::new(st_line)
+                                            .size(11.0)
+                                            .color(pal.text_secondary),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+
+                            ui.horizontal(|ui| {
+                                if let Some(tid) = self.icons.brand(ctx, self.dark_mode) {
+                                    ui.image((tid, Vec2::splat(14.0)));
+                                }
+                                ui.label(
+                                    egui::RichText::new("by TRODAI")
+                                        .size(11.0)
+                                        .color(pal.text_muted),
+                                );
+                            });
+                        });
                     });
                 });
             });
 
-        // Barra superior 42px minimalista (exacta a v061/v062)
+        // Barra superior 42px minimalista
         egui::TopBottomPanel::top("topbar")
             .exact_height(42.0)
             .frame(
                 egui::Frame::none()
-                    .fill(pal.bg_sidebar)
+                    .fill(panel_fill)
                     .inner_margin(egui::Margin::symmetric(20.0, 6.0)),
             )
             .show(ctx, |ui| {
@@ -786,7 +1130,7 @@ impl eframe::App for WinOptiRustApp {
                         phase * 0.9,
                         pointer_pos,
                         &pal,
-                        0.22,
+                        topbar_mesh_opacity,
                     );
                 }
                 ui.painter().line_segment(
@@ -857,6 +1201,8 @@ impl eframe::App for WinOptiRustApp {
                             if let Ok(mut eng) = SREPolicyEngine::new(None) {
                                 eng.config.language = self.lang.code().to_string();
                                 let _ = eng.save_config();
+                                self.config = eng.config.clone();
+                                self.sre_guard.config = eng.config;
                             }
                         }
 
@@ -883,25 +1229,125 @@ impl eframe::App for WinOptiRustApp {
                 });
             });
 
-        // Area principal con cuadricula NotebookCanvas
+        // Area principal con fondo acrilico ~95% + transicion horizontal 145 ms OutCubic
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(pal.bg_window)
+                    .fill(Color32::TRANSPARENT)
                     .inner_margin(egui::Margin::symmetric(20.0, 12.0)),
             )
             .show(ctx, |ui| {
-                draw_notebook_grid(ui.painter(), ui.max_rect(), &pal);
-                match self.active_tab {
-                    NavTab::Resumen => self.ui_overview(ctx, ui, &pal),
-                    NavTab::Almacenamiento => self.storage.ui(ctx, ui, &mut self.icons, &pal),
-                    NavTab::Procesos => self.processes.ui(ctx, ui, &mut self.icons, &pal),
-                    NavTab::TermicaBios => self.thermal_bios.ui(ctx, ui, &mut self.icons, &pal),
-                    NavTab::Aplicaciones => self.apps.ui(ctx, ui, &mut self.icons, &pal),
-                    NavTab::Inicio => self.startup.ui(ctx, ui, &mut self.icons, &pal),
-                    NavTab::Mantenimiento => self.maintenance.ui(ctx, ui, &mut self.icons, &pal),
-                }
+                let area_rect = ui.max_rect();
+                draw_acrylic_notebook_backdrop(ui.painter(), area_rect, &pal);
+
+                let tab_idx = NavTab::ALL
+                    .iter()
+                    .position(|&t| t == self.active_tab)
+                    .unwrap_or(0);
+                self.view_transition.notify_tab(tab_idx, animate);
+                let (offset_x, opacity) = self.view_transition.frame_params(ctx, animate);
+
+                let content_rect = ui.available_rect_before_wrap();
+                let shifted = content_rect.translate(Vec2::new(offset_x, 0.0));
+                ui.allocate_new_ui(UiBuilder::new().max_rect(shifted), |ui| {
+                    if opacity < 0.999 {
+                        ui.set_opacity(opacity);
+                    }
+                    match self.active_tab {
+                        NavTab::Resumen => self.ui_overview(ctx, ui, &pal),
+                        NavTab::Almacenamiento => {
+                            self.storage.ui(ctx, ui, &mut self.icons, &pal, animate)
+                        }
+                        NavTab::Procesos => self.processes.ui(ctx, ui, &mut self.icons, &pal),
+                        NavTab::TermicaBios => self.thermal_bios.ui(ctx, ui, &mut self.icons, &pal),
+                        NavTab::Aplicaciones => self.apps.ui(ctx, ui, &mut self.icons, &pal),
+                        NavTab::Inicio => self.startup.ui(ctx, ui, &mut self.icons, &pal),
+                        NavTab::Mantenimiento => {
+                            self.maintenance.ui(ctx, ui, &mut self.icons, &pal)
+                        }
+                    }
+                });
             });
+
+        if let Some(undo_ids) = self.undo_toast.ui(ctx, &mut self.icons, &pal, animate) {
+            if let Ok(vault) = QuarantineVault::new(None) {
+                for id in undo_ids {
+                    let _ = vault.restore_item(&id);
+                }
+            }
+            self.storage.invalidate_quarantine_cache();
+            self.reload_history_ro();
+        }
+
+        if self.hud_visible {
+            let initial_pos = if !self.hud_positioned {
+                self.hud_positioned = true;
+                primary_work_area().map(|(_l, _t, r, b)| {
+                    let ppp = ctx.pixels_per_point().max(1.0);
+                    [r as f32 / ppp - 298.0, b as f32 / ppp - 134.0]
+                })
+            } else {
+                None
+            };
+            let diag = diagnose_bottleneck(
+                &self.live,
+                self.mem.used_pct,
+                self.mem.free_gb,
+                self.config.ram_threshold_gb,
+            );
+            let disk_pct = if self.disk_total_gb > 0.0 {
+                (((self.disk_total_gb - self.disk_free_gb) / self.disk_total_gb) * 100.0)
+                    .clamp(0.0, 100.0) as f32
+            } else {
+                self.live.disk_active_pct as f32
+            };
+            let snap = HudSnapshot {
+                ram_pct: self.mem.used_pct as f32,
+                ram_free_gb: self.mem.free_gb,
+                ram_threshold_gb: self.config.ram_threshold_gb,
+                cpu_pct: self.live.cpu_utility_pct as f32,
+                cpu_temp_c: self.live.cpu_temp_c,
+                disk_pct,
+                disk_free_gb: self.disk_free_gb,
+                net_mbps: (self.live.net_rx_mb_s + self.live.net_tx_mb_s) as f32,
+                alert_label: self
+                    .sustained_alert
+                    .as_ref()
+                    .map(|a| a.label.to_string())
+                    .or_else(|| {
+                        if diag.tone != BottleneckTone::Ok {
+                            Some(diag.label.to_string())
+                        } else {
+                            None
+                        }
+                    }),
+                alert_is_risk: self.sustained_alert.is_some() || diag.tone == BottleneckTone::Risk,
+                ram_low_alert: self.mem.free_gb < self.config.ram_threshold_gb,
+                focus_active: self.processes.focus_active(),
+                cool_active: self.cool_active,
+            };
+            match draw_floating_hud(
+                ctx,
+                ViewportId::from_hash_of("winoptiai_floating_hud"),
+                &pal,
+                &mut self.icons,
+                &snap,
+                &self.hud_history,
+                initial_pos,
+            ) {
+                HudAction::None => {}
+                HudAction::RestoreMain => self.restore_from_tray_or_hud(ctx),
+                HudAction::HideHud => {
+                    self.hud_visible = false;
+                    self.sync_tray_state();
+                }
+                HudAction::TriggerAiBoost => {
+                    if !self.processes.is_busy() {
+                        self.processes.trigger_ai_boost();
+                    }
+                }
+            }
+        }
 
         let (tour_tab, tour_done) = self.tour.ui(ctx, &pal, self.lang);
         if let Some(t_idx) = tour_tab {
@@ -1525,7 +1971,7 @@ impl WinOptiRustApp {
                         draw_freed_space_chart(ui, rect, &self.events, epoch_now(), pal);
                     }
                     MonitorSubTab::Registro => {
-                        let mut rows: Vec<TableRow> = self
+                        let rows: Vec<TableRow> = self
                             .audit_rows
                             .iter()
                             .enumerate()
@@ -1551,19 +1997,6 @@ impl WinOptiRustApp {
                                 }
                             })
                             .collect();
-                        if let Some(col) = self.audit_table.sort_col {
-                            let asc = self.audit_table.sort_asc;
-                            rows.sort_by(|a, b| {
-                                let sa = a.cells.get(col).map(|c| c.text.as_str()).unwrap_or("");
-                                let sb = b.cells.get(col).map(|c| c.text.as_str()).unwrap_or("");
-                                let ord = sa.cmp(sb);
-                                if asc {
-                                    ord
-                                } else {
-                                    ord.reverse()
-                                }
-                            });
-                        }
                         let audit_copy = self.audit_rows.clone();
                         draw_data_table(
                             ui,
@@ -1661,6 +2094,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1200.0, 760.0])
         .with_min_inner_size([980.0, 650.0])
+        .with_transparent(true)
         .with_title("WinOptiAI 1.0.0");
     if std::env::args().any(|a| a == "--minimized") {
         viewport = viewport.with_visible(false);

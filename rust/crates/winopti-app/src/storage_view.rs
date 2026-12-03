@@ -1,5 +1,6 @@
 //! Vista integral de Almacenamiento M2 homologada con DataTables, iconos SVG y boveda Cuarentena.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -21,9 +22,10 @@ use winopti_storage::orphan_hunter::{quarantine_orphans, scan_orphan_artifacts, 
 use winopti_storage::tree_analyzer::{
     analyze_storage_hierarchy, subtract_moved_from_tree, StorageHierarchyReport,
 };
-use winopti_win32::{pick_folder_dialog, reveal_in_explorer};
+use winopti_win32::{pick_folder_dialog, play_recycle_sound, reveal_in_explorer};
 
-use crate::icons::{IconAtlas, IconId};
+use crate::fx::TabPulseState;
+use crate::icons::{IconAtlas, IconId, IconTint};
 use crate::preview::FilePreviewState;
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
@@ -83,15 +85,20 @@ enum StorageBgMsg {
     JunkCleaned {
         updated: Vec<JunkTarget>,
         msg: String,
+        moved_ids: Vec<String>,
     },
     DupsScanned(DuplicateResults),
     DupsActionDone {
         msg: String,
         rescan_hint: bool,
+        moved_ids: Vec<String>,
     },
     TreeAnalyzed(StorageHierarchyReport),
     OrphansScanned(Vec<OrphanCandidate>),
-    OrphansQuarantined(String),
+    OrphansQuarantined {
+        msg: String,
+        moved_ids: Vec<String>,
+    },
     OneDriveScanned {
         roots: Vec<OneDriveRoot>,
         items: Vec<OneDriveCandidate>,
@@ -229,8 +236,23 @@ pub struct StorageViewState {
     quarantine_items: Vec<QuarantineRecord>,
     quarantine_filter: String,
     quarantine_table: DataTableState,
+    quarantine_pulse: TabPulseState,
+    pending_toast: Option<(String, Vec<String>)>,
 
     preview: FilePreviewState,
+}
+
+fn snapshot_quarantine_ids(vault: &QuarantineVault) -> HashSet<String> {
+    vault.list_items().into_iter().map(|r| r.item_id).collect()
+}
+
+fn collect_new_quarantine_ids(vault: &QuarantineVault, before: &HashSet<String>) -> Vec<String> {
+    vault
+        .list_items()
+        .into_iter()
+        .map(|r| r.item_id)
+        .filter(|id| !before.contains(id))
+        .collect()
 }
 
 impl Default for StorageViewState {
@@ -281,6 +303,8 @@ impl Default for StorageViewState {
             quarantine_items: Vec::new(),
             quarantine_filter: String::new(),
             quarantine_table: DataTableState::default(),
+            quarantine_pulse: TabPulseState::default(),
+            pending_toast: None,
             preview: FilePreviewState::default(),
         }
     }
@@ -295,11 +319,31 @@ impl StorageViewState {
         self.active_task.as_ref().map(|(lbl, _, _)| lbl.as_str())
     }
 
+    pub fn take_pending_toast(&mut self) -> Option<(String, Vec<String>)> {
+        self.pending_toast.take()
+    }
+
+    pub fn invalidate_quarantine_cache(&mut self) {
+        self.quarantine_loaded = false;
+        if self.sub_tab == StorageSubTab::Cuarentena {
+            self.reload_quarantine_ro();
+        }
+    }
+
+    fn record_quarantine_fx(&mut self, label: String, moved_ids: Vec<String>) {
+        if !moved_ids.is_empty() {
+            self.quarantine_pulse.trigger();
+            play_recycle_sound();
+            self.pending_toast = Some((label, moved_ids));
+        }
+    }
+
     pub fn poll_bg(&mut self) {
         let Some((_, _, rx)) = self.active_task.as_ref() else {
             return;
         };
         let mut finished = false;
+        let mut pending_fx: Option<(String, Vec<String>)> = None;
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 StorageBgMsg::Progress(p) => {
@@ -319,12 +363,22 @@ impl StorageViewState {
                     self.junk_targets = targets;
                     finished = true;
                 }
-                StorageBgMsg::JunkCleaned { updated, msg } => {
+                StorageBgMsg::JunkCleaned {
+                    updated,
+                    msg,
+                    moved_ids,
+                } => {
                     self.junk_targets = updated;
                     self.junk_selected = vec![false; self.junk_targets.len()];
                     self.status_banner = msg;
                     self.quarantine_loaded = false;
                     self.audit_dirty = true;
+                    if !moved_ids.is_empty() {
+                        pending_fx = Some((
+                            format!("{} lote(s) de temporales en Cuarentena", moved_ids.len()),
+                            moved_ids,
+                        ));
+                    }
                     finished = true;
                 }
                 StorageBgMsg::DupsScanned(res) => {
@@ -343,13 +397,23 @@ impl StorageViewState {
                         .and_then(|g| g.paths.first().cloned());
                     finished = true;
                 }
-                StorageBgMsg::DupsActionDone { msg, rescan_hint } => {
+                StorageBgMsg::DupsActionDone {
+                    msg,
+                    rescan_hint,
+                    moved_ids,
+                } => {
                     self.status_banner = msg;
                     self.quarantine_loaded = false;
                     self.audit_dirty = true;
                     if rescan_hint {
                         self.dup_results.groups.clear();
                         self.dup_selected_group = None;
+                    }
+                    if !moved_ids.is_empty() {
+                        pending_fx = Some((
+                            format!("{} copia(s) duplicada(s) en Cuarentena", moved_ids.len()),
+                            moved_ids,
+                        ));
                     }
                     finished = true;
                 }
@@ -371,12 +435,18 @@ impl StorageViewState {
                     self.orphans = items;
                     finished = true;
                 }
-                StorageBgMsg::OrphansQuarantined(msg) => {
+                StorageBgMsg::OrphansQuarantined { msg, moved_ids } => {
                     self.status_banner = msg;
                     self.orphans.clear();
                     self.orphan_selected.clear();
                     self.quarantine_loaded = false;
                     self.audit_dirty = true;
+                    if !moved_ids.is_empty() {
+                        pending_fx = Some((
+                            format!("{} residuo(s) en Cuarentena", moved_ids.len()),
+                            moved_ids,
+                        ));
+                    }
                     finished = true;
                 }
                 StorageBgMsg::OneDriveScanned { roots, items } => {
@@ -404,6 +474,9 @@ impl StorageViewState {
         if finished {
             self.active_task = None;
             self.progress = None;
+        }
+        if let Some((lbl, ids)) = pending_fx {
+            self.record_quarantine_fx(lbl, ids);
         }
     }
 
@@ -434,6 +507,7 @@ impl StorageViewState {
         ui: &mut egui::Ui,
         icons: &mut IconAtlas,
         pal: &TrodaiPalette,
+        animate: bool,
     ) {
         let busy = self.is_busy();
         let (primary_lbl, primary_ico) = match self.sub_tab {
@@ -481,6 +555,7 @@ impl StorageViewState {
             &mut self.guide_expanded,
         );
 
+        let q_pulse = self.quarantine_pulse.strength(ctx, animate);
         ui.horizontal_wrapped(|ui| {
             for tab in StorageSubTab::ALL {
                 let ico = if tab == StorageSubTab::Cuarentena {
@@ -488,7 +563,7 @@ impl StorageViewState {
                 } else {
                     None
                 };
-                if trodai_button(
+                let resp = trodai_button(
                     ui,
                     icons,
                     pal,
@@ -498,9 +573,30 @@ impl StorageViewState {
                         selected: self.sub_tab == tab,
                     },
                     true,
-                )
-                .clicked()
-                {
+                );
+                if tab == StorageSubTab::Cuarentena && q_pulse > 0.01 {
+                    let fill_a = (q_pulse * 56.0).round().clamp(0.0, 255.0) as u8;
+                    let stroke_a = (q_pulse * 220.0).round().clamp(0.0, 255.0) as u8;
+                    let c_fill = egui::Color32::from_rgba_unmultiplied(
+                        pal.accent.r(),
+                        pal.accent.g(),
+                        pal.accent.b(),
+                        fill_a,
+                    );
+                    let c_stroke = egui::Color32::from_rgba_unmultiplied(
+                        pal.accent.r(),
+                        pal.accent.g(),
+                        pal.accent.b(),
+                        stroke_a,
+                    );
+                    ui.painter().rect_filled(resp.rect, Rounding::ZERO, c_fill);
+                    ui.painter().rect_stroke(
+                        resp.rect,
+                        Rounding::ZERO,
+                        Stroke::new(1.0_f32 + q_pulse, c_stroke),
+                    );
+                }
+                if resp.clicked() {
                     self.sub_tab = tab;
                     if tab == StorageSubTab::Cuarentena && !self.quarantine_loaded {
                         self.reload_quarantine_ro();
@@ -703,8 +799,13 @@ impl StorageViewState {
                         .filter(|(i, _)| selected.get(*i).copied().unwrap_or(false))
                         .map(|(_, t)| t.clone())
                         .collect();
-                    let msg = match QuarantineVault::new(None) {
+                    let (msg, moved_ids) = match QuarantineVault::new(None) {
                         Ok(vault) => {
+                            let before_ids = if use_q {
+                                snapshot_quarantine_ids(&vault)
+                            } else {
+                                HashSet::new()
+                            };
                             let rep = clean_junk_targets(
                                 &mut chosen,
                                 &vault,
@@ -712,6 +813,11 @@ impl StorageViewState {
                                 Some(&flag),
                                 Some(&cb),
                             );
+                            let moved_ids = if use_q {
+                                collect_new_quarantine_ids(&vault, &before_ids)
+                            } else {
+                                Vec::new()
+                            };
                             if let Ok(bm) = PreOpBackupManager::new(None) {
                                 let snap: Vec<serde_json::Value> = chosen
                                     .iter()
@@ -737,18 +843,25 @@ impl StorageViewState {
                                     *slot = c;
                                 }
                             }
-                            format!(
-                                "Limpieza terminada: {} archivos, {} liberados, {} omitidos.",
-                                rep.removed,
-                                format_bytes(rep.freed_bytes),
-                                rep.skipped_locked
+                            (
+                                format!(
+                                    "Limpieza terminada: {} archivos, {} liberados, {} omitidos.",
+                                    rep.removed,
+                                    format_bytes(rep.freed_bytes),
+                                    rep.skipped_locked
+                                ),
+                                moved_ids,
                             )
                         }
-                        Err(e) => format!("No se pudo abrir la boveda de Cuarentena: {e}"),
+                        Err(e) => (
+                            format!("No se pudo abrir la boveda de Cuarentena: {e}"),
+                            Vec::new(),
+                        ),
                     };
                     let _ = tx.send(StorageBgMsg::JunkCleaned {
                         updated: targets,
                         msg,
+                        moved_ids,
                     });
                 });
             }
@@ -944,8 +1057,9 @@ impl StorageViewState {
                 let plan_own = safe_plan;
                 self.start_task("Moviendo duplicados seguros a Cuarentena...", move |ctrl, tx| {
                     let flag = ctrl.clone_flag();
-                    let msg = match QuarantineVault::new(None) {
+                    let (msg, moved_ids) = match QuarantineVault::new(None) {
                         Ok(vault) => {
+                            let before_ids = snapshot_quarantine_ids(&vault);
                             let cb = |done: usize, tot: usize| {
                                 let pct = (10 + (done * 88) / tot.max(1)).min(98) as u8;
                                 let _ = tx.send(StorageBgMsg::Progress(TaskProgress::new(
@@ -959,6 +1073,7 @@ impl StorageViewState {
                                 Some(&flag),
                                 Some(&cb),
                             );
+                            let moved_ids = collect_new_quarantine_ids(&vault, &before_ids);
                             log_audit_action(
                                 "Depuracion",
                                 "quarantine_duplicates",
@@ -969,18 +1084,22 @@ impl StorageViewState {
                                 ),
                                 res.freed_bytes,
                             );
-                            format!(
-                                "Autolimpieza completada: {} movidos a Cuarentena ({}), {} omitidos.",
-                                res.moved,
-                                format_bytes(res.freed_bytes),
-                                res.skipped
+                            (
+                                format!(
+                                    "Autolimpieza completada: {} movidos a Cuarentena ({}), {} omitidos.",
+                                    res.moved,
+                                    format_bytes(res.freed_bytes),
+                                    res.skipped
+                                ),
+                                moved_ids,
                             )
                         }
-                        Err(e) => format!("Error abriendo Cuarentena: {e}"),
+                        Err(e) => (format!("Error abriendo Cuarentena: {e}"), Vec::new()),
                     };
                     let _ = tx.send(StorageBgMsg::DupsActionDone {
                         msg,
                         rescan_hint: true,
+                        moved_ids,
                     });
                 });
             }
@@ -1122,6 +1241,7 @@ impl StorageViewState {
                                                 r.skipped
                                             ),
                                             rescan_hint: r.linked > 0,
+                                            moved_ids: Vec::new(),
                                         });
                                     });
                                 }
@@ -1145,25 +1265,35 @@ impl StorageViewState {
                                     let plan_one = vec![(g_idx, keep_p, rem)];
                                     self.start_task("Moviendo grupo a Cuarentena...", move |ctrl, tx| {
                                         let flag = ctrl.clone_flag();
-                                        let msg = match QuarantineVault::new(None) {
+                                        let (msg, moved_ids) = match QuarantineVault::new(None) {
                                             Ok(vault) => {
+                                                let before_ids = snapshot_quarantine_ids(&vault);
                                                 let r = quarantine_duplicates_plan(
                                                     &plan_one,
                                                     &vault,
                                                     Some(&flag),
                                                     None,
                                                 );
-                                                format!(
-                                                    "Grupo asegurado en Cuarentena: {} copias ({}).",
-                                                    r.moved,
-                                                    format_bytes(r.freed_bytes)
+                                                let moved_ids =
+                                                    collect_new_quarantine_ids(&vault, &before_ids);
+                                                (
+                                                    format!(
+                                                        "Grupo asegurado en Cuarentena: {} copias ({}).",
+                                                        r.moved,
+                                                        format_bytes(r.freed_bytes)
+                                                    ),
+                                                    moved_ids,
                                                 )
                                             }
-                                            Err(e) => format!("Error en Cuarentena: {e}"),
+                                            Err(e) => (
+                                                format!("Error en Cuarentena: {e}"),
+                                                Vec::new(),
+                                            ),
                                         };
                                         let _ = tx.send(StorageBgMsg::DupsActionDone {
                                             msg,
                                             rescan_hint: true,
+                                            moved_ids,
                                         });
                                     });
                                 }
@@ -1303,16 +1433,25 @@ impl StorageViewState {
                                                 }
                                                 if ui.button("Cuarentena").clicked() {
                                                     if let Ok(vault) = QuarantineVault::new(None) {
-                                                        let (ok, msg, _) = vault.quarantine_path(
-                                                            p,
-                                                            "Mapa:Formato",
-                                                            false,
-                                                            false,
-                                                        );
+                                                        let (ok, msg, rec_opt) = vault
+                                                            .quarantine_path(
+                                                                p,
+                                                                "Mapa:Formato",
+                                                                false,
+                                                                false,
+                                                            );
                                                         self.status_banner = msg;
                                                         if ok {
                                                             moved_to_subtract.push(p.clone());
                                                             self.quarantine_loaded = false;
+                                                            if let Some(rec) = rec_opt {
+                                                                self.record_quarantine_fx(
+                                                                    "Archivo movido a Cuarentena"
+                                                                        .to_string(),
+                                                                    vec![rec.item_id],
+                                                                );
+                                                                self.audit_dirty = true;
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1335,6 +1474,8 @@ impl StorageViewState {
                 });
             }
             TreeSubView::TopPesados => {
+                let trash_tid = icons.get(ctx, IconId::Quarantine, IconTint::Muted, pal);
+                let mut fx_ids: Vec<String> = Vec::new();
                 ui.columns(2, |cols| {
                     let top_rows: Vec<TableRow> = rep
                         .heaviest_files
@@ -1347,15 +1488,19 @@ impl StorageViewState {
                                 .and_then(|n| n.to_str())
                                 .unwrap_or("archivo");
                             let full = item.path.display().to_string();
+                            let mut path_cell = TableCell::mono(full.clone())
+                                .with_color(pal.text_secondary)
+                                .with_tooltip(full)
+                                .with_trash_icon(trash_tid);
+                            let _ = &mut path_cell;
                             TableRow {
                                 id: idx,
                                 cells: vec![
                                     TableCell::mono(format_bytes(item.size_bytes))
                                         .with_color(pal.tag_warn),
-                                    TableCell::text(name).with_tooltip(full.clone()),
-                                    TableCell::mono(full.clone())
-                                        .with_color(pal.text_secondary)
-                                        .with_tooltip(full),
+                                    TableCell::text(name)
+                                        .with_tooltip(item.path.display().to_string()),
+                                    path_cell,
                                 ],
                             }
                         })
@@ -1379,7 +1524,7 @@ impl StorageViewState {
                                 }
                                 if menu_ui.button("Enviar a Cuarentena").clicked() {
                                     if let Ok(vault) = QuarantineVault::new(None) {
-                                        let (ok, msg, _) = vault.quarantine_path(
+                                        let (ok, msg, rec_opt) = vault.quarantine_path(
                                             &item.path,
                                             "Mapa:Pesado",
                                             false,
@@ -1389,6 +1534,9 @@ impl StorageViewState {
                                         if ok {
                                             moved_to_subtract.push(item.path.clone());
                                             self.quarantine_loaded = false;
+                                            if let Some(rec) = rec_opt {
+                                                fx_ids.push(rec.item_id);
+                                            }
                                         }
                                     }
                                     menu_ui.close_menu();
@@ -1396,7 +1544,22 @@ impl StorageViewState {
                             }
                         },
                     );
-                    if let Some(row_id) = out.clicked_row {
+                    if let Some(row_id) = out.trash_clicked_row {
+                        if let Some(item) = rep.heaviest_files.get(row_id) {
+                            if let Ok(vault) = QuarantineVault::new(None) {
+                                let (ok, msg, rec_opt) =
+                                    vault.quarantine_path(&item.path, "Mapa:Pesado", false, false);
+                                self.status_banner = msg;
+                                if ok {
+                                    moved_to_subtract.push(item.path.clone());
+                                    self.quarantine_loaded = false;
+                                    if let Some(rec) = rec_opt {
+                                        fx_ids.push(rec.item_id);
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(row_id) = out.clicked_row {
                         if let Some(item) = rep.heaviest_files.get(row_id) {
                             self.preview.set_path(ctx, Some(item.path.clone()));
                         }
@@ -1434,7 +1597,7 @@ impl StorageViewState {
                                 .clicked()
                                 {
                                     if let Ok(vault) = QuarantineVault::new(None) {
-                                        let (ok, msg, _) = vault.quarantine_path(
+                                        let (ok, msg, rec_opt) = vault.quarantine_path(
                                             &item.path,
                                             "Mapa:Pesado",
                                             false,
@@ -1444,6 +1607,9 @@ impl StorageViewState {
                                         if ok {
                                             moved_to_subtract.push(item.path.clone());
                                             self.quarantine_loaded = false;
+                                            if let Some(rec) = rec_opt {
+                                                fx_ids.push(rec.item_id);
+                                            }
                                         }
                                     }
                                 }
@@ -1453,6 +1619,14 @@ impl StorageViewState {
                         self.preview.ui(ui, pal);
                     });
                 });
+                if !fx_ids.is_empty() {
+                    let count = fx_ids.len();
+                    self.record_quarantine_fx(
+                        format!("{count} archivo(s) pesado(s) en Cuarentena"),
+                        fx_ids,
+                    );
+                    self.audit_dirty = true;
+                }
             }
         }
 
@@ -1492,9 +1666,11 @@ impl StorageViewState {
                     .collect();
                 self.start_task("Moviendo residuos a Cuarentena...", move |ctrl, tx| {
                     let flag = ctrl.clone_flag();
-                    let msg = match QuarantineVault::new(None) {
+                    let (msg, moved_ids) = match QuarantineVault::new(None) {
                         Ok(vault) => {
+                            let before_ids = snapshot_quarantine_ids(&vault);
                             let res = quarantine_orphans(&chosen, &vault, Some(&flag), None);
+                            let moved_ids = collect_new_quarantine_ids(&vault, &before_ids);
                             log_audit_action(
                                 "Depuracion",
                                 "quarantine_orphans",
@@ -1505,16 +1681,19 @@ impl StorageViewState {
                                 ),
                                 res.freed_bytes,
                             );
-                            format!(
-                                "Residuos asegurados en Cuarentena: {} ({}), {} omitidos.",
-                                res.moved,
-                                format_bytes(res.freed_bytes),
-                                res.skipped
+                            (
+                                format!(
+                                    "Residuos asegurados en Cuarentena: {} ({}), {} omitidos.",
+                                    res.moved,
+                                    format_bytes(res.freed_bytes),
+                                    res.skipped
+                                ),
+                                moved_ids,
                             )
                         }
-                        Err(e) => format!("Error en Cuarentena: {e}"),
+                        Err(e) => (format!("Error en Cuarentena: {e}"), Vec::new()),
                     };
-                    let _ = tx.send(StorageBgMsg::OrphansQuarantined(msg));
+                    let _ = tx.send(StorageBgMsg::OrphansQuarantined { msg, moved_ids });
                 });
             }
             if trodai_button(
@@ -1550,6 +1729,8 @@ impl StorageViewState {
         });
         ui.add_space(6.0);
 
+        let trash_tid = icons.get(ctx, IconId::Quarantine, IconTint::Muted, pal);
+        let mut quick_quarantine_idx: Option<usize> = None;
         ui.columns(2, |cols| {
             let rows: Vec<TableRow> = self
                 .orphans
@@ -1562,6 +1743,11 @@ impl StorageViewState {
                         "EN_USO" => pal.tag_risk,
                         _ => pal.tag_warn,
                     };
+                    let mut path_cell = TableCell::mono(item.path.display().to_string())
+                        .with_tooltip(item.path.display().to_string());
+                    if item.confidence != "EN_USO" {
+                        path_cell = path_cell.with_trash_icon(trash_tid);
+                    }
                     TableRow {
                         id: idx,
                         cells: vec![
@@ -1571,8 +1757,7 @@ impl StorageViewState {
                                 .with_color(col)
                                 .with_bold(),
                             TableCell::mono(format_bytes(item.size_bytes)),
-                            TableCell::mono(item.path.display().to_string())
-                                .with_tooltip(item.path.display().to_string()),
+                            path_cell,
                         ],
                     }
                 })
@@ -1594,10 +1779,18 @@ impl StorageViewState {
                             let _ = reveal_in_explorer(&it.path);
                             menu_ui.close_menu();
                         }
+                        if it.confidence != "EN_USO"
+                            && menu_ui.button("Enviar a Cuarentena").clicked()
+                        {
+                            quick_quarantine_idx = Some(row_id);
+                            menu_ui.close_menu();
+                        }
                     }
                 },
             );
-            if let Some(row_id) = out.toggled_checkbox_row {
+            if let Some(row_id) = out.trash_clicked_row {
+                quick_quarantine_idx = Some(row_id);
+            } else if let Some(row_id) = out.toggled_checkbox_row {
                 if let Some(it) = self.orphans.get(row_id) {
                     if it.confidence != "EN_USO" {
                         if let Some(slot) = self.orphan_selected.get_mut(row_id) {
@@ -1605,8 +1798,7 @@ impl StorageViewState {
                         }
                     }
                 }
-            }
-            if let Some(row_id) = out.clicked_row {
+            } else if let Some(row_id) = out.clicked_row {
                 if let Some(it) = self.orphans.get(row_id) {
                     self.preview.set_path(ctx, Some(it.path.clone()));
                 }
@@ -1614,6 +1806,36 @@ impl StorageViewState {
 
             self.preview.ui(&mut cols[1], pal);
         });
+
+        if let Some(idx) = quick_quarantine_idx {
+            if let Some(it) = self.orphans.get(idx).cloned() {
+                if it.confidence != "EN_USO" {
+                    if let Ok(vault) = QuarantineVault::new(None) {
+                        let (ok, msg, rec_opt) = vault.quarantine_path(
+                            &it.path,
+                            &format!("Huerfano:{}", it.kind),
+                            false,
+                            false,
+                        );
+                        self.status_banner = msg;
+                        if ok {
+                            self.orphans.remove(idx);
+                            if idx < self.orphan_selected.len() {
+                                self.orphan_selected.remove(idx);
+                            }
+                            self.quarantine_loaded = false;
+                            self.audit_dirty = true;
+                            if let Some(rec) = rec_opt {
+                                self.record_quarantine_fx(
+                                    "Residuo movido a Cuarentena".to_string(),
+                                    vec![rec.item_id],
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn ui_onedrive(&mut self, ui: &mut egui::Ui, icons: &mut IconAtlas, pal: &TrodaiPalette) {

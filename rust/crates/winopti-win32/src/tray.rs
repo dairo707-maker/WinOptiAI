@@ -48,6 +48,7 @@ const ID_TRAY_SRE: usize = 1009;
 const ID_TRAY_THEME: usize = 1010;
 const ID_TRAY_CHECK_UPDATES: usize = 1011;
 const ID_TRAY_QUIT: usize = 1012;
+const ID_TRAY_HUD: usize = 1013;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayCommand {
@@ -56,6 +57,7 @@ pub enum TrayCommand {
     ToggleFocus,
     ToggleCool,
     SetThermal(String),
+    ToggleHud,
     ToggleSre,
     ToggleTheme,
     CheckUpdates,
@@ -68,6 +70,7 @@ pub struct TrayMenuState {
     pub focus_active: bool,
     pub cool_active: bool,
     pub thermal_profile: String,
+    pub hud_visible: bool,
     pub sre_enabled: bool,
     pub is_light_theme: bool,
     pub available_update: String,
@@ -80,6 +83,7 @@ impl Default for TrayMenuState {
             focus_active: false,
             cool_active: false,
             thermal_profile: "balanced".to_string(),
+            hud_visible: false,
             sre_enabled: true,
             is_light_theme: false,
             available_update: String::new(),
@@ -331,6 +335,17 @@ fn show_context_menu(hwnd: HWND) {
     append_menu_line(
         hmenu,
         MF_STRING
+            | if st.hud_visible {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            },
+        ID_TRAY_HUD,
+        "Widget Flotante (HUD)",
+    );
+    append_menu_line(
+        hmenu,
+        MF_STRING
             | if st.sre_enabled {
                 MF_CHECKED
             } else {
@@ -443,6 +458,7 @@ unsafe extern "system" fn tray_wnd_proc(
                     emit_cmd(TrayCommand::SetThermal("balanced".to_string()))
                 }
                 ID_TRAY_THERMAL_AI => emit_cmd(TrayCommand::SetThermal("ai_local".to_string())),
+                ID_TRAY_HUD => emit_cmd(TrayCommand::ToggleHud),
                 ID_TRAY_SRE => emit_cmd(TrayCommand::ToggleSre),
                 ID_TRAY_THEME => emit_cmd(TrayCommand::ToggleTheme),
                 ID_TRAY_QUIT => emit_cmd(TrayCommand::Quit),

@@ -1,23 +1,28 @@
 use core::ffi::c_void;
 use std::mem::size_of;
+use std::path::Path;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_DONOTROUND,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW,
+    DWMWA_BORDER_COLOR, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, OpenProcessToken};
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, IsWindowVisible, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
-use crate::fs::to_wide_null;
+use crate::fs::{is_local_disk_path, to_wide_null};
+use crate::registry::{read_reg_values, RegHive};
 
 #[derive(Debug, Clone, Copy)]
 pub struct MemorySnapshot {
@@ -129,7 +134,7 @@ pub fn is_battery_saver_active() -> bool {
     }
 }
 
-/// Aplica modo oscuro DWM y esquinas rectas `0px` (`DWMWCP_DONOTROUND`) al HWND.
+/// Aplica Acrilico Windows 11 (`DWMSBT_TRANSIENTWINDOW`), modo oscuro/claro, borde sutil y esquinas `0px` (`DWMWCP_DONOTROUND`).
 pub fn apply_window_theme(hwnd_val: isize, dark: bool) {
     if hwnd_val == 0 {
         return;
@@ -137,7 +142,17 @@ pub fn apply_window_theme(hwnd_val: isize, dark: bool) {
     let hwnd = HWND(hwnd_val as *mut c_void);
     let dark_val = BOOL::from(dark);
     let corner_pref: i32 = DWMWCP_DONOTROUND.0;
+    // 0x00BBGGRR: pizarra sutil en oscuro, gris frio en claro (igual a win32_bridge.py).
+    let border_color: u32 = if dark { 0x002C_2621 } else { 0x00D0_C8C0 };
+    let backdrop: i32 = DWMSBT_TRANSIENTWINDOW.0;
+    let margins = MARGINS {
+        cxLeftWidth: -1,
+        cxRightWidth: -1,
+        cyTopHeight: -1,
+        cyBottomHeight: -1,
+    };
     unsafe {
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -150,7 +165,83 @@ pub fn apply_window_theme(hwnd_val: isize, dark: bool) {
             &corner_pref as *const _ as *const c_void,
             size_of::<i32>() as u32,
         );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border_color as *const _ as *const c_void,
+            size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const _ as *const c_void,
+            size_of::<i32>() as u32,
+        );
     }
+}
+
+fn expand_env_vars(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '%' {
+            if let Some(rel) = chars[i + 1..].iter().position(|&c| c == '%') {
+                let var: String = chars[i + 1..i + 1 + rel].iter().collect();
+                if let Ok(val) = std::env::var(&var) {
+                    out.push_str(&val);
+                    i = i + rel + 2;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Resuelve el archivo WAV asignado al vaciado de Papelera (respeta el esquema ".None" en silencio).
+pub fn recycle_sound_path() -> Option<String> {
+    let scheme_vals = read_reg_values(RegHive::HKCU, r"AppEvents\Schemes");
+    if let Some(scheme) = scheme_vals.iter().find(|v| v.name.is_empty()) {
+        if scheme.value_str.trim().eq_ignore_ascii_case(".None") {
+            return None;
+        }
+    }
+    let recycle_vals = read_reg_values(
+        RegHive::HKCU,
+        r"AppEvents\Schemes\Apps\Explorer\EmptyRecycleBin\.Current",
+    );
+    if let Some(raw) = recycle_vals.iter().find(|v| v.name.is_empty()) {
+        let expanded = expand_env_vars(raw.value_str.trim().trim_matches('"'));
+        if !expanded.is_empty() && is_local_disk_path(&expanded) && Path::new(&expanded).is_file() {
+            return Some(expanded);
+        }
+    }
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let fallback = format!(r"{windir}\Media\Windows Recycle.wav");
+    if is_local_disk_path(&fallback) && Path::new(&fallback).is_file() {
+        Some(fallback)
+    } else {
+        None
+    }
+}
+
+/// Reproduce de forma asincrona y sutil el sonido nativo de Papelera si el sistema tiene audio habilitado.
+pub fn play_recycle_sound() -> bool {
+    let Some(path) = recycle_sound_path() else {
+        return false;
+    };
+    let wide = to_wide_null(&path);
+    unsafe {
+        PlaySoundW(
+            PCWSTR(wide.as_ptr()),
+            None,
+            SND_FILENAME | SND_ASYNC | SND_NODEFAULT,
+        )
+    }
+    .as_bool()
 }
 
 unsafe extern "system" fn enum_theme_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -158,6 +249,25 @@ unsafe extern "system" fn enum_theme_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         apply_window_theme(hwnd.0 as isize, lparam.0 != 0);
     }
     BOOL(1)
+}
+
+/// Devuelve el area de trabajo del monitor principal `(left, top, right, bottom)` en pixeles fisicos.
+pub fn primary_work_area() -> Option<(i32, i32, i32, i32)> {
+    let mut rc = windows::Win32::Foundation::RECT::default();
+    let ok = unsafe {
+        SystemParametersInfoW(
+            windows::Win32::UI::WindowsAndMessaging::SPI_GETWORKAREA,
+            0,
+            Some((&mut rc as *mut windows::Win32::Foundation::RECT).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_ok();
+    if ok && rc.right > rc.left && rc.bottom > rc.top {
+        Some((rc.left, rc.top, rc.right, rc.bottom))
+    } else {
+        None
+    }
 }
 
 /// Aplica modo oscuro/claro y esquinas rectas a las ventanas visibles del hilo actual.
@@ -180,5 +290,9 @@ mod tests {
         assert!(mem.free_gb >= 0.0 && mem.free_gb <= mem.total_gb);
         let (free_c, total_c) = disk_usage_gb("C:\\").expect("C: disponible");
         assert!(total_c > 10.0 && free_c <= total_c);
+        if let Some(snd) = recycle_sound_path() {
+            assert!(is_local_disk_path(&snd));
+            assert!(Path::new(&snd).is_file());
+        }
     }
 }

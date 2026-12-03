@@ -22,6 +22,10 @@ pub fn recommended_ram_threshold_gb() -> f64 {
     .clamp(1.2, 4.0)
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SREPolicyConfig {
@@ -32,6 +36,8 @@ pub struct SREPolicyConfig {
     pub auto_ecoqos_background_browsers: bool,
     pub storage_alert_threshold_gb: f64,
     pub start_minimized_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub floating_hud_enabled: bool,
     pub active_thermal_profile: String,
     pub theme_mode: String,
     pub language: String,
@@ -59,6 +65,7 @@ impl Default for SREPolicyConfig {
             auto_ecoqos_background_browsers: true,
             storage_alert_threshold_gb: 2.0,
             start_minimized_to_tray: false,
+            floating_hud_enabled: true,
             active_thermal_profile: "balanced".to_string(),
             theme_mode: "dark".to_string(),
             language: "es".to_string(),
