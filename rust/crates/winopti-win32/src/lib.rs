@@ -1,0 +1,17 @@
+//! Puente Win32 puro para WinOptiAI usando el crate oficial `windows`.
+//! Mantiene las mismas reglas de seguridad de `win32_bridge.py` (v0.6.10).
+
+pub mod fs;
+pub mod single_instance;
+pub mod system;
+
+pub use fs::{
+    attrs_is_cloud_only, attrs_is_reparse_or_system, attrs_skip_entry, get_file_attributes,
+    get_locking_processes, is_cloud_only_file, is_local_disk_path, is_reparse_or_system_file,
+    LockingProcess, CLOUD_ONLY_DIR_MASK, CLOUD_ONLY_MASK,
+};
+pub use single_instance::SingleInstanceGuard;
+pub use system::{
+    apply_window_theme, apply_window_theme_for_current_thread, disk_usage_gb, get_memory_snapshot,
+    is_battery_saver_active, is_user_admin, windows_animations_enabled, MemorySnapshot,
+};

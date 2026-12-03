@@ -1,0 +1,14 @@
+[package]
+name = "winopti-win32"
+description = "Puente Win32 nativo seguro para WinOptiAI (sin PowerShell oculto ni dependencias externas)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+windows = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

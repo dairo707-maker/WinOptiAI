@@ -1,0 +1,17 @@
+[package]
+name = "winopti-storage"
+description = "Motor de almacenamiento nativo (BLAKE3 SIMD, deduplicacion y escaneo seguro)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+winopti-win32 = { workspace = true }
+winopti-core = { workspace = true }
+blake3 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

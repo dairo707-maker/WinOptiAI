@@ -1,0 +1,269 @@
+//! Sistema de diseno corporativo TRODAI 0px (Obsidian Navy & Crisp White) para egui.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use egui::{
+    Color32, ColorImage, Context, FontData, FontDefinitions, FontFamily, FontId, Rounding, Stroke,
+    Visuals,
+};
+
+pub const LOGO_SVG: &[u8] = include_bytes!("../../../../assets/icons/winoptiai_logo.svg");
+pub const BRAND_SVG: &[u8] = include_bytes!("../../../../assets/icons/brand.svg");
+pub const SPACE_GROTESK_TTF: &[u8] =
+    include_bytes!("../../../../assets/fonts/SpaceGrotesk[wght].ttf");
+pub const JETBRAINS_MONO_TTF: &[u8] =
+    include_bytes!("../../../../assets/fonts/JetBrainsMono-Regular.ttf");
+
+#[derive(Debug, Clone, Copy)]
+pub struct TrodaiPalette {
+    pub is_dark: bool,
+    pub bg_window: Color32,
+    pub bg_sidebar: Color32,
+    pub bg_glass: Color32,
+    pub bg_glass_elevated: Color32,
+    pub bg_table: Color32,
+    pub bg_table_alt: Color32,
+    pub bg_track: Color32,
+    pub bg_hover: Color32,
+    pub bg_active: Color32,
+    pub border_hairline: Color32,
+    pub border_strong: Color32,
+    pub border_selected: Color32,
+    pub text_primary: Color32,
+    pub text_secondary: Color32,
+    pub text_muted: Color32,
+    #[allow(dead_code)]
+    pub primary_bg: Color32,
+    #[allow(dead_code)]
+    pub primary_fg: Color32,
+    pub chart_ram: Color32,
+    pub chart_cpu: Color32,
+    pub motion_cyan: Color32,
+    pub motion_blue: Color32,
+    pub tag_ok: Color32,
+    pub tag_ok_bg: Color32,
+    pub tag_ok_bd: Color32,
+    pub tag_warn: Color32,
+    pub tag_warn_bg: Color32,
+    pub tag_warn_bd: Color32,
+    pub tag_risk: Color32,
+    pub tag_risk_bg: Color32,
+    pub tag_risk_bd: Color32,
+    pub tag_neutral_bg: Color32,
+    pub tag_neutral_bd: Color32,
+}
+
+pub fn dark_palette() -> TrodaiPalette {
+    TrodaiPalette {
+        is_dark: true,
+        bg_window: Color32::from_rgb(11, 15, 25),
+        bg_sidebar: Color32::from_rgb(16, 22, 36),
+        bg_glass: Color32::from_rgb(19, 27, 44),
+        bg_glass_elevated: Color32::from_rgb(24, 34, 52),
+        bg_table: Color32::from_rgb(13, 19, 34),
+        bg_table_alt: Color32::from_rgb(19, 27, 44),
+        bg_track: Color32::from_rgb(13, 18, 30),
+        bg_hover: Color32::from_rgb(24, 34, 52),
+        bg_active: Color32::from_rgb(33, 45, 68),
+        border_hairline: Color32::from_rgb(31, 42, 62),
+        border_strong: Color32::from_rgb(51, 65, 85),
+        border_selected: Color32::from_rgb(100, 116, 139),
+        text_primary: Color32::from_rgb(248, 250, 252),
+        text_secondary: Color32::from_rgb(203, 213, 225),
+        text_muted: Color32::from_rgb(148, 163, 184),
+        primary_bg: Color32::from_rgb(248, 250, 252),
+        primary_fg: Color32::from_rgb(11, 15, 25),
+        chart_ram: Color32::from_rgb(14, 165, 233),
+        chart_cpu: Color32::from_rgb(59, 130, 246),
+        motion_cyan: Color32::from_rgb(14, 165, 233),
+        motion_blue: Color32::from_rgb(59, 130, 246),
+        tag_ok: Color32::from_rgb(110, 231, 183),
+        tag_ok_bg: Color32::from_rgb(21, 46, 40),
+        tag_ok_bd: Color32::from_rgb(43, 106, 90),
+        tag_warn: Color32::from_rgb(252, 211, 77),
+        tag_warn_bg: Color32::from_rgb(53, 40, 20),
+        tag_warn_bd: Color32::from_rgb(120, 86, 31),
+        tag_risk: Color32::from_rgb(252, 165, 165),
+        tag_risk_bg: Color32::from_rgb(58, 25, 30),
+        tag_risk_bd: Color32::from_rgb(127, 41, 51),
+        tag_neutral_bg: Color32::from_rgb(22, 30, 46),
+        tag_neutral_bd: Color32::from_rgb(42, 54, 75),
+    }
+}
+
+pub fn light_palette() -> TrodaiPalette {
+    TrodaiPalette {
+        is_dark: false,
+        bg_window: Color32::from_rgb(248, 250, 252),
+        bg_sidebar: Color32::from_rgb(238, 242, 246),
+        bg_glass: Color32::WHITE,
+        bg_glass_elevated: Color32::from_rgb(241, 245, 249),
+        bg_table: Color32::WHITE,
+        bg_table_alt: Color32::from_rgb(241, 245, 249),
+        bg_track: Color32::from_rgb(226, 232, 240),
+        bg_hover: Color32::from_rgb(230, 236, 245),
+        bg_active: Color32::from_rgb(221, 229, 240),
+        border_hairline: Color32::from_rgb(213, 220, 230),
+        border_strong: Color32::from_rgb(174, 184, 199),
+        border_selected: Color32::from_rgb(100, 116, 139),
+        text_primary: Color32::from_rgb(10, 15, 29),
+        text_secondary: Color32::from_rgb(51, 65, 85),
+        text_muted: Color32::from_rgb(74, 85, 104),
+        primary_bg: Color32::from_rgb(15, 23, 42),
+        primary_fg: Color32::from_rgb(248, 250, 252),
+        chart_ram: Color32::from_rgb(37, 99, 235),
+        chart_cpu: Color32::from_rgb(59, 130, 246),
+        motion_cyan: Color32::from_rgb(37, 99, 235),
+        motion_blue: Color32::from_rgb(59, 130, 246),
+        tag_ok: Color32::from_rgb(22, 101, 52),
+        tag_ok_bg: Color32::from_rgb(220, 252, 231),
+        tag_ok_bd: Color32::from_rgb(134, 239, 172),
+        tag_warn: Color32::from_rgb(146, 64, 14),
+        tag_warn_bg: Color32::from_rgb(254, 243, 199),
+        tag_warn_bd: Color32::from_rgb(252, 211, 77),
+        tag_risk: Color32::from_rgb(153, 27, 27),
+        tag_risk_bg: Color32::from_rgb(254, 226, 226),
+        tag_risk_bd: Color32::from_rgb(252, 165, 165),
+        tag_neutral_bg: Color32::from_rgb(238, 242, 246),
+        tag_neutral_bd: Color32::from_rgb(203, 213, 225),
+    }
+}
+
+pub fn get_palette(dark: bool) -> TrodaiPalette {
+    if dark {
+        dark_palette()
+    } else {
+        light_palette()
+    }
+}
+
+pub fn install_embedded_fonts(ctx: &Context) {
+    let mut font_data = BTreeMap::new();
+    font_data.insert(
+        "SpaceGrotesk".to_string(),
+        Arc::new(FontData::from_static(SPACE_GROTESK_TTF)),
+    );
+    font_data.insert(
+        "JetBrainsMono".to_string(),
+        Arc::new(FontData::from_static(JETBRAINS_MONO_TTF)),
+    );
+    let mut families = BTreeMap::new();
+    families.insert(
+        FontFamily::Proportional,
+        vec!["SpaceGrotesk".to_string(), "JetBrainsMono".to_string()],
+    );
+    families.insert(
+        FontFamily::Monospace,
+        vec!["JetBrainsMono".to_string(), "SpaceGrotesk".to_string()],
+    );
+    ctx.set_fonts(FontDefinitions {
+        font_data,
+        families,
+    });
+}
+
+pub fn apply_trodai_style(ctx: &Context, p: &TrodaiPalette) {
+    let mut style = (*ctx.style()).clone();
+    style.visuals = if p.is_dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
+    let v = &mut style.visuals;
+    v.window_fill = p.bg_window;
+    v.panel_fill = p.bg_window;
+    v.faint_bg_color = p.bg_table_alt;
+    v.extreme_bg_color = p.bg_table;
+    v.window_rounding = Rounding::ZERO;
+    v.menu_rounding = Rounding::ZERO;
+    v.window_stroke = Stroke::new(1.0_f32, p.border_hairline);
+    v.override_text_color = Some(p.text_primary);
+
+    v.widgets.noninteractive.bg_fill = p.bg_glass;
+    v.widgets.noninteractive.weak_bg_fill = p.bg_glass;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border_hairline);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text_secondary);
+    v.widgets.noninteractive.rounding = Rounding::ZERO;
+
+    v.widgets.inactive.bg_fill = p.bg_glass_elevated;
+    v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::TRANSPARENT);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
+    v.widgets.inactive.rounding = Rounding::ZERO;
+
+    v.widgets.hovered.bg_fill = p.bg_hover;
+    v.widgets.hovered.weak_bg_fill = p.bg_hover;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border_selected);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
+    v.widgets.hovered.rounding = Rounding::ZERO;
+
+    v.widgets.active.bg_fill = p.bg_active;
+    v.widgets.active.weak_bg_fill = p.bg_active;
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.border_selected);
+    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
+    v.widgets.active.rounding = Rounding::ZERO;
+
+    v.selection.bg_fill = p.bg_active;
+    v.selection.stroke = Stroke::new(1.0_f32, p.border_selected);
+
+    ctx.set_style(style);
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum TagTone {
+    Neutral,
+    Ok,
+    Warn,
+    Risk,
+}
+
+impl TagTone {
+    pub fn colors(self, p: &TrodaiPalette) -> (Color32, Color32, Color32) {
+        match self {
+            TagTone::Neutral => (p.tag_neutral_bg, p.tag_neutral_bd, p.text_secondary),
+            TagTone::Ok => (p.tag_ok_bg, p.tag_ok_bd, p.tag_ok),
+            TagTone::Warn => (p.tag_warn_bg, p.tag_warn_bd, p.tag_warn),
+            TagTone::Risk => (p.tag_risk_bg, p.tag_risk_bd, p.tag_risk),
+        }
+    }
+}
+
+pub fn draw_status_tag(ui: &mut egui::Ui, text: &str, tone: TagTone, p: &TrodaiPalette) {
+    let (bg, bd, fg) = tone.colors(p);
+    egui::Frame::none()
+        .fill(bg)
+        .stroke(Stroke::new(1.0_f32, bd))
+        .rounding(Rounding::ZERO)
+        .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(text.to_uppercase())
+                    .font(FontId::monospace(10.0))
+                    .color(fg),
+            );
+        });
+}
+
+/// Rasteriza un SVG embebido en RGBA usando `resvg` (con tinte opcional para SVG monocromo).
+pub fn rasterize_svg(svg_bytes: &[u8], size_px: u32, tint_hex: Option<&str>) -> Option<ColorImage> {
+    let owned: Vec<u8>;
+    let data = if let Some(hex) = tint_hex {
+        let s = String::from_utf8_lossy(svg_bytes).replace("currentColor", hex);
+        owned = s.into_bytes();
+        &owned
+    } else {
+        svg_bytes
+    };
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(data, &opt).ok()?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(size_px, size_px)?;
+    let sx = (size_px as f32) / tree.size().width().max(1.0);
+    let sy = (size_px as f32) / tree.size().height().max(1.0);
+    let tf = resvg::tiny_skia::Transform::from_scale(sx, sy);
+    resvg::render(&tree, tf, &mut pixmap.as_mut());
+    Some(ColorImage::from_rgba_unmultiplied(
+        [size_px as usize, size_px as usize],
+        pixmap.data(),
+    ))
+}

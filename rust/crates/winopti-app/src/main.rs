@@ -1,0 +1,1015 @@
+//! WinOptiAI 1.0.0-alpha.1 (100 % Rust + egui) — Shell arquitectonico TRODAI y vista Resumen en vivo.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod charts;
+mod motion;
+mod theme;
+
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Local};
+use egui::{
+    Align, Align2, Color32, FontId, Layout, Pos2, Rect, Rounding, Sense, Stroke, TextureHandle,
+    Vec2,
+};
+use sysinfo::System;
+
+use winopti_core::metrics_history::{
+    epoch_now, load_audit_events, AuditEvent, MetricSample, MetricsStore, RANGE_24H, RANGE_7D,
+};
+use winopti_core::safety_guard::default_app_data_dir;
+use winopti_core::sre_policy::{AuditRecord, SREPolicyConfig, SREPolicyEngine};
+use winopti_win32::{
+    apply_window_theme_for_current_thread, disk_usage_gb, get_memory_snapshot, is_user_admin,
+    MemorySnapshot,
+};
+
+use crate::charts::{draw_system_gauges, draw_time_series_chart, GaugeItem, TimeSeriesChartArgs};
+use crate::motion::{draw_polygonal_mesh, MotionPerformanceGuard};
+use crate::theme::{
+    apply_trodai_style, draw_status_tag, get_palette, install_embedded_fonts, rasterize_svg,
+    TagTone, TrodaiPalette, BRAND_SVG, LOGO_SVG,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavTab {
+    Resumen,
+    Almacenamiento,
+    Procesos,
+    TermicaBios,
+    Aplicaciones,
+    Inicio,
+    Mantenimiento,
+}
+
+impl NavTab {
+    const ALL: [NavTab; 7] = [
+        NavTab::Resumen,
+        NavTab::Almacenamiento,
+        NavTab::Procesos,
+        NavTab::TermicaBios,
+        NavTab::Aplicaciones,
+        NavTab::Inicio,
+        NavTab::Mantenimiento,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            NavTab::Resumen => "Resumen",
+            NavTab::Almacenamiento => "Almacenamiento",
+            NavTab::Procesos => "Procesos",
+            NavTab::TermicaBios => "Termica / BIOS",
+            NavTab::Aplicaciones => "Aplicaciones",
+            NavTab::Inicio => "Inicio",
+            NavTab::Mantenimiento => "Mantenimiento",
+        }
+    }
+
+    fn milestone(self) -> &'static str {
+        match self {
+            NavTab::Resumen => "M1 (En vivo - solo lectura)",
+            NavTab::Almacenamiento => "M2: Limpieza, BLAKE3, Treemap y Cuarentena",
+            NavTab::Procesos => "M3: Telemetria PDH, AI Boost y Modo Enfoque",
+            NavTab::TermicaBios => "M4: Perfiles powercfg, S.M.A.R.T. y BIOS",
+            NavTab::Aplicaciones => "M5: Inventario Registro + winget y ULTIMO USO",
+            NavTab::Inicio => "M5: Semaforo de arranque y Uptime",
+            NavTab::Mantenimiento => "M4: Registro roto, TRIM/Defrag y espacio Windows",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MonitorSubTab {
+    Historial,
+    Registro,
+}
+
+struct WinOptiRustApp {
+    policy_ro: SREPolicyEngine,
+    config: SREPolicyConfig,
+    dark_mode: bool,
+    is_admin: bool,
+    active_tab: NavTab,
+    monitor_tab: MonitorSubTab,
+    chart_range: i64,
+    secondary_io: bool,
+
+    sys: System,
+    mem: MemorySnapshot,
+    disk_free_gb: f64,
+    disk_total_gb: f64,
+    cpu_pct: f32,
+    samples: Vec<MetricSample>,
+    events: Vec<AuditEvent>,
+    audit_rows: Vec<AuditRecord>,
+    metrics_status: String,
+
+    last_sample: Instant,
+    last_db_reload: Instant,
+    motion_guard: MotionPerformanceGuard,
+    anim_start: Instant,
+    nav_pill_y: f32,
+    range_pill_x: f32,
+    dwm_theme_applied: Option<bool>,
+
+    logo_tex: Option<TextureHandle>,
+    brand_tex_dark: Option<TextureHandle>,
+    brand_tex_light: Option<TextureHandle>,
+    textures_loaded: bool,
+}
+
+impl WinOptiRustApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        install_embedded_fonts(&cc.egui_ctx);
+        let policy_ro = SREPolicyEngine::open_readonly(None);
+        let config = policy_ro.config.clone();
+        let dark_mode = config.theme_mode != "light";
+        let pal = get_palette(dark_mode);
+        apply_trodai_style(&cc.egui_ctx, &pal);
+
+        let mut sys = System::new();
+        sys.refresh_cpu_usage();
+        let mem = get_memory_snapshot();
+        let (disk_free_gb, disk_total_gb) = disk_usage_gb("C:\\").unwrap_or((0.0, 0.0));
+
+        let mut app = Self {
+            policy_ro,
+            config,
+            dark_mode,
+            is_admin: is_user_admin(),
+            active_tab: NavTab::Resumen,
+            monitor_tab: MonitorSubTab::Historial,
+            chart_range: RANGE_24H,
+            secondary_io: false,
+            sys,
+            mem,
+            disk_free_gb,
+            disk_total_gb,
+            cpu_pct: 0.0,
+            samples: Vec::new(),
+            events: Vec::new(),
+            audit_rows: Vec::new(),
+            metrics_status: String::new(),
+            last_sample: Instant::now() - Duration::from_secs(5),
+            last_db_reload: Instant::now() - Duration::from_secs(60),
+            motion_guard: MotionPerformanceGuard::default(),
+            anim_start: Instant::now(),
+            nav_pill_y: 0.0,
+            range_pill_x: 0.0,
+            dwm_theme_applied: None,
+            logo_tex: None,
+            brand_tex_dark: None,
+            brand_tex_light: None,
+            textures_loaded: false,
+        };
+        app.reload_history_ro();
+        app
+    }
+
+    fn ensure_textures(&mut self, ctx: &egui::Context) {
+        if self.textures_loaded {
+            return;
+        }
+        self.textures_loaded = true;
+        if let Some(img) = rasterize_svg(LOGO_SVG, 64, None) {
+            self.logo_tex =
+                Some(ctx.load_texture("winoptiai_logo", img, egui::TextureOptions::LINEAR));
+        }
+        if let Some(img) = rasterize_svg(BRAND_SVG, 32, Some("#94A3B8")) {
+            self.brand_tex_dark =
+                Some(ctx.load_texture("trodai_brand_dark", img, egui::TextureOptions::LINEAR));
+        }
+        if let Some(img) = rasterize_svg(BRAND_SVG, 32, Some("#4A5568")) {
+            self.brand_tex_light =
+                Some(ctx.load_texture("trodai_brand_light", img, egui::TextureOptions::LINEAR));
+        }
+    }
+
+    fn refresh_live_telemetry(&mut self) {
+        self.mem = get_memory_snapshot();
+        if let Some((f, t)) = disk_usage_gb("C:\\") {
+            self.disk_free_gb = f;
+            self.disk_total_gb = t;
+        }
+        self.sys.refresh_cpu_usage();
+        self.cpu_pct = self.sys.global_cpu_usage();
+        self.last_sample = Instant::now();
+    }
+
+    fn reload_history_ro(&mut self) {
+        let app_dir = default_app_data_dir();
+        let db_path = app_dir.join("metrics.sqlite");
+        if db_path.exists() {
+            match MetricsStore::open_readonly(db_path) {
+                Ok(store) => {
+                    let now = epoch_now();
+                    match store.query(self.chart_range, Some(now), 720) {
+                        Ok(rows) => {
+                            let total = store.count().unwrap_or(rows.len());
+                            self.samples = rows;
+                            self.metrics_status = format!(
+                                "metrics.sqlite: {} muestras totales (solo lectura)",
+                                total
+                            );
+                        }
+                        Err(e) => {
+                            self.samples.clear();
+                            self.metrics_status = format!("Error leyendo muestras: {e}");
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.metrics_status = format!("No se pudo abrir metrics.sqlite: {e}");
+                }
+            }
+        } else {
+            self.metrics_status =
+                "metrics.sqlite no encontrado todavia en %LOCALAPPDATA%\\WinOptiAI".to_string();
+        }
+        let all_events = load_audit_events(&self.policy_ro.audit_path, 0.0);
+        let cutoff = (epoch_now() - self.chart_range) as f64;
+        self.events = all_events.into_iter().filter(|e| e.ts >= cutoff).collect();
+        self.audit_rows = self.policy_ro.read_recent_audit(40);
+        self.last_db_reload = Instant::now();
+    }
+}
+
+impl eframe::App for WinOptiRustApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.ensure_textures(ctx);
+        if self.dwm_theme_applied != Some(self.dark_mode) {
+            apply_window_theme_for_current_thread(self.dark_mode);
+            self.dwm_theme_applied = Some(self.dark_mode);
+        }
+        if self.last_sample.elapsed() >= Duration::from_secs(2) {
+            self.refresh_live_telemetry();
+        }
+        if self.last_db_reload.elapsed() >= Duration::from_secs(30) {
+            self.reload_history_ro();
+        }
+
+        let animate = self.motion_guard.should_animate(false);
+        let phase = if animate {
+            self.anim_start.elapsed().as_secs_f32() * 0.75
+        } else {
+            0.0
+        };
+        if animate {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        } else {
+            ctx.request_repaint_after(Duration::from_secs(2));
+        }
+
+        let pal = get_palette(self.dark_mode);
+        apply_trodai_style(ctx, &pal);
+        let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
+
+        // Barra lateral fija 240px con minianimacion y pildora deslizante
+        egui::SidePanel::left("sidebar")
+            .exact_width(240.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.bg_sidebar)
+                    .inner_margin(egui::Margin::ZERO),
+            )
+            .show(ctx, |ui| {
+                let sb_rect = ui.max_rect();
+                if animate {
+                    draw_polygonal_mesh(ui.painter(), sb_rect, phase, pointer_pos, &pal, 0.28);
+                }
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(sb_rect.right() - 0.5, sb_rect.top()),
+                        Pos2::new(sb_rect.right() - 0.5, sb_rect.bottom()),
+                    ],
+                    Stroke::new(1.0_f32, pal.border_hairline),
+                );
+
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    if let Some(tex) = &self.logo_tex {
+                        ui.image((tex.id(), Vec2::splat(28.0)));
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new("WinOptiAI")
+                                .size(15.0)
+                                .strong()
+                                .color(pal.text_primary),
+                        );
+                        ui.label(
+                            egui::RichText::new("v1.0.0-alpha.1 (Rust)")
+                                .font(FontId::monospace(10.0))
+                                .color(pal.text_muted),
+                        );
+                    });
+                });
+                ui.add_space(12.0);
+
+                // Navegacion lateral con pildora deslizante neutra
+                let row_h = 36.0;
+                let row_gap = 4.0;
+                let nav_top = ui.cursor().top();
+                let target_idx = NavTab::ALL
+                    .iter()
+                    .position(|&t| t == self.active_tab)
+                    .unwrap_or(0) as f32;
+                let target_y = nav_top + target_idx * (row_h + row_gap);
+                if (self.nav_pill_y - target_y).abs() < 0.5 || self.nav_pill_y <= 0.0 || !animate {
+                    self.nav_pill_y = target_y;
+                } else {
+                    self.nav_pill_y += (target_y - self.nav_pill_y) * 0.28;
+                    ctx.request_repaint();
+                }
+
+                let pill_rect = Rect::from_min_size(
+                    Pos2::new(sb_rect.left(), self.nav_pill_y),
+                    Vec2::new(sb_rect.width(), row_h),
+                );
+                ui.painter().rect_filled(pill_rect, 0.0, pal.bg_active);
+                ui.painter()
+                    .rect_stroke(pill_rect, 0.0, Stroke::new(1.0_f32, pal.border_strong));
+
+                for &tab in &NavTab::ALL {
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(sb_rect.width(), row_h), Sense::click());
+                    let is_sel = self.active_tab == tab;
+                    if resp.hovered() && !is_sel {
+                        ui.painter().rect_filled(rect, 0.0, pal.bg_hover);
+                    }
+                    let txt_col = if is_sel {
+                        pal.text_primary
+                    } else {
+                        pal.text_secondary
+                    };
+                    ui.painter().text(
+                        Pos2::new(rect.left() + 18.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        tab.title(),
+                        FontId::proportional(13.0),
+                        txt_col,
+                    );
+                    if resp.clicked() {
+                        self.active_tab = tab;
+                    }
+                    ui.add_space(row_gap);
+                }
+
+                // Pie de la barra lateral: estado Admin, solo lectura y sello by TRODAI
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        let brand_opt = if self.dark_mode {
+                            &self.brand_tex_dark
+                        } else {
+                            &self.brand_tex_light
+                        };
+                        if let Some(tex) = brand_opt {
+                            ui.image((tex.id(), Vec2::splat(14.0)));
+                        }
+                        ui.label(
+                            egui::RichText::new("by TRODAI")
+                                .size(11.0)
+                                .color(pal.text_muted),
+                        );
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        if self.is_admin {
+                            draw_status_tag(ui, "ADMIN UAC", TagTone::Ok, &pal);
+                        } else {
+                            draw_status_tag(ui, "MODO ESTANDAR", TagTone::Neutral, &pal);
+                        }
+                        draw_status_tag(ui, "SOLO LECTURA", TagTone::Neutral, &pal);
+                    });
+                });
+            });
+
+        // Barra superior 42px
+        egui::TopBottomPanel::top("topbar")
+            .exact_height(42.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.bg_sidebar)
+                    .inner_margin(egui::Margin::symmetric(18.0, 6.0)),
+            )
+            .show(ctx, |ui| {
+                let tb_rect = ui.max_rect();
+                if animate {
+                    draw_polygonal_mesh(
+                        ui.painter(),
+                        tb_rect,
+                        phase * 0.9,
+                        pointer_pos,
+                        &pal,
+                        0.24,
+                    );
+                }
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(tb_rect.left(), tb_rect.bottom() - 0.5),
+                        Pos2::new(tb_rect.right(), tb_rect.bottom() - 0.5),
+                    ],
+                    Stroke::new(1.0_f32, pal.border_hairline),
+                );
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new(self.active_tab.milestone())
+                            .font(FontId::monospace(11.0))
+                            .color(pal.text_secondary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let theme_lbl = if self.dark_mode {
+                            "Tema Claro"
+                        } else {
+                            "Tema Oscuro"
+                        };
+                        let btn = egui::Button::new(
+                            egui::RichText::new(theme_lbl)
+                                .size(11.5)
+                                .color(pal.text_primary),
+                        )
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                        .rounding(Rounding::same(6.0));
+                        if ui.add(btn).clicked() {
+                            self.dark_mode = !self.dark_mode;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Recargar datos")
+                                        .size(11.5)
+                                        .color(pal.text_primary),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                                .rounding(Rounding::same(6.0)),
+                            )
+                            .clicked()
+                        {
+                            self.reload_history_ro();
+                        }
+                    });
+                });
+            });
+
+        // Area principal
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.bg_window)
+                    .inner_margin(egui::Margin::symmetric(20.0, 14.0)),
+            )
+            .show(ctx, |ui| match self.active_tab {
+                NavTab::Resumen => self.ui_overview(ui, &pal),
+                other => self.ui_placeholder(ui, other, &pal),
+            });
+    }
+}
+
+impl WinOptiRustApp {
+    fn ui_overview(&mut self, ui: &mut egui::Ui, pal: &TrodaiPalette) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new("Resumen del Sistema (Rust nativo)").size(19.0).strong().color(pal.text_primary));
+                ui.label(
+                    egui::RichText::new("Telemetria en vivo e historial real desde %LOCALAPPDATA%\\WinOptiAI (sin modificar archivos)")
+                        .size(12.0)
+                        .color(pal.text_secondary),
+                );
+            });
+        });
+        ui.add_space(10.0);
+
+        // Fila unica de 4 KPIs
+        let free_gb = self.mem.free_gb;
+        let thr_gb = self.config.ram_threshold_gb;
+        let ram_tone = if free_gb < thr_gb {
+            TagTone::Risk
+        } else if free_gb < thr_gb + 1.0 {
+            TagTone::Warn
+        } else {
+            TagTone::Ok
+        };
+        let ram_tag = match ram_tone {
+            TagTone::Risk => "CRITICO",
+            TagTone::Warn => "AJUSTADA",
+            _ => "OK",
+        };
+        let used_disk = (self.disk_total_gb - self.disk_free_gb).max(0.0);
+        let disk_pct = if self.disk_total_gb > 0.0 {
+            (used_disk / self.disk_total_gb) * 100.0
+        } else {
+            0.0
+        };
+        let disk_tone = if disk_pct >= 92.0 {
+            TagTone::Risk
+        } else if disk_pct >= 82.0 {
+            TagTone::Warn
+        } else {
+            TagTone::Ok
+        };
+        let cpu_tone = if self.cpu_pct >= 90.0 {
+            TagTone::Risk
+        } else if self.cpu_pct >= 70.0 {
+            TagTone::Warn
+        } else {
+            TagTone::Ok
+        };
+
+        ui.columns(4, |cols| {
+            draw_kpi_card(
+                &mut cols[0],
+                "MEMORIA RAM",
+                &format!("{:.2} GB libres", self.mem.free_gb),
+                &format!(
+                    "de {:.0} GB ({:.0}% uso)",
+                    self.mem.total_gb, self.mem.used_pct
+                ),
+                self.mem.used_pct as f32 / 100.0,
+                ram_tag,
+                ram_tone,
+                pal,
+            );
+            draw_kpi_card(
+                &mut cols[1],
+                "DISCO LOCAL C:",
+                &format!("{:.1} GB libres", self.disk_free_gb),
+                &format!(
+                    "{used_disk:.0} / {:.0} GB ({disk_pct:.0}%)",
+                    self.disk_total_gb
+                ),
+                disk_pct as f32 / 100.0,
+                if disk_pct >= 92.0 { "LLENO" } else { "OK" },
+                disk_tone,
+                pal,
+            );
+            draw_kpi_card(
+                &mut cols[2],
+                "PROCESADOR CPU",
+                &format!("{:.0}%", self.cpu_pct),
+                "Lectura nativa sysinfo/Win32",
+                self.cpu_pct / 100.0,
+                if self.cpu_pct >= 70.0 { "ALTA" } else { "OK" },
+                cpu_tone,
+                pal,
+            );
+            let sre_on = self.config.auto_ram_relief_enabled;
+            draw_kpi_card(
+                &mut cols[3],
+                "GUARDIA SRE",
+                if sre_on { "Activo" } else { "Manual" },
+                &format!(
+                    "Umbral < {:.1} GB · {} h",
+                    self.config.ram_threshold_gb,
+                    self.config.hysteresis_seconds / 60
+                ),
+                if sre_on { 1.0 } else { 0.0 },
+                if sre_on { "ON" } else { "PAUSA" },
+                if sre_on { TagTone::Ok } else { TagTone::Warn },
+                pal,
+            );
+        });
+
+        ui.add_space(10.0);
+
+        // Panel inferior: pestanas Historial / Registro + Medidores 2x2
+        egui::Frame::none()
+            .fill(pal.bg_glass)
+            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+            .inner_margin(egui::Margin::same(10.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (sub, lbl) in [
+                        (MonitorSubTab::Historial, "Historial y Graficas"),
+                        (MonitorSubTab::Registro, "Registro (audit.jsonl)"),
+                    ] {
+                        let sel = self.monitor_tab == sub;
+                        let b = egui::Button::new(
+                            egui::RichText::new(lbl).size(12.0).color(pal.text_primary),
+                        )
+                        .fill(if sel {
+                            pal.bg_active
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if sel {
+                                pal.border_selected
+                            } else {
+                                pal.border_hairline
+                            },
+                        ))
+                        .rounding(Rounding::ZERO);
+                        if ui.add(b).clicked() {
+                            self.monitor_tab = sub;
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(&self.metrics_status)
+                                .font(FontId::monospace(10.0))
+                                .color(pal.text_muted),
+                        );
+                    });
+                });
+                ui.add_space(8.0);
+
+                match self.monitor_tab {
+                    MonitorSubTab::Historial => {
+                        ui.horizontal(|ui| {
+                            // Selector deslizante 24 h / 7 d
+                            let opts = [(RANGE_24H, "24 h"), (RANGE_7D, "7 d")];
+                            let seg_w = 112.0;
+                            let seg_h = 28.0;
+                            let (seg_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(seg_w, seg_h), Sense::hover());
+                            ui.painter().rect_filled(seg_rect, 0.0, pal.bg_track);
+                            ui.painter().rect_stroke(
+                                seg_rect,
+                                0.0,
+                                Stroke::new(1.0_f32, pal.border_hairline),
+                            );
+                            let each_w = (seg_w - 4.0) / 2.0;
+                            let target_x = if self.chart_range == RANGE_24H {
+                                seg_rect.left() + 2.0
+                            } else {
+                                seg_rect.left() + 2.0 + each_w
+                            };
+                            if self.range_pill_x <= 0.0
+                                || (self.range_pill_x - target_x).abs() < 0.5
+                            {
+                                self.range_pill_x = target_x;
+                            } else {
+                                self.range_pill_x += (target_x - self.range_pill_x) * 0.30;
+                                ui.ctx().request_repaint();
+                            }
+                            let pill = Rect::from_min_size(
+                                Pos2::new(self.range_pill_x, seg_rect.top() + 2.0),
+                                Vec2::new(each_w, seg_h - 4.0),
+                            );
+                            ui.painter().rect_filled(pill, 0.0, pal.bg_active);
+                            ui.painter().rect_stroke(
+                                pill,
+                                0.0,
+                                Stroke::new(1.0_f32, pal.border_selected),
+                            );
+
+                            for (idx, (val, lbl)) in opts.iter().enumerate() {
+                                let r = Rect::from_min_size(
+                                    Pos2::new(
+                                        seg_rect.left() + 2.0 + idx as f32 * each_w,
+                                        seg_rect.top() + 2.0,
+                                    ),
+                                    Vec2::new(each_w, seg_h - 4.0),
+                                );
+                                let resp = ui.interact(r, ui.id().with(idx), Sense::click());
+                                let is_sel = self.chart_range == *val;
+                                ui.painter().text(
+                                    r.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    *lbl,
+                                    FontId::proportional(11.5),
+                                    if is_sel {
+                                        pal.text_primary
+                                    } else {
+                                        pal.text_secondary
+                                    },
+                                );
+                                if resp.clicked() && self.chart_range != *val {
+                                    self.chart_range = *val;
+                                    self.reload_history_ro();
+                                }
+                            }
+
+                            let mode_lbl = if self.secondary_io {
+                                "Disco/Commit"
+                            } else {
+                                "CPU"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new(mode_lbl).size(11.5))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::new(1.0_f32, pal.border_hairline)),
+                                )
+                                .clicked()
+                            {
+                                self.secondary_io = !self.secondary_io;
+                            }
+
+                            let summary = if self.samples.is_empty() {
+                                "Sin muestras en este rango".to_string()
+                            } else {
+                                let min_ram = self
+                                    .samples
+                                    .iter()
+                                    .map(|s| s.ram_free_gb)
+                                    .fold(f64::INFINITY, f64::min);
+                                let avg_cpu = self.samples.iter().map(|s| s.cpu_pct).sum::<f64>()
+                                    / self.samples.len() as f64;
+                                format!(
+                                    "RAM libre min {:.2} GB | CPU prom {:.0}% | {} puntos",
+                                    min_ram,
+                                    avg_cpu,
+                                    self.samples.len()
+                                )
+                            };
+                            ui.label(
+                                egui::RichText::new(summary)
+                                    .size(11.5)
+                                    .color(pal.text_secondary),
+                            );
+                        });
+                        ui.add_space(6.0);
+
+                        let avail = ui.available_size();
+                        let chart_h = avail.y.max(210.0);
+                        let gauges_w = 230.0_f32.min(avail.x * 0.28);
+                        let chart_w = (avail.x - gauges_w - 10.0).max(260.0);
+                        ui.horizontal(|ui| {
+                            let (chart_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(chart_w, chart_h), Sense::hover());
+                            draw_time_series_chart(
+                                ui,
+                                chart_rect,
+                                TimeSeriesChartArgs {
+                                    samples: &self.samples,
+                                    events: &self.events,
+                                    now_ts: epoch_now(),
+                                    range_s: self.chart_range,
+                                    threshold_gb: self.config.ram_threshold_gb,
+                                    secondary_io: self.secondary_io,
+                                    pal,
+                                },
+                            );
+                            ui.add_space(10.0);
+                            let (g_rect, _) = ui
+                                .allocate_exact_size(Vec2::new(gauges_w, chart_h), Sense::hover());
+                            let worst_col = if matches!(ram_tone, TagTone::Risk)
+                                || matches!(disk_tone, TagTone::Risk)
+                            {
+                                pal.tag_risk
+                            } else if matches!(ram_tone, TagTone::Warn)
+                                || matches!(disk_tone, TagTone::Warn)
+                            {
+                                pal.tag_warn
+                            } else {
+                                pal.tag_ok
+                            };
+                            let health_lbl = if worst_col == pal.tag_risk {
+                                "CRITICO"
+                            } else if worst_col == pal.tag_warn {
+                                "ATENCION"
+                            } else {
+                                "OPTIMO"
+                            };
+                            let gauges = [
+                                GaugeItem {
+                                    label: "RAM",
+                                    pct: self.mem.used_pct as f32,
+                                    value_text: format!("{:.0}%", self.mem.used_pct),
+                                    detail: format!("{:.1} GB lib.", self.mem.free_gb),
+                                    color: ram_tone.colors(pal).2,
+                                },
+                                GaugeItem {
+                                    label: "DISCO C:",
+                                    pct: disk_pct as f32,
+                                    value_text: format!("{disk_pct:.0}%"),
+                                    detail: format!("{:.0} GB lib.", self.disk_free_gb),
+                                    color: disk_tone.colors(pal).2,
+                                },
+                                GaugeItem {
+                                    label: "CPU",
+                                    pct: self.cpu_pct,
+                                    value_text: format!("{:.0}%", self.cpu_pct),
+                                    detail: "En vivo".to_string(),
+                                    color: cpu_tone.colors(pal).2,
+                                },
+                                GaugeItem {
+                                    label: "SRE",
+                                    pct: if self.config.auto_ram_relief_enabled {
+                                        100.0
+                                    } else {
+                                        0.0
+                                    },
+                                    value_text: if self.config.auto_ram_relief_enabled {
+                                        "ON".into()
+                                    } else {
+                                        "OFF".into()
+                                    },
+                                    detail: format!("{:.1} GB", self.config.ram_threshold_gb),
+                                    color: if self.config.auto_ram_relief_enabled {
+                                        pal.tag_ok
+                                    } else {
+                                        pal.tag_warn
+                                    },
+                                },
+                            ];
+                            draw_system_gauges(ui, g_rect, health_lbl, worst_col, &gauges, pal);
+                        });
+                    }
+                    MonitorSubTab::Registro => {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for rec in &self.audit_rows {
+                                let ts_short = DateTime::parse_from_rfc3339(&rec.timestamp)
+                                    .map(|dt| {
+                                        dt.with_timezone(&Local)
+                                            .format("%d/%m %H:%M:%S")
+                                            .to_string()
+                                    })
+                                    .unwrap_or_else(|_| rec.timestamp.chars().take(19).collect());
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(ts_short)
+                                            .font(FontId::monospace(10.5))
+                                            .color(pal.text_muted),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(rec.actor.to_uppercase())
+                                            .font(FontId::monospace(10.5))
+                                            .color(pal.text_secondary),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(&rec.action)
+                                            .size(11.5)
+                                            .strong()
+                                            .color(pal.text_primary),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(&rec.detail)
+                                            .size(11.5)
+                                            .color(pal.text_secondary),
+                                    );
+                                });
+                                ui.separator();
+                            }
+                            if self.audit_rows.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("Sin registros recientes en audit.jsonl")
+                                        .color(pal.text_muted),
+                                );
+                            }
+                        });
+                    }
+                }
+            });
+    }
+
+    fn ui_placeholder(&self, ui: &mut egui::Ui, tab: NavTab, pal: &TrodaiPalette) {
+        ui.label(
+            egui::RichText::new(tab.title())
+                .size(19.0)
+                .strong()
+                .color(pal.text_primary),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(tab.milestone())
+                .font(FontId::monospace(12.0))
+                .color(pal.text_secondary),
+        );
+        ui.add_space(12.0);
+        egui::Frame::none()
+            .fill(pal.bg_glass)
+            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+            .inner_margin(egui::Margin::same(16.0))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Modulo planificado en la hoja de ruta Rust (docs/RUST_MIGRATION_ROADMAP.md). "
+                            .to_owned()
+                            + "Este ejecutable M1 valida el nucleo compatible (safety_guard, sre_policy, metrics.sqlite, ps_runner) y la interfaz TRODAI 100 % Rust.",
+                    )
+                    .size(12.5)
+                    .color(pal.text_secondary),
+                );
+            });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_kpi_card(
+    ui: &mut egui::Ui,
+    title: &str,
+    value: &str,
+    subtitle: &str,
+    frac: f32,
+    tag_text: &str,
+    tone: TagTone,
+    pal: &TrodaiPalette,
+) {
+    egui::Frame::none()
+        .fill(pal.bg_glass)
+        .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+        .inner_margin(egui::Margin::same(10.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(title)
+                        .size(10.5)
+                        .strong()
+                        .color(pal.text_secondary),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    draw_status_tag(ui, tag_text, tone, pal);
+                });
+            });
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(value)
+                    .font(FontId::monospace(15.0))
+                    .color(pal.text_primary),
+            );
+            ui.label(
+                egui::RichText::new(subtitle)
+                    .size(11.0)
+                    .color(pal.text_secondary),
+            );
+            ui.add_space(4.0);
+            let (bar_rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 3.0), Sense::hover());
+            ui.painter().rect_filled(bar_rect, 0.0, pal.border_hairline);
+            let fill_w = bar_rect.width() * frac.clamp(0.0, 1.0);
+            let fill_rect = Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height()));
+            ui.painter().rect_filled(fill_rect, 0.0, tone.colors(pal).2);
+        });
+}
+
+fn run_self_check() -> i32 {
+    let app_dir = default_app_data_dir();
+    let policy = SREPolicyEngine::open_readonly(None);
+    let mem = get_memory_snapshot();
+    let disk = disk_usage_gb("C:\\").unwrap_or((0.0, 0.0));
+    let db_path = app_dir.join("metrics.sqlite");
+    let db_count = if db_path.exists() {
+        MetricsStore::open_readonly(db_path)
+            .and_then(|s| s.count())
+            .map(|c| c as i64)
+            .unwrap_or(-1)
+    } else {
+        0
+    };
+    let audit_count = load_audit_events(&policy.audit_path, 0.0).len();
+    let report = serde_json::json!({
+        "status": "ok",
+        "runtime": "winoptiai-rust-m1",
+        "app_dir": app_dir.display().to_string(),
+        "theme_mode": policy.config.theme_mode,
+        "language": policy.config.language,
+        "ram_threshold_gb": policy.config.ram_threshold_gb,
+        "ram_free_gb": mem.free_gb,
+        "ram_total_gb": mem.total_gb,
+        "disk_c_free_gb": disk.0,
+        "disk_c_total_gb": disk.1,
+        "metrics_sqlite_rows": db_count,
+        "audit_jsonl_events": audit_count,
+        "is_admin": is_user_admin(),
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).unwrap_or_default()
+    );
+    0
+}
+
+fn load_viewport_icon() -> Option<egui::IconData> {
+    let img = rasterize_svg(LOGO_SVG, 64, None)?;
+    let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+    Some(egui::IconData {
+        rgba,
+        width: img.size[0] as u32,
+        height: img.size[1] as u32,
+    })
+}
+
+fn main() -> eframe::Result<()> {
+    if std::env::args().any(|a| a == "--self-check") {
+        let code = run_self_check();
+        std::process::exit(code);
+    }
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1200.0, 760.0])
+        .with_min_inner_size([980.0, 650.0])
+        .with_title("WinOptiAI 1.0.0-alpha.1 (Rust)");
+    if let Some(icon) = load_viewport_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "WinOptiAI",
+        options,
+        Box::new(|cc| Ok(Box::new(WinOptiRustApp::new(cc)))),
+    )
+}

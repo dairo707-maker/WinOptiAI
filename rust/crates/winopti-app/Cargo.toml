@@ -1,0 +1,21 @@
+[package]
+name = "winopti-app"
+description = "Aplicacion nativa 100 % Rust + egui para WinOptiAI (TRODAI)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+winopti-win32 = { workspace = true }
+winopti-core = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+resvg = { workspace = true }
+chrono = { workspace = true }
+serde_json = { workspace = true }
+sysinfo = { workspace = true }
+
+[build-dependencies]
+winresource = { workspace = true }

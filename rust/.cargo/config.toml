@@ -1,0 +1,3 @@
+# Configuracion local de compilacion Windows (sin flags de evasion ni rutas UNC)
+[build]
+# Mantiene target/ dentro de C:\Users\datg2\dev\WinOptiAI-Rust\rust\target (fuera de OneDrive)
