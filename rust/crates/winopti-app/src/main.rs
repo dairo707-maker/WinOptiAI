@@ -4,7 +4,10 @@
 
 mod charts;
 mod motion;
+mod preview;
+mod storage_view;
 mod theme;
+mod treemap;
 
 use std::time::{Duration, Instant};
 
@@ -27,6 +30,7 @@ use winopti_win32::{
 
 use crate::charts::{draw_system_gauges, draw_time_series_chart, GaugeItem, TimeSeriesChartArgs};
 use crate::motion::{draw_polygonal_mesh, MotionPerformanceGuard};
+use crate::storage_view::StorageViewState;
 use crate::theme::{
     apply_trodai_style, draw_status_tag, get_palette, install_embedded_fonts, rasterize_svg,
     TagTone, TrodaiPalette, BRAND_SVG, LOGO_SVG,
@@ -117,6 +121,7 @@ struct WinOptiRustApp {
     brand_tex_dark: Option<TextureHandle>,
     brand_tex_light: Option<TextureHandle>,
     textures_loaded: bool,
+    storage: StorageViewState,
 }
 
 impl WinOptiRustApp {
@@ -162,6 +167,7 @@ impl WinOptiRustApp {
             brand_tex_dark: None,
             brand_tex_light: None,
             textures_loaded: false,
+            storage: StorageViewState::default(),
         };
         app.reload_history_ro();
         app
@@ -238,6 +244,11 @@ impl WinOptiRustApp {
 impl eframe::App for WinOptiRustApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.ensure_textures(ctx);
+        self.storage.poll_bg();
+        if self.storage.audit_dirty {
+            self.storage.audit_dirty = false;
+            self.reload_history_ro();
+        }
         if self.dwm_theme_applied != Some(self.dark_mode) {
             apply_window_theme_for_current_thread(self.dark_mode);
             self.dwm_theme_applied = Some(self.dark_mode);
@@ -257,6 +268,8 @@ impl eframe::App for WinOptiRustApp {
         };
         if animate {
             ctx.request_repaint_after(Duration::from_millis(33));
+        } else if self.storage.is_busy() {
+            ctx.request_repaint_after(Duration::from_millis(80));
         } else {
             ctx.request_repaint_after(Duration::from_secs(2));
         }
@@ -467,6 +480,7 @@ impl eframe::App for WinOptiRustApp {
             )
             .show(ctx, |ui| match self.active_tab {
                 NavTab::Resumen => self.ui_overview(ui, &pal),
+                NavTab::Almacenamiento => self.storage.ui(ctx, ui, &pal),
                 other => self.ui_placeholder(ui, other, &pal),
             });
     }

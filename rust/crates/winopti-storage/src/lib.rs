@@ -1,4 +1,13 @@
-//! Base del motor de almacenamiento nativo para WinOptiAI (M2 en progreso).
+//! Motor de almacenamiento nativo para WinOptiAI (Hito M2 completo).
+
+pub mod duplicate_finder;
+pub mod junk_scanner;
+pub mod onedrive_optimizer;
+pub mod orphan_hunter;
+pub mod program_guard;
+pub mod tree_analyzer;
+
+pub type ProgressCallback<'a> = &'a dyn Fn(u8, &str);
 
 use std::fs::File;
 use std::io::{BufReader, Read};

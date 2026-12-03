@@ -4300,10 +4300,12 @@ dependencies = [
  "chrono",
  "eframe",
  "egui",
+ "image",
  "resvg",
  "serde_json",
  "sysinfo",
  "winopti-core",
+ "winopti-storage",
  "winopti-win32",
  "winresource",
 ]
@@ -4328,6 +4330,11 @@ name = "winopti-storage"
 version = "1.0.0-alpha.1"
 dependencies = [
  "blake3",
+ "chrono",
+ "rayon",
+ "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "winopti-core",

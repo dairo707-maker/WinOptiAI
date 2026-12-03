@@ -5,3 +5,4 @@ pub mod metrics_history;
 pub mod ps_runner;
 pub mod safety_guard;
 pub mod sre_policy;
+pub mod task_control;

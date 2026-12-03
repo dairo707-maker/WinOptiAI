@@ -24,7 +24,7 @@
 
 - **M0 (Completado):** Toolchain `stable-x86_64-pc-windows-msvc`, worktree `C:\Users\datg2\dev\WinOptiAI-Rust`, Cargo workspace y hoja de ruta.
 - **M1 (Completado en alpha.1):** `winopti-win32`, `winopti-core`, base `winopti-storage` y shell `egui` TRODAI con barra lateral de 7 pestañas y vista **Resumen** en vivo (solo lectura sobre `%LOCALAPPDATA%\WinOptiAI\`).
-- **M2 — Almacenamiento:** `junk_scanner`, `duplicate_finder` (`blake3` + `program_guard` + hardlinks NTFS), `tree_analyzer` + Treemap squarified `egui`, `orphan_hunter`, `QuarantineVault` interactiva, OneDrive local `+U -P` y previsualizador nativo de imágenes/texto (PDF/media vía app predeterminada de Windows).
+- **M2 — Almacenamiento (Completado en `rust-v1`):** `junk_scanner`, `duplicate_finder` (`blake3` + Rayon + `HashCache` SQLite + `program_guard` + hardlinks NTFS), `tree_analyzer` + Treemap squarified `egui`, `orphan_hunter`, `QuarantineVault` transaccional (`BATCH:` + purga/vaciado), OneDrive local `+U -P` y previsualizador nativo de imágenes/texto (PDF/media vía app predeterminada de Windows).
 - **M3 — Telemetría PDH y Procesos/IA:** Contadores PDH completos (`pdh.dll`), diagnóstico de cuellos, `AI Boost` acotado anti-Bitdefender, `Modo Enfoque`, `Enfriar`, apps en segundo plano, cazador MCP zombis y Standby RAM (Admin).
 - **M4 — Térmica/BIOS y Mantenimiento:** `powercfg`, S.M.A.R.T., eventos 14 d, TPM/BitLocker/HVCI, Windows Update drivers, limpiador de Registro con respaldo `.reg`, SSD TRIM / HDD Defrag y espacio del sistema.
 - **M5 — Aplicaciones e Inicio:** Inventario Registro + `winget` (`ULTIMO USO` UserAssist/Jumplist/EnumWindows, `SOLO EDITOR`, UAC, `INTERACTIVO`, progreso por ítem, Info de app) e Inicio (`Run`/`StartupApproved`/`schtasks`/servicios + Uptime).

@@ -17,6 +17,7 @@ repository = "https://github.com/dairo707-maker/WinOptiAI"
 [workspace.dependencies]
 winopti-win32 = { path = "crates/winopti-win32" }
 winopti-core = { path = "crates/winopti-core" }
+winopti-storage = { path = "crates/winopti-storage" }
 
 windows = { version = "0.58", features = [
     "Win32_Foundation",
@@ -26,8 +27,11 @@ windows = { version = "0.58", features = [
     "Win32_System_RestartManager",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Com",
     "Win32_Graphics_Dwm",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
     "Win32_Security",
 ] }
 serde = { version = "1.0", features = ["derive"] }
@@ -40,6 +44,8 @@ uuid = { version = "1.11", features = ["v4"] }
 thiserror = "2.0"
 sysinfo = "0.33"
 tempfile = "3.14"
+rayon = "1.12"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 eframe = "0.30"
 egui = "0.30"

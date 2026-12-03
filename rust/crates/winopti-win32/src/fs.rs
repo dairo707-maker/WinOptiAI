@@ -4,12 +4,16 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, INVALID_HANDLE_VALUE,
+};
 use windows::Win32::Storage::FileSystem::{
-    GetDriveTypeW, GetFileAttributesW, FILE_ATTRIBUTE_OFFLINE,
+    CreateFileW, CreateHardLinkW, GetDriveTypeW, GetFileAttributesW, GetFileInformationByHandle,
+    SetFileAttributesW, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_PINNED,
     FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_UNPINNED,
-    INVALID_FILE_ATTRIBUTES,
+    FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING,
 };
 use windows::Win32::System::RestartManager::{
     RmEndSession, RmGetList, RmRegisterResources, RmStartSession, CCH_RM_SESSION_KEY,
@@ -169,6 +173,59 @@ fn utf16_z_to_string(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end]).trim().to_string()
 }
 
+/// Obtiene `(dwVolumeSerialNumber, nFileIndex64)` en NTFS sin abrir flujo de lectura/escritura.
+pub fn file_volume_and_index(path: &Path) -> Option<(u32, u64)> {
+    let wide = to_wide_null(path.as_os_str());
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    };
+    let Ok(handle) = handle else {
+        return None;
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let ok = unsafe { GetFileInformationByHandle(handle, &mut info) }.is_ok();
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    if !ok {
+        return None;
+    }
+    let idx = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
+    Some((info.dwVolumeSerialNumber, idx))
+}
+
+/// Crea un hardlink NTFS en `link_path` apuntando a `existing_path`.
+pub fn create_ntfs_hardlink(link_path: &Path, existing_path: &Path) -> bool {
+    let link_w = to_wide_null(link_path.as_os_str());
+    let existing_w = to_wide_null(existing_path.as_os_str());
+    unsafe { CreateHardLinkW(PCWSTR(link_w.as_ptr()), PCWSTR(existing_w.as_ptr()), None) }.is_ok()
+}
+
+/// Deshidrata un archivo local de OneDrive Files On-Demand (+UNPINNED -PINNED) sin borrarlo de la nube.
+pub fn dehydrate_onedrive_file(path: &Path) -> bool {
+    let Some(attrs) = get_file_attributes(path) else {
+        return false;
+    };
+    if (attrs & CLOUD_ONLY_MASK) != 0 {
+        return true;
+    }
+    let new_attrs = (attrs & !FILE_ATTRIBUTE_PINNED.0) | FILE_ATTRIBUTE_UNPINNED.0;
+    let wide = to_wide_null(path.as_os_str());
+    unsafe { SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(new_attrs)) }
+        .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +250,22 @@ mod tests {
         assert!(!is_cloud_only_file(&file));
         assert!(!is_reparse_or_system_file(&file));
         assert!(!attrs_skip_entry(attrs, false));
+    }
+
+    #[test]
+    fn ntfs_file_index_and_hardlink_share_same_inode() {
+        use std::io::Write;
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("orig.bin");
+        let dst = dir.path().join("link.bin");
+        {
+            let mut f = File::create(&src).unwrap();
+            f.write_all(b"WinOptiAI-NTFS-Hardlink").unwrap();
+        }
+        let id_src = file_volume_and_index(&src).unwrap();
+        assert_ne!(id_src.1, 0);
+        assert!(create_ntfs_hardlink(&dst, &src));
+        let id_dst = file_volume_and_index(&dst).unwrap();
+        assert_eq!(id_src, id_dst);
     }
 }

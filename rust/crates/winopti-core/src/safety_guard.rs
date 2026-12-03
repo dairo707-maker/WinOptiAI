@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -75,6 +76,8 @@ pub const PROTECTED_PROCESS_NAMES: &[&str] = &[
 ];
 
 static INTERNAL_ROOTS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+pub const QUICK_HASH_MAX_BYTES: u64 = 50 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum SafetyError {
@@ -266,6 +269,16 @@ pub struct QuarantineRecord {
     pub is_dir: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct BatchQuarantineResult {
+    pub moved: usize,
+    pub skipped: usize,
+    pub permission_denied: usize,
+    pub freed_bytes: u64,
+    pub interrupted: bool,
+    pub remaining: Vec<(PathBuf, u64)>,
+}
+
 pub struct QuarantineVault {
     lock: Mutex<()>,
     pub root_dir: PathBuf,
@@ -288,6 +301,20 @@ impl QuarantineVault {
             items_dir,
             manifest_path,
         })
+    }
+
+    pub fn open_readonly(base_dir: Option<&Path>) -> Self {
+        let root_dir = base_dir
+            .map(|p| p.join("Quarantine"))
+            .unwrap_or_else(|| default_app_data_dir().join("Quarantine"));
+        let items_dir = root_dir.join("items");
+        let manifest_path = root_dir.join("manifest.json");
+        Self {
+            lock: Mutex::new(()),
+            root_dir,
+            items_dir,
+            manifest_path,
+        }
     }
 
     fn load_manifest_unlocked(&self) -> Vec<QuarantineRecord> {
@@ -329,13 +356,18 @@ impl QuarantineVault {
             (dir_size_bytes(source), "DIRECTORY".to_string())
         } else {
             let sz = fs::metadata(source).map(|m| m.len()).unwrap_or(0);
-            let h = match compute_sha256(source) {
-                Ok(h) => h,
-                Err(e) => return (false, format!("No se pudo calcular SHA-256: {e}"), None),
+            let h = if sz > QUICK_HASH_MAX_BYTES {
+                "FAST_SKIP".to_string()
+            } else {
+                match compute_sha256(source) {
+                    Ok(h) => h,
+                    Err(e) => return (false, format!("No se pudo calcular SHA-256: {e}"), None),
+                }
             };
             (sz, h)
         };
 
+        let orig_resolved = canonical_clean_display(source);
         let name = source
             .file_name()
             .and_then(|s| s.to_str())
@@ -344,13 +376,6 @@ impl QuarantineVault {
         if let Err(e) = move_fast(source, &vault_target) {
             return (false, format!("No se pudo mover a cuarentena: {e}"), None);
         }
-
-        let orig_resolved = fs::canonicalize(source)
-            .map(|p| {
-                let s = p.to_string_lossy();
-                s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
-            })
-            .unwrap_or_else(|_| source.to_string_lossy().to_string());
 
         let record = QuarantineRecord {
             item_id,
@@ -394,6 +419,42 @@ impl QuarantineVault {
             return (
                 false,
                 "El archivo fisico ya no existe en la boveda".to_string(),
+            );
+        }
+
+        let bundle_meta = vault_path.join("_bundle_manifest.json");
+        if rec.sha256.starts_with("BATCH:") && bundle_meta.exists() {
+            let Ok(raw) = fs::read_to_string(&bundle_meta) else {
+                return (false, "Error leyendo manifiesto del lote".to_string());
+            };
+            let Ok(entries) = serde_json::from_str::<Vec<(String, String)>>(&raw) else {
+                return (false, "Manifiesto de lote invalido".to_string());
+            };
+            let files_dir = vault_path.join("files");
+            let mut restored = 0usize;
+            for (rel_str, orig_str) in entries {
+                let src_f = files_dir.join(&rel_str);
+                let dst_f = PathBuf::from(&orig_str);
+                if src_f.exists() && !dst_f.exists() && move_fast(&src_f, &dst_f).is_ok() {
+                    restored += 1;
+                }
+            }
+            let _ = fs::remove_dir_all(&vault_path);
+            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let kept: Vec<QuarantineRecord> = self
+                .load_manifest_unlocked()
+                .into_iter()
+                .filter(|r| r.item_id != item_id)
+                .collect();
+            if let Err(e) = self.save_manifest_unlocked(&kept) {
+                return (
+                    false,
+                    format!("Lote restaurado pero error en manifiesto: {e}"),
+                );
+            }
+            return (
+                true,
+                format!("Lote restaurado: {restored} archivos devueltos a su ubicacion original"),
             );
         }
 
@@ -478,6 +539,278 @@ impl QuarantineVault {
         }
         (purged, freed_bytes)
     }
+
+    pub fn quarantine_many(
+        &self,
+        entries: &[(PathBuf, String)],
+        allow_system_temp: bool,
+        cancel: Option<&AtomicBool>,
+        progress: Option<&dyn Fn(usize, usize)>,
+    ) -> BatchQuarantineResult {
+        let mut res = BatchQuarantineResult::default();
+        let total = entries.len();
+        let mut new_records = Vec::new();
+
+        for (idx, (source, category)) in entries.iter().enumerate() {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                res.interrupted = true;
+                res.remaining = entries[idx..]
+                    .iter()
+                    .map(|(p, _)| {
+                        let sz = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                        (p.clone(), sz)
+                    })
+                    .collect();
+                break;
+            }
+            if let Some(cb) = progress {
+                if idx == 0 || idx % 20 == 0 || idx + 1 == total {
+                    cb(idx + 1, total);
+                }
+            }
+            let (safe, _) = is_safe_to_touch_file(source, allow_system_temp, false);
+            if !safe {
+                res.skipped += 1;
+                continue;
+            }
+            let is_dir = source.is_dir();
+            let (size_bytes, sha256) = if is_dir {
+                (dir_size_bytes(source), "DIRECTORY".to_string())
+            } else {
+                let sz = fs::metadata(source).map(|m| m.len()).unwrap_or(0);
+                let h = if sz > QUICK_HASH_MAX_BYTES {
+                    "FAST_SKIP".to_string()
+                } else {
+                    match compute_sha256(source) {
+                        Ok(h) => h,
+                        Err(_) => {
+                            res.skipped += 1;
+                            continue;
+                        }
+                    }
+                };
+                (sz, h)
+            };
+
+            let orig_resolved = canonical_clean_display(source);
+            let item_id = Uuid::new_v4().simple().to_string()[..12].to_string();
+            let name = source
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("item");
+            let vault_target = self.items_dir.join(format!("{item_id}__{name}"));
+            match move_fast(source, &vault_target) {
+                Ok(()) => {
+                    res.moved += 1;
+                    res.freed_bytes += size_bytes;
+                    new_records.push(QuarantineRecord {
+                        item_id,
+                        original_path: orig_resolved,
+                        vault_path: vault_target.to_string_lossy().to_string(),
+                        category: category.clone(),
+                        size_bytes,
+                        sha256,
+                        quarantined_at: Local::now().to_rfc3339(),
+                        is_dir,
+                    });
+                }
+                Err(e) => {
+                    if e.kind() == ErrorKind::PermissionDenied {
+                        res.permission_denied += 1;
+                    }
+                    res.skipped += 1;
+                }
+            }
+        }
+
+        if !new_records.is_empty() {
+            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut records = self.load_manifest_unlocked();
+            records.extend(new_records);
+            let _ = self.save_manifest_unlocked(&records);
+        }
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn quarantine_batch_bundle(
+        &self,
+        files: &[(PathBuf, u64)],
+        base_dir: &Path,
+        bundle_name: &str,
+        category: &str,
+        allow_system_temp: bool,
+        cancel: Option<&AtomicBool>,
+        progress: Option<&dyn Fn(usize, usize)>,
+    ) -> BatchQuarantineResult {
+        let mut res = BatchQuarantineResult::default();
+        if files.is_empty() {
+            return res;
+        }
+        let item_id = Uuid::new_v4().simple().to_string()[..12].to_string();
+        let safe_name: String = bundle_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let bundle_dir = self.items_dir.join(format!("{item_id}__{safe_name}"));
+        let files_dir = bundle_dir.join("files");
+        if fs::create_dir_all(&files_dir).is_err() {
+            res.skipped = files.len();
+            return res;
+        }
+
+        let mut manifest_entries: Vec<(String, String)> = Vec::new();
+        let total = files.len();
+        for (idx, (fpath, sz)) in files.iter().enumerate() {
+            if (idx == 0 || idx % 50 == 0) && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                res.interrupted = true;
+                res.remaining = files[idx..].to_vec();
+                break;
+            }
+            if let Some(cb) = progress {
+                if idx == 0 || idx % 200 == 0 || idx + 1 == total {
+                    cb(idx + 1, total);
+                }
+            }
+            let (safe, _) = is_safe_to_touch_file(fpath, allow_system_temp, true);
+            if !safe {
+                res.skipped += 1;
+                continue;
+            }
+            let rel = fpath
+                .strip_prefix(base_dir)
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|_| {
+                    PathBuf::from(
+                        fpath
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("file.tmp"),
+                    )
+                });
+            let rel_unique = if files_dir.join(&rel).exists() {
+                let stem = rel.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                rel.with_file_name(format!("{idx}_{stem}"))
+            } else {
+                rel
+            };
+            let dst = files_dir.join(&rel_unique);
+            let orig_str = canonical_clean_display(fpath);
+            match move_fast(fpath, &dst) {
+                Ok(()) => {
+                    res.moved += 1;
+                    res.freed_bytes += *sz;
+                    manifest_entries.push((rel_unique.to_string_lossy().to_string(), orig_str));
+                }
+                Err(e) => {
+                    if e.kind() == ErrorKind::PermissionDenied {
+                        res.permission_denied += 1;
+                    }
+                    res.skipped += 1;
+                }
+            }
+        }
+
+        if res.moved > 0 {
+            if let Ok(meta_json) = serde_json::to_string(&manifest_entries) {
+                let _ = atomic_write_text(&bundle_dir.join("_bundle_manifest.json"), &meta_json);
+            }
+            let record = QuarantineRecord {
+                item_id,
+                original_path: canonical_clean_display(base_dir),
+                vault_path: bundle_dir.to_string_lossy().to_string(),
+                category: category.to_string(),
+                size_bytes: res.freed_bytes,
+                sha256: format!("BATCH:{}", res.moved),
+                quarantined_at: Local::now().to_rfc3339(),
+                is_dir: true,
+            };
+            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut records = self.load_manifest_unlocked();
+            records.push(record);
+            let _ = self.save_manifest_unlocked(&records);
+        } else {
+            let _ = fs::remove_dir_all(&bundle_dir);
+        }
+        res
+    }
+
+    pub fn delete_item(&self, item_id: &str) -> (bool, String) {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let records = self.load_manifest_unlocked();
+        let Some(rec) = records.iter().find(|r| r.item_id == item_id).cloned() else {
+            return (false, "Registro no encontrado en la boveda".to_string());
+        };
+        let vp = Path::new(&rec.vault_path);
+        let removed = if !vp.exists() {
+            true
+        } else if vp.is_dir() {
+            fs::remove_dir_all(vp).is_ok()
+        } else {
+            fs::remove_file(vp).is_ok()
+        };
+        if !removed {
+            return (
+                false,
+                "No se pudo eliminar el elemento fisico (puede estar bloqueado)".to_string(),
+            );
+        }
+        let kept: Vec<QuarantineRecord> = records
+            .into_iter()
+            .filter(|r| r.item_id != item_id)
+            .collect();
+        if let Err(e) = self.save_manifest_unlocked(&kept) {
+            return (
+                false,
+                format!("Eliminado pero error actualizando manifiesto: {e}"),
+            );
+        }
+        (
+            true,
+            "Elemento eliminado definitivamente de Cuarentena".to_string(),
+        )
+    }
+
+    pub fn empty_vault(&self) -> (usize, u64) {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let records = self.load_manifest_unlocked();
+        let mut kept = Vec::new();
+        let mut removed_count = 0usize;
+        let mut freed = 0u64;
+        for rec in records {
+            let vp = Path::new(&rec.vault_path);
+            let ok = if !vp.exists() {
+                true
+            } else if vp.is_dir() {
+                fs::remove_dir_all(vp).is_ok()
+            } else {
+                fs::remove_file(vp).is_ok()
+            };
+            if ok {
+                removed_count += 1;
+                freed += rec.size_bytes;
+            } else {
+                kept.push(rec);
+            }
+        }
+        let _ = self.save_manifest_unlocked(&kept);
+        (removed_count, freed)
+    }
+}
+
+fn canonical_clean_display(path: &Path) -> String {
+    fs::canonicalize(path)
+        .map(|p| {
+            let s = p.to_string_lossy();
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        })
+        .unwrap_or_else(|_| path.to_string_lossy().to_string())
 }
 
 pub struct PreOpBackupManager {

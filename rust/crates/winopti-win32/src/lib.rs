@@ -2,14 +2,21 @@
 //! Mantiene las mismas reglas de seguridad de `win32_bridge.py` (v0.6.10).
 
 pub mod fs;
+pub mod registry;
+pub mod shell;
 pub mod single_instance;
 pub mod system;
 
 pub use fs::{
-    attrs_is_cloud_only, attrs_is_reparse_or_system, attrs_skip_entry, get_file_attributes,
-    get_locking_processes, is_cloud_only_file, is_local_disk_path, is_reparse_or_system_file,
-    LockingProcess, CLOUD_ONLY_DIR_MASK, CLOUD_ONLY_MASK,
+    attrs_is_cloud_only, attrs_is_reparse_or_system, attrs_skip_entry, create_ntfs_hardlink,
+    dehydrate_onedrive_file, file_volume_and_index, get_file_attributes, get_locking_processes,
+    is_cloud_only_file, is_local_disk_path, is_reparse_or_system_file, LockingProcess,
+    CLOUD_ONLY_DIR_MASK, CLOUD_ONLY_MASK,
 };
+pub use registry::{
+    read_onedrive_accounts, read_uninstall_program_tokens, OneDriveRegistryAccount,
+};
+pub use shell::{open_with_default_app, pick_folder_dialog, reveal_in_explorer};
 pub use single_instance::SingleInstanceGuard;
 pub use system::{
     apply_window_theme, apply_window_theme_for_current_thread, disk_usage_gb, get_memory_snapshot,
