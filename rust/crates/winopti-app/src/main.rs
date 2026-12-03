@@ -172,7 +172,8 @@ struct WinOptiRustApp {
     tray_hint_shown: bool,
     main_window_hidden: bool,
     hud_visible: bool,
-    hud_positioned: bool,
+    hud_applied_pos: bool,
+    hud_last_pos: Option<[f32; 2]>,
     hud_history: HudRingHistory,
 
     telemetry: TelemetrySampler,
@@ -262,6 +263,30 @@ impl WinOptiRustApp {
             }
         };
 
+        if let Some(ref tray) = tray_handle {
+            let wctx = cc.egui_ctx.clone();
+            tray.set_wake_callback(move |cmd| match cmd {
+                TrayCommand::Show | TrayCommand::CheckUpdates => {
+                    wctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    wctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    wctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    wctx.request_repaint();
+                }
+                TrayCommand::Quit => {
+                    wctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    wctx.request_repaint();
+                    thread::spawn(|| {
+                        thread::sleep(Duration::from_millis(450));
+                        let _ = winopti_win32::set_focus_keep_awake(false);
+                        std::process::exit(0);
+                    });
+                }
+                _ => {
+                    wctx.request_repaint();
+                }
+            });
+        }
+
         let pal = get_palette(dark_mode);
         apply_trodai_style(&cc.egui_ctx, &pal);
 
@@ -305,7 +330,8 @@ impl WinOptiRustApp {
             tray_hint_shown: false,
             main_window_hidden: start_minimized,
             hud_visible: start_minimized && config.floating_hud_enabled,
-            hud_positioned: false,
+            hud_applied_pos: false,
+            hud_last_pos: None,
             hud_history,
             telemetry,
             live,
@@ -450,6 +476,9 @@ impl WinOptiRustApp {
 
     fn toggle_hud(&mut self) {
         self.hud_visible = !self.hud_visible;
+        if self.hud_visible {
+            self.hud_applied_pos = false;
+        }
         if let Ok(mut eng) = SREPolicyEngine::new(None) {
             eng.config.floating_hud_enabled = self.hud_visible || !self.main_window_hidden;
             let _ = eng.save_config();
@@ -466,6 +495,22 @@ impl WinOptiRustApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         self.sync_tray_state();
+    }
+
+    fn perform_clean_exit(&mut self, ctx: &egui::Context) -> ! {
+        self.force_quit = true;
+        self.hud_visible = false;
+        self.processes.cleanup_on_exit();
+        if let Some(tray) = self.tray.take() {
+            tray.remove_icon_now();
+            drop(tray);
+        }
+        ctx.send_viewport_cmd_to(
+            ViewportId::from_hash_of("winoptiai_floating_hud"),
+            egui::ViewportCommand::Close,
+        );
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        std::process::exit(0);
     }
 
     fn request_admin_relaunch(&self) {
@@ -687,6 +732,7 @@ impl eframe::App for WinOptiRustApp {
             self.main_window_hidden = true;
             if self.config.floating_hud_enabled {
                 self.hud_visible = true;
+                self.hud_applied_pos = false;
             }
             self.sync_tray_state();
             if !self.tray_hint_shown {
@@ -711,8 +757,7 @@ impl eframe::App for WinOptiRustApp {
         self.maintenance.poll_bg();
         self.poll_daily_watch();
         if self.about_updater.poll_bg() {
-            self.force_quit = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.perform_clean_exit(ctx);
         }
 
         let mut tray_cmds = Vec::new();
@@ -754,8 +799,7 @@ impl eframe::App for WinOptiRustApp {
                     self.about_updater.spawn_check();
                 }
                 TrayCommand::Quit => {
-                    self.force_quit = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.perform_clean_exit(ctx);
                 }
             }
         }
@@ -1291,11 +1335,13 @@ impl eframe::App for WinOptiRustApp {
         }
 
         if self.hud_visible {
-            let initial_pos = if !self.hud_positioned {
-                self.hud_positioned = true;
-                primary_work_area().map(|(_l, _t, r, b)| {
-                    let ppp = ctx.pixels_per_point().max(1.0);
-                    [r as f32 / ppp - 298.0, b as f32 / ppp - 134.0]
+            let initial_pos = if !self.hud_applied_pos {
+                self.hud_applied_pos = true;
+                self.hud_last_pos.or_else(|| {
+                    primary_work_area().map(|(_l, _t, r, b)| {
+                        let ppp = ctx.pixels_per_point().max(1.0);
+                        [r as f32 / ppp - 306.0, b as f32 / ppp - 134.0]
+                    })
                 })
             } else {
                 None
@@ -1337,7 +1383,7 @@ impl eframe::App for WinOptiRustApp {
                 focus_active: self.processes.focus_active(),
                 cool_active: self.cool_active,
             };
-            match draw_floating_hud(
+            let (hud_act, cur_pos) = draw_floating_hud(
                 ctx,
                 ViewportId::from_hash_of("winoptiai_floating_hud"),
                 &pal,
@@ -1345,7 +1391,11 @@ impl eframe::App for WinOptiRustApp {
                 &snap,
                 &self.hud_history,
                 initial_pos,
-            ) {
+            );
+            if let Some(p) = cur_pos {
+                self.hud_last_pos = Some(p);
+            }
+            match hud_act {
                 HudAction::None => {}
                 HudAction::RestoreMain => self.restore_from_tray_or_hud(ctx),
                 HudAction::HideHud => {
@@ -1357,6 +1407,7 @@ impl eframe::App for WinOptiRustApp {
                         self.processes.trigger_ai_boost();
                     }
                 }
+                HudAction::QuitApp => self.perform_clean_exit(ctx),
             }
         }
 

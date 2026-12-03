@@ -91,9 +91,12 @@ impl Default for TrayMenuState {
     }
 }
 
+type WakeCallback = Arc<dyn Fn(&TrayCommand) + Send + Sync>;
+
 struct TrayThreadCtx {
     tx: Sender<TrayCommand>,
     state: Arc<Mutex<TrayMenuState>>,
+    wake: Arc<Mutex<Option<WakeCallback>>>,
     taskbar_created_msg: u32,
     hicon_raw: isize,
     tooltip: String,
@@ -116,11 +119,17 @@ pub fn write_wide_fixed<const N: usize>(buf: &mut [u16; N], text: &str) {
 }
 
 fn emit_cmd(cmd: TrayCommand) {
-    TRAY_CTX.with(|slot| {
+    let wake_cb = TRAY_CTX.with(|slot| {
         if let Some(ref ctx) = *slot.borrow() {
-            let _ = ctx.tx.send(cmd);
+            let _ = ctx.tx.send(cmd.clone());
+            ctx.wake.lock().ok().and_then(|g| g.clone())
+        } else {
+            None
         }
     });
+    if let Some(cb) = wake_cb {
+        cb(&cmd);
+    }
 }
 
 fn base_nid(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -494,6 +503,7 @@ pub fn notify_existing_instance() -> bool {
 pub struct SystemTrayHandle {
     hwnd_raw: isize,
     state: Arc<Mutex<TrayMenuState>>,
+    wake: Arc<Mutex<Option<WakeCallback>>>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -508,6 +518,8 @@ impl SystemTrayHandle {
         let icon_owned = icon_rgba.map(|(px, w, h)| (px.to_vec(), w, h));
         let state = Arc::new(Mutex::new(TrayMenuState::default()));
         let state_bg = Arc::clone(&state);
+        let wake: Arc<Mutex<Option<WakeCallback>>> = Arc::new(Mutex::new(None));
+        let wake_bg = Arc::clone(&wake);
 
         let join = thread::spawn(move || {
             let hinst = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
@@ -575,6 +587,7 @@ impl SystemTrayHandle {
                 *slot.borrow_mut() = Some(TrayThreadCtx {
                     tx: cmd_tx,
                     state: state_bg,
+                    wake: wake_bg,
                     taskbar_created_msg,
                     hicon_raw: icon.0 as isize,
                     tooltip: tip_owned,
@@ -604,6 +617,7 @@ impl SystemTrayHandle {
                 Self {
                     hwnd_raw,
                     state,
+                    wake,
                     join: Some(join),
                 },
                 cmd_rx,
@@ -611,6 +625,21 @@ impl SystemTrayHandle {
             None => {
                 let _ = join.join();
                 None
+            }
+        }
+    }
+
+    pub fn set_wake_callback(&self, cb: impl Fn(&TrayCommand) + Send + Sync + 'static) {
+        if let Ok(mut g) = self.wake.lock() {
+            *g = Some(Arc::new(cb));
+        }
+    }
+
+    pub fn remove_icon_now(&self) {
+        if self.hwnd_raw != 0 {
+            let hwnd = HWND(self.hwnd_raw as *mut c_void);
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
     }

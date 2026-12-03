@@ -62,6 +62,7 @@ pub enum HudAction {
     RestoreMain,
     HideHud,
     TriggerAiBoost,
+    QuitApp,
 }
 
 fn draw_mini_sparkline(
@@ -177,7 +178,7 @@ pub fn draw_floating_hud(
     snap: &HudSnapshot,
     history: &HudRingHistory,
     initial_pos: Option<[f32; 2]>,
-) -> HudAction {
+) -> (HudAction, Option<[f32; 2]>) {
     let show_footer =
         snap.alert_label.is_some() || snap.ram_low_alert || snap.focus_active || snap.cool_active;
     let hud_h = if show_footer { 120.0 } else { 96.0 };
@@ -189,15 +190,17 @@ pub fn draw_floating_hud(
         .with_always_on_top()
         .with_taskbar(false)
         .with_resizable(false)
-        .with_inner_size([284.0, hud_h]);
+        .with_inner_size([292.0, hud_h]);
     if let Some([x, y]) = initial_pos {
         builder = builder.with_position(Pos2::new(x, y));
     }
 
     let mut action = HudAction::None;
+    let mut cur_pos: Option<[f32; 2]> = None;
     let logo_tid = icons.logo(ctx);
 
     ctx.show_viewport_immediate(hud_id, builder, |vctx, _class| {
+        cur_pos = vctx.input(|i| i.viewport().outer_rect.map(|r| [r.min.x, r.min.y]));
         if vctx.input(|i| i.viewport().close_requested()) {
             action = HudAction::HideHud;
         }
@@ -217,9 +220,9 @@ pub fn draw_floating_hud(
             pal.tag_ok
         };
         let bg_fill = if pal.is_dark {
-            Color32::from_rgba_unmultiplied(10, 15, 29, 232)
+            Color32::from_rgba_unmultiplied(10, 15, 29, 238)
         } else {
-            Color32::from_rgba_unmultiplied(248, 250, 252, 238)
+            Color32::from_rgba_unmultiplied(248, 250, 252, 242)
         };
 
         egui::CentralPanel::default()
@@ -235,28 +238,51 @@ pub fn draw_floating_hud(
                     status_col,
                 );
 
+                // Se registra primero el area de arrastre/contexto para que los botones encima tengan prioridad.
+                let bg_resp = ui.interact(
+                    outer,
+                    egui::Id::new("winopti_hud_drag_bg"),
+                    Sense::click_and_drag(),
+                );
+                if bg_resp.hovered() {
+                    vctx.set_cursor_icon(CursorIcon::Grab);
+                    if vctx.input(|i| i.pointer.primary_pressed()) {
+                        vctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                }
+                if bg_resp.drag_started_by(egui::PointerButton::Primary) {
+                    vctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                if bg_resp.double_clicked() {
+                    action = HudAction::RestoreMain;
+                }
+                bg_resp.context_menu(|menu_ui| {
+                    if menu_ui.button("Abrir WinOptiAI").clicked() {
+                        action = HudAction::RestoreMain;
+                        menu_ui.close_menu();
+                    }
+                    if menu_ui.button("Ocultar widget (solo reloj)").clicked() {
+                        action = HudAction::HideHud;
+                        menu_ui.close_menu();
+                    }
+                    menu_ui.separator();
+                    if menu_ui.button("Salir de WinOptiAI").clicked() {
+                        action = HudAction::QuitApp;
+                        menu_ui.close_menu();
+                    }
+                });
+
                 egui::Frame::none()
                     .inner_margin(egui::Margin::symmetric(8.0, 6.0))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.add_space(1.0);
 
-                        // Cabecera arrastrable + acciones minimas
+                        // Cabecera con titulo de estado y 3 controles: Abrir, Ocultar (-), Salir (x)
                         ui.horizontal(|ui| {
-                            let drag_w = (ui.available_width() - 62.0).max(110.0);
-                            let (hdr_rect, hdr_resp) = ui.allocate_exact_size(
-                                Vec2::new(drag_w, 18.0),
-                                Sense::click_and_drag(),
-                            );
-                            if hdr_resp.hovered() {
-                                vctx.set_cursor_icon(CursorIcon::Grab);
-                            }
-                            if hdr_resp.drag_started_by(egui::PointerButton::Primary) {
-                                vctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                            }
-                            if hdr_resp.double_clicked() {
-                                action = HudAction::RestoreMain;
-                            }
+                            let hdr_w = (ui.available_width() - 88.0).max(96.0);
+                            let (hdr_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(hdr_w, 18.0), Sense::hover());
 
                             let mut x = hdr_rect.left();
                             if let Some(tid) = logo_tid {
@@ -279,7 +305,7 @@ pub fn draw_floating_hud(
                                 FontId::monospace(10.0),
                                 pal.text_primary,
                             );
-                            x += 66.0;
+                            x += 64.0;
                             ui.painter().circle_filled(
                                 Pos2::new(x, hdr_rect.center().y),
                                 3.0,
@@ -303,8 +329,26 @@ pub fn draw_floating_hud(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let close_btn = egui::Button::new(
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    let quit_btn = egui::Button::new(
                                         egui::RichText::new("x")
+                                            .font(FontId::monospace(9.5))
+                                            .color(pal.tag_risk),
+                                    )
+                                    .min_size(Vec2::new(18.0, 16.0))
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                                    .rounding(Rounding::ZERO);
+                                    if ui
+                                        .add(quit_btn)
+                                        .on_hover_text("Salir completamente de WinOptiAI")
+                                        .clicked()
+                                    {
+                                        action = HudAction::QuitApp;
+                                    }
+
+                                    let hide_btn = egui::Button::new(
+                                        egui::RichText::new("-")
                                             .font(FontId::monospace(9.5))
                                             .color(pal.text_secondary),
                                     )
@@ -313,12 +357,13 @@ pub fn draw_floating_hud(
                                     .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                                     .rounding(Rounding::ZERO);
                                     if ui
-                                        .add(close_btn)
-                                        .on_hover_text("Ocultar mini-widget")
+                                        .add(hide_btn)
+                                        .on_hover_text("Ocultar widget (sigue en el reloj)")
                                         .clicked()
                                     {
                                         action = HudAction::HideHud;
                                     }
+
                                     let open_btn = egui::Button::new(
                                         egui::RichText::new("Abrir")
                                             .font(FontId::monospace(9.0))
@@ -328,7 +373,11 @@ pub fn draw_floating_hud(
                                     .fill(pal.bg_glass)
                                     .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                                     .rounding(Rounding::ZERO);
-                                    if ui.add(open_btn).clicked() {
+                                    if ui
+                                        .add(open_btn)
+                                        .on_hover_text("Restaurar ventana principal")
+                                        .clicked()
+                                    {
                                         action = HudAction::RestoreMain;
                                     }
                                 },
@@ -449,7 +498,7 @@ pub fn draw_floating_hud(
             });
     });
 
-    action
+    (action, cur_pos)
 }
 
 #[cfg(test)]
