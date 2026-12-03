@@ -1,0 +1,651 @@
+//! Componente DataTable 0px estilo QTableWidget + QHeaderView para todas las vistas TRODAI.
+
+use egui::{
+    Align2, Color32, CursorIcon, FontId, Pos2, Rect, Rounding, Sense, Stroke, TextureId, Ui, Vec2,
+};
+
+use crate::theme::{TagTone, TrodaiPalette};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TableColumn {
+    pub title: &'static str,
+    pub default_width: f32,
+    pub min_width: f32,
+    pub align: CellAlign,
+    pub sortable: bool,
+}
+
+impl TableColumn {
+    pub const fn new(title: &'static str, default_width: f32, align: CellAlign) -> Self {
+        Self {
+            title,
+            default_width,
+            min_width: 48.0,
+            align,
+            sortable: true,
+        }
+    }
+
+    pub const fn unsortable(mut self) -> Self {
+        self.sortable = false;
+        self
+    }
+
+    pub const fn min_width(mut self, min_w: f32) -> Self {
+        self.min_width = min_w;
+        self
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TableCell {
+    pub text: String,
+    pub color: Option<Color32>,
+    pub monospace: bool,
+    pub bold: bool,
+    pub badge: Option<TagTone>,
+    pub icon: Option<TextureId>,
+    pub checkbox: Option<bool>,
+    pub tooltip: Option<String>,
+}
+
+impl TableCell {
+    pub fn text(value: impl Into<String>) -> Self {
+        Self {
+            text: value.into(),
+            color: None,
+            monospace: false,
+            bold: false,
+            badge: None,
+            icon: None,
+            checkbox: None,
+            tooltip: None,
+        }
+    }
+
+    pub fn mono(value: impl Into<String>) -> Self {
+        Self {
+            text: value.into(),
+            color: None,
+            monospace: true,
+            bold: false,
+            badge: None,
+            icon: None,
+            checkbox: None,
+            tooltip: None,
+        }
+    }
+
+    pub fn badge(value: impl Into<String>, tone: TagTone) -> Self {
+        Self {
+            text: value.into(),
+            color: None,
+            monospace: true,
+            bold: true,
+            badge: Some(tone),
+            icon: None,
+            checkbox: None,
+            tooltip: None,
+        }
+    }
+
+    pub fn checkbox(checked: bool, label: impl Into<String>) -> Self {
+        Self {
+            text: label.into(),
+            color: None,
+            monospace: false,
+            bold: false,
+            badge: None,
+            icon: None,
+            checkbox: Some(checked),
+            tooltip: None,
+        }
+    }
+
+    pub fn with_color(mut self, color: Color32) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    pub fn with_bold(mut self) -> Self {
+        self.bold = true;
+        self
+    }
+
+    pub fn with_icon(mut self, icon: Option<TextureId>) -> Self {
+        self.icon = icon;
+        self
+    }
+
+    pub fn with_tooltip(mut self, tip: impl Into<String>) -> Self {
+        let s = tip.into();
+        if !s.is_empty() {
+            self.tooltip = Some(s);
+        }
+        self
+    }
+}
+
+pub struct TableRow {
+    pub id: usize,
+    pub cells: Vec<TableCell>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DataTableState {
+    pub sort_col: Option<usize>,
+    pub sort_asc: bool,
+    pub selected_row: Option<usize>,
+    pub col_widths: Vec<f32>,
+}
+
+impl Default for DataTableState {
+    fn default() -> Self {
+        Self {
+            sort_col: None,
+            sort_asc: true,
+            selected_row: None,
+            col_widths: Vec::new(),
+        }
+    }
+}
+
+impl DataTableState {
+    pub fn ensure_columns(&mut self, cols: &[TableColumn]) {
+        if self.col_widths.len() != cols.len() {
+            self.col_widths = cols.iter().map(|c| c.default_width).collect();
+        }
+    }
+
+    pub fn toggle_sort(&mut self, col_idx: usize) {
+        if self.sort_col == Some(col_idx) {
+            self.sort_asc = !self.sort_asc;
+        } else {
+            self.sort_col = Some(col_idx);
+            self.sort_asc = true;
+        }
+    }
+
+    pub fn resize_col(&mut self, col_idx: usize, delta_x: f32, min_width: f32) {
+        if let Some(w) = self.col_widths.get_mut(col_idx) {
+            *w = (*w + delta_x).clamp(min_width.max(36.0), 960.0);
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TableOutput {
+    pub clicked_row: Option<usize>,
+    pub double_clicked_row: Option<usize>,
+    pub toggled_checkbox_row: Option<usize>,
+    pub sort_changed: bool,
+}
+
+const HEADER_H: f32 = 28.0;
+const ROW_H: f32 = 30.0;
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_data_table(
+    ui: &mut Ui,
+    id_salt: &str,
+    pal: &TrodaiPalette,
+    columns: &[TableColumn],
+    rows: &[TableRow],
+    state: &mut DataTableState,
+    min_height: f32,
+    max_height: Option<f32>,
+    empty_text: &str,
+    mut row_context_menu: impl FnMut(&mut Ui, usize),
+) -> TableOutput {
+    state.ensure_columns(columns);
+    let mut out = TableOutput::default();
+
+    // Ajustar ultima columna si sobra espacio horizontal sin alterar las arrastradas
+    let avail_w = ui.available_width().max(260.0);
+    let base_sum: f32 = state.col_widths.iter().sum();
+    let mut render_widths = state.col_widths.clone();
+    if base_sum < avail_w && !render_widths.is_empty() {
+        if let Some(last) = render_widths.last_mut() {
+            *last += avail_w - base_sum;
+        }
+    }
+    let total_w: f32 = render_widths.iter().sum::<f32>().max(avail_w);
+    let avail_h = ui.available_height();
+    let target_h = match max_height {
+        Some(mh) => mh.min(avail_h.max(min_height)),
+        None => avail_h.max(min_height),
+    };
+
+    egui::Frame::none()
+        .fill(pal.bg_table)
+        .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+        .inner_margin(egui::Margin::ZERO)
+        .rounding(Rounding::ZERO)
+        .show(ui, |ui| {
+            ui.set_min_height(target_h);
+            ui.set_max_height(target_h);
+
+            egui::ScrollArea::both()
+                .id_salt(id_salt)
+                .auto_shrink([false, false])
+                .max_height(target_h)
+                .show(ui, |ui| {
+                    // Cabecera fija superior
+                    let (hdr_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(total_w, HEADER_H), Sense::hover());
+                    ui.painter()
+                        .rect_filled(hdr_rect, Rounding::ZERO, pal.bg_header);
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(hdr_rect.left(), hdr_rect.bottom() - 0.5),
+                            Pos2::new(hdr_rect.right(), hdr_rect.bottom() - 0.5),
+                        ],
+                        Stroke::new(1.0_f32, pal.border_hairline),
+                    );
+
+                    let mut x = hdr_rect.left();
+                    for (c_idx, col) in columns.iter().enumerate() {
+                        let cw = render_widths
+                            .get(c_idx)
+                            .copied()
+                            .unwrap_or(col.default_width);
+                        let cell_rect = Rect::from_min_size(
+                            Pos2::new(x, hdr_rect.top()),
+                            Vec2::new(cw, HEADER_H),
+                        );
+                        let click_rect = Rect::from_min_max(
+                            cell_rect.min,
+                            Pos2::new(cell_rect.right() - 4.0, cell_rect.bottom()),
+                        );
+                        let hdr_resp = ui.interact(
+                            click_rect,
+                            ui.make_persistent_id((id_salt, "hdr", c_idx)),
+                            if col.sortable {
+                                Sense::click()
+                            } else {
+                                Sense::hover()
+                            },
+                        );
+                        if hdr_resp.hovered() && col.sortable {
+                            ui.painter()
+                                .rect_filled(cell_rect, Rounding::ZERO, pal.bg_hover);
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if hdr_resp.clicked() && col.sortable {
+                            state.toggle_sort(c_idx);
+                            out.sort_changed = true;
+                        }
+
+                        // Arrastrar borde derecho para redimensionar columna
+                        let grip_rect = Rect::from_min_max(
+                            Pos2::new(cell_rect.right() - 4.0, cell_rect.top()),
+                            Pos2::new(cell_rect.right() + 2.0, cell_rect.bottom()),
+                        );
+                        let grip_resp = ui.interact(
+                            grip_rect,
+                            ui.make_persistent_id((id_salt, "grip", c_idx)),
+                            Sense::drag(),
+                        );
+                        if grip_resp.hovered() || grip_resp.dragged() {
+                            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                        }
+                        if grip_resp.dragged() {
+                            state.resize_col(c_idx, grip_resp.drag_delta().x, col.min_width);
+                        }
+
+                        let sort_arrow = if state.sort_col == Some(c_idx) {
+                            if state.sort_asc {
+                                " ^"
+                            } else {
+                                " v"
+                            }
+                        } else {
+                            ""
+                        };
+                        let label = format!("{}{}", col.title, sort_arrow);
+                        let text_pos = match col.align {
+                            CellAlign::Left => {
+                                Pos2::new(cell_rect.left() + 9.0, cell_rect.center().y)
+                            }
+                            CellAlign::Right => {
+                                Pos2::new(cell_rect.right() - 9.0, cell_rect.center().y)
+                            }
+                            CellAlign::Center => cell_rect.center(),
+                        };
+                        let align2 = match col.align {
+                            CellAlign::Left => Align2::LEFT_CENTER,
+                            CellAlign::Right => Align2::RIGHT_CENTER,
+                            CellAlign::Center => Align2::CENTER_CENTER,
+                        };
+                        ui.painter().with_clip_rect(cell_rect).text(
+                            text_pos,
+                            align2,
+                            label,
+                            FontId::monospace(10.0),
+                            if state.sort_col == Some(c_idx) {
+                                pal.text_primary
+                            } else {
+                                pal.text_secondary
+                            },
+                        );
+
+                        // Separador vertical derecho
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(cell_rect.right() - 0.5, cell_rect.top()),
+                                Pos2::new(cell_rect.right() - 0.5, cell_rect.bottom()),
+                            ],
+                            Stroke::new(
+                                1.0_f32,
+                                if grip_resp.hovered() || grip_resp.dragged() {
+                                    pal.border_selected
+                                } else {
+                                    pal.border_hairline
+                                },
+                            ),
+                        );
+                        x += cw;
+                    }
+
+                    if rows.is_empty() {
+                        ui.add_space(18.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            ui.label(
+                                egui::RichText::new(empty_text)
+                                    .size(12.0)
+                                    .color(pal.text_muted),
+                            );
+                        });
+                        return;
+                    }
+
+                    // Filas zebra
+                    for (vis_idx, row) in rows.iter().enumerate() {
+                        let (row_rect, row_resp) =
+                            ui.allocate_exact_size(Vec2::new(total_w, ROW_H), Sense::click());
+                        if !ui.is_rect_visible(row_rect) {
+                            continue;
+                        }
+                        let is_selected = state.selected_row == Some(row.id);
+                        let hovered = row_resp.hovered();
+
+                        let row_bg = if is_selected {
+                            pal.bg_active
+                        } else if hovered {
+                            pal.bg_hover
+                        } else if vis_idx % 2 == 1 {
+                            pal.bg_table_alt
+                        } else {
+                            pal.bg_table
+                        };
+
+                        ui.painter().rect_filled(row_rect, Rounding::ZERO, row_bg);
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(row_rect.left(), row_rect.bottom() - 0.5),
+                                Pos2::new(row_rect.right(), row_rect.bottom() - 0.5),
+                            ],
+                            Stroke::new(1.0_f32, pal.border_hairline),
+                        );
+                        if is_selected {
+                            ui.painter().rect_stroke(
+                                row_rect,
+                                Rounding::ZERO,
+                                Stroke::new(1.0_f32, pal.border_selected),
+                            );
+                        }
+
+                        if row_resp.clicked() || row_resp.secondary_clicked() {
+                            state.selected_row = Some(row.id);
+                            out.clicked_row = Some(row.id);
+                        }
+                        if row_resp.double_clicked() {
+                            state.selected_row = Some(row.id);
+                            out.double_clicked_row = Some(row.id);
+                        }
+                        row_resp.context_menu(|ui| row_context_menu(ui, row.id));
+
+                        let mut cx = row_rect.left();
+                        let mut hovered_tip: Option<String> = None;
+
+                        for (c_idx, col) in columns.iter().enumerate() {
+                            let cw = render_widths
+                                .get(c_idx)
+                                .copied()
+                                .unwrap_or(col.default_width);
+                            let cell_rect = Rect::from_min_size(
+                                Pos2::new(cx, row_rect.top()),
+                                Vec2::new(cw, ROW_H),
+                            );
+                            if let Some(cell) = row.cells.get(c_idx) {
+                                let cell_clipped = ui.painter().with_clip_rect(cell_rect);
+                                let mut content_left = cell_rect.left() + 9.0;
+
+                                // Checkbox opcional
+                                if let Some(checked) = cell.checkbox {
+                                    let box_rect = Rect::from_center_size(
+                                        Pos2::new(content_left + 7.5, cell_rect.center().y),
+                                        Vec2::splat(14.0),
+                                    );
+                                    let cb_resp = ui.interact(
+                                        box_rect.expand(4.0),
+                                        ui.make_persistent_id((id_salt, "cb", row.id, c_idx)),
+                                        Sense::click(),
+                                    );
+                                    cell_clipped.rect_filled(
+                                        box_rect,
+                                        Rounding::ZERO,
+                                        if checked { pal.bg_active } else { pal.bg_glass },
+                                    );
+                                    cell_clipped.rect_stroke(
+                                        box_rect,
+                                        Rounding::ZERO,
+                                        Stroke::new(
+                                            1.0_f32,
+                                            if checked {
+                                                pal.text_primary
+                                            } else {
+                                                pal.border_strong
+                                            },
+                                        ),
+                                    );
+                                    if checked {
+                                        let c = box_rect.center();
+                                        cell_clipped.line_segment(
+                                            [
+                                                Pos2::new(c.x - 3.5, c.y),
+                                                Pos2::new(c.x - 1.0, c.y + 3.0),
+                                            ],
+                                            Stroke::new(1.5_f32, pal.tag_ok),
+                                        );
+                                        cell_clipped.line_segment(
+                                            [
+                                                Pos2::new(c.x - 1.0, c.y + 3.0),
+                                                Pos2::new(c.x + 4.0, c.y - 3.0),
+                                            ],
+                                            Stroke::new(1.5_f32, pal.tag_ok),
+                                        );
+                                    }
+                                    if cb_resp.clicked() {
+                                        out.toggled_checkbox_row = Some(row.id);
+                                    }
+                                    content_left += 22.0;
+                                }
+
+                                // Icono opcional (16x16)
+                                if let Some(tid) = cell.icon {
+                                    let ico_rect = Rect::from_center_size(
+                                        Pos2::new(content_left + 8.0, cell_rect.center().y),
+                                        Vec2::splat(16.0),
+                                    );
+                                    cell_clipped.image(
+                                        tid,
+                                        ico_rect,
+                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                        Color32::WHITE,
+                                    );
+                                    content_left += 22.0;
+                                }
+
+                                // Badge / Pill o texto normal/monospace
+                                if let Some(tone) = cell.badge {
+                                    let (bg, bd, fg) = tone.colors(pal);
+                                    let txt_col = cell.color.unwrap_or(fg);
+                                    let font = FontId::monospace(10.5);
+                                    let galley = cell_clipped.layout_no_wrap(
+                                        cell.text.clone(),
+                                        font,
+                                        txt_col,
+                                    );
+                                    let pad_w = 10.0;
+                                    let b_w = (galley.size().x + pad_w).min((cw - 10.0).max(20.0));
+                                    let b_h = 20.0;
+                                    let center_x = match col.align {
+                                        CellAlign::Left => content_left + b_w * 0.5,
+                                        CellAlign::Right => cell_rect.right() - 9.0 - b_w * 0.5,
+                                        CellAlign::Center => cell_rect.center().x,
+                                    };
+                                    let b_rect = Rect::from_center_size(
+                                        Pos2::new(center_x, cell_rect.center().y),
+                                        Vec2::new(b_w, b_h),
+                                    );
+                                    cell_clipped.rect_filled(b_rect, Rounding::ZERO, bg);
+                                    cell_clipped.rect_stroke(
+                                        b_rect,
+                                        Rounding::ZERO,
+                                        Stroke::new(1.0_f32, bd),
+                                    );
+                                    cell_clipped.galley(
+                                        Pos2::new(
+                                            b_rect.center().x - galley.size().x * 0.5,
+                                            b_rect.center().y - galley.size().y * 0.5,
+                                        ),
+                                        galley,
+                                        txt_col,
+                                    );
+                                } else if !cell.text.is_empty() {
+                                    let font = if cell.monospace {
+                                        FontId::monospace(11.0)
+                                    } else {
+                                        FontId::proportional(12.0)
+                                    };
+                                    let txt_col = cell.color.unwrap_or(pal.text_primary);
+                                    let avail_txt_w =
+                                        (cell_rect.right() - 8.0 - content_left).max(16.0);
+                                    let mut galley = cell_clipped.layout_no_wrap(
+                                        cell.text.clone(),
+                                        font.clone(),
+                                        txt_col,
+                                    );
+                                    let truncated = galley.size().x > avail_txt_w;
+                                    if truncated && cell.text.chars().count() > 4 {
+                                        let mut clipped_str = String::new();
+                                        for ch in cell.text.chars() {
+                                            clipped_str.push(ch);
+                                            let test_g = cell_clipped.layout_no_wrap(
+                                                format!("{clipped_str}..."),
+                                                font.clone(),
+                                                txt_col,
+                                            );
+                                            if test_g.size().x > avail_txt_w {
+                                                clipped_str.pop();
+                                                break;
+                                            }
+                                        }
+                                        clipped_str.push_str("...");
+                                        galley =
+                                            cell_clipped.layout_no_wrap(clipped_str, font, txt_col);
+                                    }
+                                    let text_pos = match col.align {
+                                        CellAlign::Left => Pos2::new(
+                                            content_left,
+                                            cell_rect.center().y - galley.size().y * 0.5,
+                                        ),
+                                        CellAlign::Right => Pos2::new(
+                                            (cell_rect.right() - 9.0 - galley.size().x)
+                                                .max(content_left),
+                                            cell_rect.center().y - galley.size().y * 0.5,
+                                        ),
+                                        CellAlign::Center => Pos2::new(
+                                            cell_rect.center().x - galley.size().x * 0.5,
+                                            cell_rect.center().y - galley.size().y * 0.5,
+                                        ),
+                                    };
+                                    if cell.bold {
+                                        cell_clipped.galley(
+                                            Pos2::new(text_pos.x + 0.35, text_pos.y),
+                                            galley.clone(),
+                                            txt_col,
+                                        );
+                                    }
+                                    cell_clipped.galley(text_pos, galley, txt_col);
+
+                                    if hovered
+                                        && ui.rect_contains_pointer(cell_rect)
+                                        && (truncated || cell.tooltip.is_some())
+                                    {
+                                        hovered_tip = Some(
+                                            cell.tooltip
+                                                .clone()
+                                                .unwrap_or_else(|| cell.text.clone()),
+                                        );
+                                    }
+                                }
+                            }
+
+                            // Gridline vertical sutil
+                            ui.painter().line_segment(
+                                [
+                                    Pos2::new(cell_rect.right() - 0.5, cell_rect.top()),
+                                    Pos2::new(cell_rect.right() - 0.5, cell_rect.bottom()),
+                                ],
+                                Stroke::new(1.0_f32, pal.border_hairline),
+                            );
+                            cx += cw;
+                        }
+
+                        if let Some(tip) = hovered_tip {
+                            let _ = row_resp.on_hover_text(tip);
+                        }
+                    }
+                });
+        });
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sort_toggle_and_column_resize_clamp() {
+        let cols = [
+            TableColumn::new("COL1", 100.0, CellAlign::Left),
+            TableColumn::new("COL2", 140.0, CellAlign::Right).min_width(60.0),
+        ];
+        let mut st = DataTableState::default();
+        st.ensure_columns(&cols);
+        assert_eq!(st.col_widths, vec![100.0, 140.0]);
+
+        st.toggle_sort(1);
+        assert_eq!(st.sort_col, Some(1));
+        assert!(st.sort_asc);
+        st.toggle_sort(1);
+        assert!(!st.sort_asc);
+        st.toggle_sort(0);
+        assert_eq!(st.sort_col, Some(0));
+        assert!(st.sort_asc);
+
+        st.resize_col(1, -200.0, cols[1].min_width);
+        assert_eq!(st.col_widths[1], 60.0);
+    }
+}

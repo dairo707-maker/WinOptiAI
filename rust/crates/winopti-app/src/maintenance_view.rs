@@ -1,10 +1,10 @@
-//! Vista nativa M4: Mantenimiento (Unidades/TRIM/Espacio Windows, Registro Roto y Respaldos .reg).
+//! Vista nativa M4 homologada: Mantenimiento (Registro roto, Unidades/TRIM, Espacio Windows y Respaldos .reg) con DataTables.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
-use egui::{Align, FontId, Layout, Rounding, Stroke, Vec2};
+use egui::{Rounding, Stroke, Vec2};
 use winopti_core::sre_policy::SREPolicyEngine;
 use winopti_system::drives::{
     admin_hint, list_volumes, optimize_volume_elevated, run_space_action, ssd_health_summary,
@@ -16,13 +16,19 @@ use winopti_system::registry_cleaner::{
 };
 use winopti_win32::{reveal_in_explorer, run_elevated_command};
 
-use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
+use crate::icons::{IconAtlas, IconId};
+use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
+use crate::theme::{TagTone, TrodaiPalette};
 use crate::treemap::format_bytes;
+use crate::widgets::{
+    draw_guide_strip, draw_summary_bar, draw_view_header, trodai_button, ActionRole,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MaintSubTab {
-    UnidadesEspacio,
     RegistroRoto,
+    UnidadesDiscos,
+    EspacioWindows,
     RespaldosReg,
 }
 
@@ -41,15 +47,54 @@ enum MaintBgMsg {
     },
 }
 
+const REG_COLUMNS: &[TableColumn] = &[
+    TableColumn::new("SEL", 46.0, CellAlign::Center)
+        .min_width(42.0)
+        .unsortable(),
+    TableColumn::new("HIVE", 68.0, CellAlign::Center).min_width(54.0),
+    TableColumn::new("CATEGORIA", 145.0, CellAlign::Left).min_width(92.0),
+    TableColumn::new("APUNTA A / MOTIVO", 310.0, CellAlign::Left).min_width(140.0),
+    TableColumn::new("CLAVE DE REGISTRO", 380.0, CellAlign::Left).min_width(150.0),
+];
+
+const VOL_COLUMNS: &[TableColumn] = &[
+    TableColumn::new("UNIDAD", 160.0, CellAlign::Left).min_width(100.0),
+    TableColumn::new("TIPO", 110.0, CellAlign::Center).min_width(78.0),
+    TableColumn::new("ESTADO", 104.0, CellAlign::Center).min_width(78.0),
+    TableColumn::new("LIBRE", 100.0, CellAlign::Right).min_width(74.0),
+    TableColumn::new("TAMANO", 100.0, CellAlign::Right).min_width(74.0),
+    TableColumn::new("TEMP / DESGASTE", 132.0, CellAlign::Center).min_width(90.0),
+    TableColumn::new("OPTIMIZACION", 210.0, CellAlign::Left).min_width(110.0),
+];
+
+const SPACE_COLUMNS: &[TableColumn] = &[
+    TableColumn::new("ELEMENTO", 230.0, CellAlign::Left).min_width(130.0),
+    TableColumn::new("OCUPA", 96.0, CellAlign::Right).min_width(70.0),
+    TableColumn::new("QUE HACE", 440.0, CellAlign::Left).min_width(180.0),
+    TableColumn::new("ACCION", 190.0, CellAlign::Center).min_width(110.0),
+];
+
+const BACKUP_COLUMNS: &[TableColumn] = &[
+    TableColumn::new("RESPALDO", 240.0, CellAlign::Left).min_width(130.0),
+    TableColumn::new("ENTRADAS", 90.0, CellAlign::Right).min_width(70.0),
+    TableColumn::new("FECHA", 160.0, CellAlign::Left).min_width(100.0),
+    TableColumn::new("ARCHIVOS .REG", 390.0, CellAlign::Left).min_width(150.0),
+];
+
 pub struct MaintenanceViewState {
     sub_tab: MaintSubTab,
     loaded_once: bool,
+    guide_expanded: bool,
     volumes: Vec<VolumeInfo>,
     space_items: Vec<SpaceItem>,
     reg_entries: Vec<BrokenEntry>,
     reg_checked: Vec<bool>,
     pending_hklm: Vec<BrokenEntry>,
     backups: Vec<BackupMeta>,
+    reg_table: DataTableState,
+    vol_table: DataTableState,
+    space_table: DataTableState,
+    backup_table: DataTableState,
     status_banner: String,
     bg_rx: Option<(String, Receiver<MaintBgMsg>)>,
     confirm_clean_modal: bool,
@@ -59,15 +104,22 @@ pub struct MaintenanceViewState {
 impl Default for MaintenanceViewState {
     fn default() -> Self {
         Self {
-            sub_tab: MaintSubTab::UnidadesEspacio,
+            sub_tab: MaintSubTab::RegistroRoto,
             loaded_once: false,
+            guide_expanded: false,
             volumes: Vec::new(),
             space_items: Vec::new(),
             reg_entries: Vec::new(),
             reg_checked: Vec::new(),
             pending_hklm: Vec::new(),
             backups: Vec::new(),
-            status_banner: "Mantenimiento seguro: unidades TRIM/HDD, espacio Windows y Registro con respaldo .reg obligatorio.".to_string(),
+            reg_table: DataTableState::default(),
+            vol_table: DataTableState::default(),
+            space_table: DataTableState::default(),
+            backup_table: DataTableState::default(),
+            status_banner:
+                "Mantenimiento seguro: Registro con respaldo .reg obligatorio, TRIM/HDD y espacio Windows."
+                    .to_string(),
             bg_rx: None,
             confirm_clean_modal: false,
             audit_dirty: false,
@@ -78,6 +130,10 @@ impl Default for MaintenanceViewState {
 impl MaintenanceViewState {
     pub fn is_busy(&self) -> bool {
         self.bg_rx.is_some()
+    }
+
+    pub fn busy_label(&self) -> Option<&str> {
+        self.bg_rx.as_ref().map(|(lbl, _)| lbl.as_str())
     }
 
     pub fn poll_bg(&mut self) {
@@ -98,11 +154,11 @@ impl MaintenanceViewState {
                 }
                 MaintBgMsg::RegistryScanned(items) => {
                     let count = items.len();
-                    self.reg_checked = vec![false; count];
+                    self.reg_checked = items.iter().map(|e| !e.is_hklm).collect();
                     self.reg_entries = items;
                     self.pending_hklm.clear();
                     self.status_banner = format!(
-                        "Escaneo de Registro Win32 completado: {count} entrada(s) huerfana(s) detectadas."
+                        "Auditoria de Registro lista: {count} entrada(s) apuntando a rutas inexistentes."
                     );
                 }
                 MaintBgMsg::RegistryCleaned {
@@ -111,12 +167,13 @@ impl MaintenanceViewState {
                     pending_hklm,
                     summary,
                 } => {
+                    let _ = (deleted, failed);
                     self.pending_hklm = pending_hklm;
-                    self.status_banner = summary;
                     self.backups = list_backups();
-                    if deleted > 0 || failed > 0 {
-                        self.audit_dirty = true;
-                    }
+                    self.status_banner = summary;
+                    self.reg_entries.clear();
+                    self.reg_checked.clear();
+                    self.audit_dirty = true;
                 }
             }
             self.bg_rx = None;
@@ -199,39 +256,80 @@ impl MaintenanceViewState {
         });
     }
 
-    pub fn ui(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &TrodaiPalette) {
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        icons: &mut IconAtlas,
+        pal: &TrodaiPalette,
+    ) {
         if !self.loaded_once {
             self.loaded_once = true;
             self.backups = list_backups();
             self.spawn_load_drives();
         }
+        let busy = self.is_busy();
 
-        // Subtabs
+        draw_view_header(
+            ui,
+            pal,
+            "Mantenimiento y Salud del Sistema",
+            "Limpieza segura de Registro (.reg previo), optimizacion TRIM/HDD y espacio reservado de Windows.",
+            |ui| {
+                let (lbl, icon) = match self.sub_tab {
+                    MaintSubTab::RegistroRoto => ("Escanear Registro", IconId::Maintenance),
+                    MaintSubTab::UnidadesDiscos | MaintSubTab::EspacioWindows => {
+                        ("Revisar Unidades", IconId::Storage)
+                    }
+                    MaintSubTab::RespaldosReg => ("Refrescar Respaldos", IconId::Refresh),
+                };
+                if trodai_button(ui, icons, pal, lbl, Some(icon), ActionRole::Primary, !busy)
+                    .clicked()
+                {
+                    match self.sub_tab {
+                        MaintSubTab::RegistroRoto => self.spawn_scan_registry(),
+                        MaintSubTab::UnidadesDiscos | MaintSubTab::EspacioWindows => {
+                            self.spawn_load_drives()
+                        }
+                        MaintSubTab::RespaldosReg => self.backups = list_backups(),
+                    }
+                }
+            },
+        );
+
+        draw_guide_strip(
+            ui,
+            icons,
+            pal,
+            "Que mejora esta vista (Mantenimiento del Sistema)",
+            &[
+                "Solo marca entradas del Registro cuyo ejecutable o ruta local dejo de existir, y exporta respaldo .reg antes de borrar.",
+                "Muestra estado S.M.A.R.T., desgaste SSD, temperatura y lanza TRIM/Defrag con UAC.",
+                "Cada ajuste de espacio de Windows (WinSxS, Hibernacion, Papelera, CompactOS) explica su efecto antes de ejecutar.",
+            ],
+            &mut self.guide_expanded,
+        );
+
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
             for (tab, label) in [
-                (MaintSubTab::UnidadesEspacio, "Unidades y Espacio Windows"),
-                (MaintSubTab::RegistroRoto, "Limpiador Seguro de Registro"),
+                (MaintSubTab::RegistroRoto, "Registro Roto"),
+                (MaintSubTab::UnidadesDiscos, "Unidades y Discos"),
+                (MaintSubTab::EspacioWindows, "Espacio de Windows"),
                 (MaintSubTab::RespaldosReg, "Respaldos .reg"),
             ] {
-                let active = self.sub_tab == tab;
-                let btn =
-                    egui::Button::new(egui::RichText::new(label).size(12.0).color(if active {
-                        pal.text_primary
-                    } else {
-                        pal.text_muted
-                    }))
-                    .fill(if active { pal.bg_active } else { pal.bg_glass })
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if active {
-                            pal.border_selected
-                        } else {
-                            pal.border_hairline
-                        },
-                    ))
-                    .rounding(Rounding::ZERO);
-                if ui.add(btn).clicked() {
+                if trodai_button(
+                    ui,
+                    icons,
+                    pal,
+                    label,
+                    None,
+                    ActionRole::ModeTab {
+                        selected: self.sub_tab == tab,
+                    },
+                    true,
+                )
+                .clicked()
+                {
                     self.sub_tab = tab;
                     if tab == MaintSubTab::RespaldosReg {
                         self.backups = list_backups();
@@ -241,32 +339,19 @@ impl MaintenanceViewState {
         });
         ui.add_space(6.0);
 
-        // Banner
-        egui::Frame::none()
-            .fill(pal.bg_glass_elevated)
-            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-            .inner_margin(egui::Margin::symmetric(12.0, 8.0))
-            .rounding(Rounding::ZERO)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some((ref label, _)) = self.bg_rx {
-                        ui.spinner();
-                        ui.label(egui::RichText::new(label).size(12.0).color(pal.motion_cyan));
-                    } else {
-                        ui.label(
-                            egui::RichText::new(&self.status_banner)
-                                .size(12.0)
-                                .color(pal.text_secondary),
-                        );
-                    }
-                });
-            });
-        ui.add_space(8.0);
+        draw_summary_bar(
+            ui,
+            pal,
+            TagTone::Neutral,
+            &self.status_banner,
+            self.busy_label(),
+        );
 
         match self.sub_tab {
-            MaintSubTab::UnidadesEspacio => self.ui_drives_space(ui, pal),
-            MaintSubTab::RegistroRoto => self.ui_registry_cleaner(ui, pal),
-            MaintSubTab::RespaldosReg => self.ui_backups(ui, pal),
+            MaintSubTab::RegistroRoto => self.ui_registry_cleaner(ui, icons, pal),
+            MaintSubTab::UnidadesDiscos => self.ui_drives(ui, icons, pal),
+            MaintSubTab::EspacioWindows => self.ui_space(ui, icons, pal),
+            MaintSubTab::RespaldosReg => self.ui_backups(ui, icons, pal),
         }
 
         if self.confirm_clean_modal {
@@ -274,212 +359,68 @@ impl MaintenanceViewState {
         }
     }
 
-    fn ui_drives_space(&mut self, ui: &mut egui::Ui, pal: &TrodaiPalette) {
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    !self.is_busy(),
-                    egui::Button::new("Refrescar unidades").rounding(Rounding::ZERO),
-                )
-                .clicked()
-            {
-                self.spawn_load_drives();
-            }
-            let hint = admin_hint();
-            if !hint.is_empty() {
-                ui.label(egui::RichText::new(hint).size(11.0).color(pal.text_muted));
-            }
-        });
-        ui.add_space(6.0);
-
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new("UNIDADES FIJAS (TRIM / DESFRAGMENTACION / S.M.A.R.T.)")
-                        .size(11.0)
-                        .strong()
-                        .color(pal.text_muted),
-                );
-                ui.add_space(4.0);
-
-                for v in &self.volumes {
-                    egui::Frame::none()
-                        .fill(pal.bg_glass)
-                        .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-                        .inner_margin(10.0)
-                        .rounding(Rounding::ZERO)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let tone = match v.health.to_ascii_lowercase().as_str() {
-                                    "healthy" | "ok" | "saludable" => TagTone::Ok,
-                                    _ => TagTone::Warn,
-                                };
-                                draw_status_tag(ui, &format!("{}: {}", v.letter, v.media), tone, pal);
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} ({})",
-                                        if v.label.is_empty() { "Sin etiqueta" } else { &v.label },
-                                        v.fs
-                                    ))
-                                    .size(12.5)
-                                    .strong()
-                                    .color(pal.text_primary),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(v.optimization_label())
-                                                .rounding(Rounding::ZERO),
-                                        )
-                                        .clicked()
-                                    {
-                                        let (_, msg) = optimize_volume_elevated(&v.letter, &v.media);
-                                        self.status_banner = msg;
-                                    }
-                                });
-                            });
-                            let temp = if v.temp_c >= 0 {
-                                format!("{} C", v.temp_c)
-                            } else {
-                                "N/D".into()
-                            };
-                            let wear = if v.wear_pct >= 0 {
-                                format!("{}%", v.wear_pct)
-                            } else {
-                                "N/D".into()
-                            };
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Libre: {} / {} ({:.1}% usado) | Salud: {} | Temp: {} | Desgaste: {} | Modelo: {}",
-                                    format_bytes(v.free),
-                                    format_bytes(v.size),
-                                    v.used_pct(),
-                                    v.health,
-                                    temp,
-                                    wear,
-                                    v.model
-                                ))
-                                .font(FontId::monospace(11.0))
-                                .color(pal.text_secondary),
-                            );
-                        });
-                    ui.add_space(4.0);
-                }
-
-                ui.add_space(8.0);
-                ui.label(
-                    egui::RichText::new("ESPACIO RESERVADO DE WINDOWS")
-                        .size(11.0)
-                        .strong()
-                        .color(pal.text_muted),
-                );
-                ui.add_space(4.0);
-
-                for item in &self.space_items {
-                    egui::Frame::none()
-                        .fill(pal.bg_glass)
-                        .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-                        .inner_margin(10.0)
-                        .rounding(Rounding::ZERO)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(&item.title)
-                                        .size(12.5)
-                                        .strong()
-                                        .color(pal.text_primary),
-                                );
-                                if item.size_bytes > 0 {
-                                    draw_status_tag(
-                                        ui,
-                                        &format_bytes(item.size_bytes),
-                                        TagTone::Neutral,
-                                        pal,
-                                    );
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if item.action_supported
-                                        && ui
-                                            .add(
-                                                egui::Button::new(&item.action_label)
-                                                    .rounding(Rounding::ZERO),
-                                            )
-                                            .clicked()
-                                    {
-                                        let (_, msg) = run_space_action(&item.id);
-                                        self.status_banner = msg;
-                                    }
-                                });
-                            });
-                            ui.label(
-                                egui::RichText::new(&item.detail)
-                                    .size(11.5)
-                                    .color(pal.text_muted),
-                            );
-                        });
-                    ui.add_space(4.0);
-                }
-            });
-    }
-
-    fn ui_registry_cleaner(&mut self, ui: &mut egui::Ui, pal: &TrodaiPalette) {
+    fn ui_registry_cleaner(
+        &mut self,
+        ui: &mut egui::Ui,
+        icons: &mut IconAtlas,
+        pal: &TrodaiPalette,
+    ) {
+        let busy = self.is_busy();
         let selected_count = self.reg_checked.iter().filter(|&&b| b).count();
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    !self.is_busy(),
-                    egui::Button::new(
-                        egui::RichText::new("Escanear Registro (Win32)").color(pal.text_primary),
-                    )
-                    .fill(pal.bg_active)
-                    .stroke(Stroke::new(1.0_f32, pal.border_selected))
-                    .rounding(Rounding::ZERO),
-                )
-                .clicked()
+
+        ui.horizontal_wrapped(|ui| {
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                &format!("Respaldar .reg y Limpiar ({selected_count})"),
+                Some(IconId::Quarantine),
+                ActionRole::Move,
+                !busy && selected_count > 0,
+            )
+            .clicked()
             {
-                self.spawn_scan_registry();
+                self.confirm_clean_modal = true;
             }
-            if ui
-                .add_enabled(
-                    !self.is_busy() && !self.reg_entries.is_empty(),
-                    egui::Button::new("Seleccionar HKCU").rounding(Rounding::ZERO),
-                )
-                .clicked()
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Seleccionar HKCU",
+                None,
+                ActionRole::Ghost,
+                !busy && !self.reg_entries.is_empty(),
+            )
+            .clicked()
             {
                 for (idx, entry) in self.reg_entries.iter().enumerate() {
                     self.reg_checked[idx] = !entry.is_hklm;
                 }
             }
-            if ui
-                .add_enabled(
-                    !self.is_busy() && !self.reg_entries.is_empty(),
-                    egui::Button::new("Seleccionar todo").rounding(Rounding::ZERO),
-                )
-                .clicked()
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Seleccionar Todo",
+                None,
+                ActionRole::Ghost,
+                !busy && !self.reg_entries.is_empty(),
+            )
+            .clicked()
             {
                 self.reg_checked.fill(true);
             }
-            if ui
-                .add_enabled(
-                    !self.is_busy() && selected_count > 0,
-                    egui::Button::new(format!("Respaldar .reg y limpiar ({selected_count})"))
-                        .rounding(Rounding::ZERO),
+            if !self.pending_hklm.is_empty()
+                && trodai_button(
+                    ui,
+                    icons,
+                    pal,
+                    &format!("Limpiar {} HKLM (UAC)", self.pending_hklm.len()),
+                    Some(IconId::Shield),
+                    ActionRole::Risk,
+                    !busy,
                 )
                 .clicked()
-            {
-                self.confirm_clean_modal = true;
-            }
-            if !self.pending_hklm.is_empty()
-                && ui
-                    .add(
-                        egui::Button::new(format!(
-                            "Limpiar {} HKLM pendientes (UAC)",
-                            self.pending_hklm.len()
-                        ))
-                        .rounding(Rounding::ZERO),
-                    )
-                    .clicked()
             {
                 if let Some((exe, args)) = elevated_delete_command(&self.pending_hklm) {
                     let ok = run_elevated_command(exe, &args);
@@ -492,134 +433,352 @@ impl MaintenanceViewState {
                 }
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(6.0);
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.reg_entries.is_empty() {
-                    ui.label(
-                        egui::RichText::new(
-                            "Pulsa 'Escanear Registro (Win32)' para auditar Uninstall, App Paths, Run y OpenWith apuntando a rutas locales inexistentes.",
-                        )
-                        .size(12.0)
-                        .color(pal.text_muted),
-                    );
+        let rows: Vec<TableRow> = self
+            .reg_entries
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let checked = self.reg_checked.get(idx).copied().unwrap_or(false);
+                let hive_col = if entry.is_hklm {
+                    pal.tag_warn
                 } else {
-                    for idx in 0..self.reg_entries.len() {
-                        let entry = &self.reg_entries[idx];
-                        egui::Frame::none()
-                            .fill(pal.bg_glass)
-                            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-                            .inner_margin(8.0)
-                            .rounding(Rounding::ZERO)
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.checkbox(&mut self.reg_checked[idx], "");
-                                    let tone = if entry.is_hklm {
-                                        TagTone::Warn
-                                    } else {
-                                        TagTone::Neutral
-                                    };
-                                    draw_status_tag(ui, &entry.hive, tone, pal);
-                                    draw_status_tag(ui, &entry.category, TagTone::Neutral, pal);
-                                    ui.label(
-                                        egui::RichText::new(&entry.reason)
-                                            .size(12.0)
-                                            .color(pal.text_primary),
-                                    );
-                                });
-                                ui.label(
-                                    egui::RichText::new(entry.full_key())
-                                        .font(FontId::monospace(10.5))
-                                        .color(pal.text_muted),
-                                );
-                            });
-                        ui.add_space(3.0);
+                    pal.text_secondary
+                };
+                TableRow {
+                    id: idx,
+                    cells: vec![
+                        TableCell::checkbox(checked, ""),
+                        TableCell::mono(&entry.hive)
+                            .with_color(hive_col)
+                            .with_bold(),
+                        TableCell::text(&entry.category).with_color(pal.text_secondary),
+                        TableCell::text(&entry.reason).with_tooltip(&entry.value_data),
+                        TableCell::mono(entry.full_key())
+                            .with_color(pal.text_muted)
+                            .with_tooltip(entry.full_key()),
+                    ],
+                }
+            })
+            .collect();
+
+        let out = draw_data_table(
+            ui,
+            "maint_reg_table",
+            pal,
+            REG_COLUMNS,
+            &rows,
+            &mut self.reg_table,
+            240.0,
+            None,
+            "Pulsa 'Escanear Registro' para auditar Uninstall, App Paths, Run y OpenWith apuntando a rutas locales inexistentes.",
+            |menu_ui, row_id| {
+                if let Some(entry) = self.reg_entries.get(row_id) {
+                    if menu_ui.button("Alternar seleccion").clicked() {
+                        if let Some(slot) = self.reg_checked.get_mut(row_id) {
+                            *slot = !*slot;
+                        }
+                        menu_ui.close_menu();
+                    }
+                    if menu_ui.button("Copiar clave").clicked() {
+                        menu_ui.ctx().copy_text(entry.full_key());
+                        menu_ui.close_menu();
                     }
                 }
-            });
+            },
+        );
+        if let Some(row_id) = out.toggled_checkbox_row {
+            if let Some(slot) = self.reg_checked.get_mut(row_id) {
+                *slot = !*slot;
+            }
+        }
     }
 
-    fn ui_backups(&mut self, ui: &mut egui::Ui, pal: &TrodaiPalette) {
-        ui.horizontal(|ui| {
-            if ui
-                .add(egui::Button::new("Refrescar respaldos").rounding(Rounding::ZERO))
-                .clicked()
+    fn ui_drives(&mut self, ui: &mut egui::Ui, icons: &mut IconAtlas, pal: &TrodaiPalette) {
+        let busy = self.is_busy();
+        let selected_vol = self
+            .vol_table
+            .selected_row
+            .and_then(|id| self.volumes.get(id).cloned());
+        let mut optimize_target: Option<VolumeInfo> = None;
+
+        ui.horizontal_wrapped(|ui| {
+            let opt_lbl = selected_vol
+                .as_ref()
+                .map(|v| format!("{}: ({})", v.letter, v.optimization_label()))
+                .unwrap_or_else(|| "Optimizar Unidad (UAC)".to_string());
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                &opt_lbl,
+                Some(IconId::Storage),
+                ActionRole::Move,
+                !busy && selected_vol.is_some(),
+            )
+            .clicked()
             {
-                self.backups = list_backups();
+                optimize_target = selected_vol.clone();
+            }
+            let hint = admin_hint();
+            if !hint.is_empty() {
+                ui.label(egui::RichText::new(hint).size(11.0).color(pal.text_muted));
             }
         });
         ui.add_space(6.0);
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.backups.is_empty() {
-                    ui.label(
-                        egui::RichText::new(
-                            "Aun no hay respaldos .reg en %LOCALAPPDATA%\\WinOptiAI\\registry_backups.",
-                        )
-                        .size(12.0)
-                        .color(pal.text_muted),
-                    );
+        let rows: Vec<TableRow> = self
+            .volumes
+            .iter()
+            .enumerate()
+            .map(|(idx, v)| {
+                let (h_col, h_lbl) = match v.health.to_ascii_lowercase().as_str() {
+                    "healthy" | "ok" | "saludable" => (pal.tag_ok, "SALUDABLE"),
+                    _ => (pal.tag_warn, v.health.as_str()),
+                };
+                let temp = if v.temp_c >= 0 {
+                    format!("{} C", v.temp_c)
                 } else {
-                    for b in &self.backups {
-                        egui::Frame::none()
-                            .fill(pal.bg_glass)
-                            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-                            .inner_margin(10.0)
-                            .rounding(Rounding::ZERO)
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(&b.name)
-                                            .font(FontId::monospace(12.0))
-                                            .strong()
-                                            .color(pal.text_primary),
-                                    );
-                                    draw_status_tag(
-                                        ui,
-                                        &format!("{} entradas", b.entry_count),
-                                        TagTone::Ok,
-                                        pal,
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new("Restaurar .reg (UAC)")
-                                                    .rounding(Rounding::ZERO),
-                                            )
-                                            .clicked()
-                                        {
-                                            let (_, msg) = restore_backup(&PathBuf::from(&b.path));
-                                            self.status_banner = msg;
-                                        }
-                                        if ui
-                                            .add(
-                                                egui::Button::new("Ver carpeta")
-                                                    .rounding(Rounding::ZERO),
-                                            )
-                                            .clicked()
-                                        {
-                                            let _ = reveal_in_explorer(&PathBuf::from(&b.path));
-                                        }
-                                    });
-                                });
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "Fecha: {} | Archivos: {}",
-                                        b.created_at,
-                                        b.reg_files.join(", ")
-                                    ))
-                                    .size(11.0)
-                                    .color(pal.text_muted),
-                                );
-                            });
-                        ui.add_space(4.0);
+                    "N/D".into()
+                };
+                let wear = if v.wear_pct >= 0 {
+                    format!("{}%", v.wear_pct)
+                } else {
+                    "N/D".into()
+                };
+                let unit_name = if v.label.is_empty() {
+                    format!("{}: ({})", v.letter, v.fs)
+                } else {
+                    format!("{}: {} ({})", v.letter, v.label, v.fs)
+                };
+                TableRow {
+                    id: idx,
+                    cells: vec![
+                        TableCell::text(unit_name).with_tooltip(&v.model),
+                        TableCell::mono(&v.media).with_color(pal.text_secondary),
+                        TableCell::mono(h_lbl).with_color(h_col).with_bold(),
+                        TableCell::mono(format_bytes(v.free)),
+                        TableCell::mono(format_bytes(v.size)),
+                        TableCell::mono(format!("{temp} / {wear}")).with_color(pal.text_secondary),
+                        TableCell::text(v.optimization_label()).with_color(pal.tag_ok),
+                    ],
+                }
+            })
+            .collect();
+
+        draw_data_table(
+            ui,
+            "maint_vol_table",
+            pal,
+            VOL_COLUMNS,
+            &rows,
+            &mut self.vol_table,
+            240.0,
+            None,
+            "Pulsa 'Revisar Unidades' para consultar volumenes fijos y S.M.A.R.T.",
+            |menu_ui, row_id| {
+                if let Some(v) = self.volumes.get(row_id).cloned() {
+                    if menu_ui
+                        .add_enabled(!busy, egui::Button::new("Optimizar (UAC)"))
+                        .clicked()
+                    {
+                        optimize_target = Some(v);
+                        menu_ui.close_menu();
                     }
                 }
-            });
+            },
+        );
+
+        if let Some(v) = optimize_target {
+            let (_, msg) = optimize_volume_elevated(&v.letter, &v.media);
+            self.status_banner = msg;
+        }
+    }
+
+    fn ui_space(&mut self, ui: &mut egui::Ui, icons: &mut IconAtlas, pal: &TrodaiPalette) {
+        let busy = self.is_busy();
+        let selected_item = self
+            .space_table
+            .selected_row
+            .and_then(|id| self.space_items.get(id).cloned());
+        let mut run_id: Option<String> = None;
+
+        ui.horizontal_wrapped(|ui| {
+            let can_run = selected_item
+                .as_ref()
+                .map(|s| s.action_supported)
+                .unwrap_or(false);
+            let lbl = selected_item
+                .as_ref()
+                .map(|s| s.action_label.as_str())
+                .unwrap_or("Ejecutar Accion Seleccionada");
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                lbl,
+                Some(IconId::Maintenance),
+                ActionRole::Move,
+                !busy && can_run,
+            )
+            .clicked()
+            {
+                if let Some(it) = selected_item {
+                    run_id = Some(it.id);
+                }
+            }
+        });
+        ui.add_space(6.0);
+
+        let rows: Vec<TableRow> = self
+            .space_items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let sz = if item.size_bytes > 0 {
+                    format_bytes(item.size_bytes)
+                } else {
+                    "--".to_string()
+                };
+                let act_lbl = if item.action_supported {
+                    item.action_label.as_str()
+                } else {
+                    "Solo lectura"
+                };
+                TableRow {
+                    id: idx,
+                    cells: vec![
+                        TableCell::text(&item.title),
+                        TableCell::mono(sz).with_color(pal.text_secondary),
+                        TableCell::text(&item.detail)
+                            .with_color(pal.text_secondary)
+                            .with_tooltip(&item.detail),
+                        TableCell::text(act_lbl).with_color(if item.action_supported {
+                            pal.tag_warn
+                        } else {
+                            pal.text_muted
+                        }),
+                    ],
+                }
+            })
+            .collect();
+
+        draw_data_table(
+            ui,
+            "maint_space_table",
+            pal,
+            SPACE_COLUMNS,
+            &rows,
+            &mut self.space_table,
+            240.0,
+            None,
+            "Pulsa 'Revisar Unidades' para analizar el espacio reservado por Windows.",
+            |menu_ui, row_id| {
+                if let Some(it) = self.space_items.get(row_id) {
+                    if it.action_supported
+                        && menu_ui
+                            .add_enabled(!busy, egui::Button::new(&it.action_label))
+                            .clicked()
+                    {
+                        run_id = Some(it.id.clone());
+                        menu_ui.close_menu();
+                    }
+                }
+            },
+        );
+
+        if let Some(id) = run_id {
+            let (_, msg) = run_space_action(&id);
+            self.status_banner = msg;
+        }
+    }
+
+    fn ui_backups(&mut self, ui: &mut egui::Ui, icons: &mut IconAtlas, pal: &TrodaiPalette) {
+        let selected_b = self
+            .backup_table
+            .selected_row
+            .and_then(|id| self.backups.get(id).cloned());
+        ui.horizontal(|ui| {
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Restaurar Respaldo .reg (UAC)",
+                Some(IconId::Check),
+                ActionRole::Restore,
+                selected_b.is_some(),
+            )
+            .clicked()
+            {
+                if let Some(ref b) = selected_b {
+                    let (_, msg) = restore_backup(&PathBuf::from(&b.path));
+                    self.status_banner = msg;
+                }
+            }
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Abrir Carpeta",
+                Some(IconId::Folder),
+                ActionRole::Ghost,
+                selected_b.is_some(),
+            )
+            .clicked()
+            {
+                if let Some(ref b) = selected_b {
+                    let _ = reveal_in_explorer(&PathBuf::from(&b.path));
+                }
+            }
+        });
+        ui.add_space(6.0);
+
+        let rows: Vec<TableRow> = self
+            .backups
+            .iter()
+            .enumerate()
+            .map(|(idx, b)| TableRow {
+                id: idx,
+                cells: vec![
+                    TableCell::mono(&b.name),
+                    TableCell::mono(b.entry_count.to_string()).with_color(pal.tag_ok),
+                    TableCell::mono(&b.created_at).with_color(pal.text_secondary),
+                    TableCell::text(b.reg_files.join(", "))
+                        .with_color(pal.text_muted)
+                        .with_tooltip(&b.path),
+                ],
+            })
+            .collect();
+
+        let mut restore_path: Option<PathBuf> = None;
+        draw_data_table(
+            ui,
+            "maint_backups_table",
+            pal,
+            BACKUP_COLUMNS,
+            &rows,
+            &mut self.backup_table,
+            240.0,
+            None,
+            "Aun no hay respaldos .reg en %LOCALAPPDATA%\\WinOptiAI\\registry_backups.",
+            |menu_ui, row_id| {
+                if let Some(b) = self.backups.get(row_id) {
+                    if menu_ui.button("Restaurar .reg (UAC)").clicked() {
+                        restore_path = Some(PathBuf::from(&b.path));
+                        menu_ui.close_menu();
+                    }
+                    if menu_ui.button("Ver en Explorador").clicked() {
+                        let _ = reveal_in_explorer(&PathBuf::from(&b.path));
+                        menu_ui.close_menu();
+                    }
+                }
+            },
+        );
+        if let Some(p) = restore_path {
+            let (_, msg) = restore_backup(&p);
+            self.status_banner = msg;
+        }
     }
 
     fn draw_clean_modal(&mut self, ctx: &egui::Context, pal: &TrodaiPalette) {
@@ -648,10 +807,9 @@ impl MaintenanceViewState {
                         .add(
                             egui::Button::new(
                                 egui::RichText::new("Respaldar y Limpiar")
-                                    .color(pal.text_primary),
+                                    .color(pal.primary_fg),
                             )
-                            .fill(pal.bg_active)
-                            .stroke(Stroke::new(1.0_f32, pal.border_selected))
+                            .fill(pal.primary_bg)
                             .rounding(Rounding::ZERO),
                         )
                         .clicked()

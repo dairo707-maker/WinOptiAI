@@ -1,10 +1,10 @@
-//! Vista integral de Almacenamiento M2 (Temporales, Duplicados BLAKE3, Mapa/Treemap, Residuos, OneDrive Local y Cuarentena).
+//! Vista integral de Almacenamiento M2 homologada con DataTables, iconos SVG y boveda Cuarentena.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
-use egui::{Align, Color32, FontId, Layout, Rounding, Stroke, Vec2};
+use egui::{Align, FontId, Layout, Rounding, Stroke, Vec2};
 use winopti_core::safety_guard::{PreOpBackupManager, QuarantineRecord, QuarantineVault};
 use winopti_core::sre_policy::SREPolicyEngine;
 use winopti_core::task_control::{TaskControl, TaskProgress};
@@ -23,9 +23,14 @@ use winopti_storage::tree_analyzer::{
 };
 use winopti_win32::{pick_folder_dialog, reveal_in_explorer};
 
+use crate::icons::{IconAtlas, IconId};
 use crate::preview::FilePreviewState;
+use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
 use crate::treemap::{format_bytes, TreemapState};
+use crate::widgets::{
+    draw_guide_strip, draw_summary_bar, draw_view_header, trodai_button, ActionRole,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StorageSubTab {
@@ -51,7 +56,7 @@ impl StorageSubTab {
         match self {
             StorageSubTab::Temporales => "Temporales",
             StorageSubTab::Duplicados => "Duplicados (BLAKE3)",
-            StorageSubTab::MapaArbol => "Mapa y Arbol",
+            StorageSubTab::MapaArbol => "Mapa de Disco",
             StorageSubTab::Residuos => "Residuos",
             StorageSubTab::OneDrive => "OneDrive Local",
             StorageSubTab::Cuarentena => "Cuarentena",
@@ -97,6 +102,65 @@ enum StorageBgMsg {
     },
 }
 
+const JUNK_COLUMNS: &[TableColumn] = &[
+    TableColumn::new("SEL", 46.0, CellAlign::Center)
+        .min_width(42.0)
+        .unsortable(),
+    TableColumn::new("CATEGORIA", 145.0, CellAlign::Left).min_width(92.0),
+    TableColumn::new("ARCHIVOS", 86.0, CellAlign::Right).min_width(64.0),
+    TableColumn::new("RECUPERABLE", 108.0, CellAlign::Right).min_width(76.0),
+    TableColumn::new("EDAD MIN.", 86.0, CellAlign::Center).min_width(64.0),
+    TableColumn::new("OBJETIVO Y RUTA", 440.0, CellAlign::Left).min_width(170.0),
+];
+
+const DUP_COLUMNS: &[TableColumn] = &[
+    TableColumn::new("COPIAS", 66.0, CellAlign::Right).min_width(52.0),
+    TableColumn::new("UNITARIO", 90.0, CellAlign::Right).min_width(66.0),
+    TableColumn::new("DESPERDICIO", 96.0, CellAlign::Right).min_width(70.0),
+    TableColumn::new("ARCHIVO PRINCIPAL", 220.0, CellAlign::Left).min_width(110.0),
+    TableColumn::new("ESTADO", 105.0, CellAlign::Center).min_width(78.0),
+];
+
+const FORMAT_COLUMNS: &[TableColumn] = &[
+    TableColumn::new("EXTENSION", 96.0, CellAlign::Left).min_width(68.0),
+    TableColumn::new("CATEGORIA", 120.0, CellAlign::Left).min_width(82.0),
+    TableColumn::new("ARCHIVOS", 82.0, CellAlign::Right).min_width(60.0),
+    TableColumn::new("PESO TOTAL", 105.0, CellAlign::Right).min_width(74.0),
+];
+
+const TOP100_COLUMNS: &[TableColumn] = &[
+    TableColumn::new("TAMANO", 98.0, CellAlign::Right).min_width(72.0),
+    TableColumn::new("ARCHIVO", 180.0, CellAlign::Left).min_width(100.0),
+    TableColumn::new("RUTA COMPLETA", 310.0, CellAlign::Left).min_width(140.0),
+];
+
+const ORPHAN_COLUMNS: &[TableColumn] = &[
+    TableColumn::new("SEL", 46.0, CellAlign::Center)
+        .min_width(42.0)
+        .unsortable(),
+    TableColumn::new("TIPO", 112.0, CellAlign::Left).min_width(78.0),
+    TableColumn::new("ESTADO", 94.0, CellAlign::Center).min_width(70.0),
+    TableColumn::new("TAMANO", 92.0, CellAlign::Right).min_width(68.0),
+    TableColumn::new("RUTA DETECTADA", 260.0, CellAlign::Left).min_width(130.0),
+];
+
+const ONEDRIVE_COLUMNS: &[TableColumn] = &[
+    TableColumn::new("SEL", 46.0, CellAlign::Center)
+        .min_width(42.0)
+        .unsortable(),
+    TableColumn::new("ARCHIVO", 210.0, CellAlign::Left).min_width(110.0),
+    TableColumn::new("MOTIVO", 180.0, CellAlign::Left).min_width(100.0),
+    TableColumn::new("TAMANO", 98.0, CellAlign::Right).min_width(70.0),
+    TableColumn::new("UBICACION EN ONEDRIVE", 360.0, CellAlign::Left).min_width(150.0),
+];
+
+const QUARANTINE_COLUMNS: &[TableColumn] = &[
+    TableColumn::new("FECHA", 136.0, CellAlign::Left).min_width(96.0),
+    TableColumn::new("CATEGORIA", 132.0, CellAlign::Left).min_width(88.0),
+    TableColumn::new("TAMANO", 92.0, CellAlign::Right).min_width(68.0),
+    TableColumn::new("RUTA ORIGINAL", 260.0, CellAlign::Left).min_width(130.0),
+];
+
 fn default_user_folder(sub: Option<&str>) -> PathBuf {
     let base = std::env::var("USERPROFILE")
         .ok()
@@ -112,6 +176,7 @@ fn default_user_folder(sub: Option<&str>) -> PathBuf {
 
 pub struct StorageViewState {
     sub_tab: StorageSubTab,
+    guide_expanded: bool,
     status_banner: String,
     active_task: Option<(String, TaskControl, Receiver<StorageBgMsg>)>,
     progress: Option<TaskProgress>,
@@ -122,6 +187,7 @@ pub struct StorageViewState {
     junk_targets: Vec<JunkTarget>,
     junk_selected: Vec<bool>,
     junk_use_quarantine: bool,
+    junk_table: DataTableState,
 
     // Duplicados
     dup_root: PathBuf,
@@ -131,6 +197,7 @@ pub struct StorageViewState {
     dup_results: DuplicateResults,
     dup_selected_group: Option<usize>,
     dup_keep_path: Option<PathBuf>,
+    dup_table: DataTableState,
 
     // Mapa y Arbol
     tree_root: PathBuf,
@@ -138,12 +205,15 @@ pub struct StorageViewState {
     tree_report: Option<StorageHierarchyReport>,
     treemap_state: TreemapState,
     tree_selected_format: Option<usize>,
+    format_table: DataTableState,
+    top100_table: DataTableState,
 
     // Residuos
     orphan_custom_root: Option<PathBuf>,
     orphan_stale_days: u64,
     orphans: Vec<OrphanCandidate>,
     orphan_selected: Vec<bool>,
+    orphan_table: DataTableState,
 
     // OneDrive Local
     onedrive_roots: Vec<OneDriveRoot>,
@@ -152,11 +222,13 @@ pub struct StorageViewState {
     onedrive_protect_git: bool,
     onedrive_items: Vec<OneDriveCandidate>,
     onedrive_selected: Vec<bool>,
+    onedrive_table: DataTableState,
 
     // Cuarentena
     quarantine_loaded: bool,
     quarantine_items: Vec<QuarantineRecord>,
     quarantine_filter: String,
+    quarantine_table: DataTableState,
 
     preview: FilePreviewState,
 }
@@ -166,6 +238,7 @@ impl Default for StorageViewState {
         let dl = default_user_folder(Some("Downloads"));
         Self {
             sub_tab: StorageSubTab::Temporales,
+            guide_expanded: false,
             status_banner:
                 "Selecciona una herramienta de almacenamiento para analizar en segundo plano."
                     .to_string(),
@@ -176,6 +249,7 @@ impl Default for StorageViewState {
             junk_targets: Vec::new(),
             junk_selected: Vec::new(),
             junk_use_quarantine: true,
+            junk_table: DataTableState::default(),
             dup_root: dl.clone(),
             dup_min_kb: 100,
             dup_protect_programs: true,
@@ -183,24 +257,30 @@ impl Default for StorageViewState {
             dup_results: DuplicateResults::default(),
             dup_selected_group: None,
             dup_keep_path: None,
+            dup_table: DataTableState::default(),
             tree_root: dl,
             tree_sub_view: TreeSubView::Treemap,
             tree_report: None,
             treemap_state: TreemapState::default(),
             tree_selected_format: None,
+            format_table: DataTableState::default(),
+            top100_table: DataTableState::default(),
             orphan_custom_root: None,
             orphan_stale_days: 45,
             orphans: Vec::new(),
             orphan_selected: Vec::new(),
+            orphan_table: DataTableState::default(),
             onedrive_roots: Vec::new(),
             onedrive_min_mb: 25.0,
             onedrive_days: 30,
             onedrive_protect_git: true,
             onedrive_items: Vec::new(),
             onedrive_selected: Vec::new(),
+            onedrive_table: DataTableState::default(),
             quarantine_loaded: false,
             quarantine_items: Vec::new(),
             quarantine_filter: String::new(),
+            quarantine_table: DataTableState::default(),
             preview: FilePreviewState::default(),
         }
     }
@@ -209,6 +289,10 @@ impl Default for StorageViewState {
 impl StorageViewState {
     pub fn is_busy(&self) -> bool {
         self.active_task.is_some()
+    }
+
+    pub fn busy_label(&self) -> Option<&str> {
+        self.active_task.as_ref().map(|(lbl, _, _)| lbl.as_str())
     }
 
     pub fn poll_bg(&mut self) {
@@ -251,6 +335,7 @@ impl StorageViewState {
                     );
                     self.dup_results = res;
                     self.dup_selected_group = if g_cnt > 0 { Some(0) } else { None };
+                    self.dup_table.selected_row = self.dup_selected_group;
                     self.dup_keep_path = self
                         .dup_results
                         .groups
@@ -343,45 +428,79 @@ impl StorageViewState {
         thread::spawn(move || f(ctrl_bg, tx));
     }
 
-    pub fn ui(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &TrodaiPalette) {
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new("Almacenamiento Inteligente")
-                    .size(19.0)
-                    .strong()
-                    .color(pal.text_primary),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.is_busy() {
-                    draw_status_tag(ui, "EN CURSO", TagTone::Warn, pal);
-                } else {
-                    draw_status_tag(ui, "M2 NATIVO", TagTone::Ok, pal);
-                }
-            });
-        });
-        ui.add_space(6.0);
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        icons: &mut IconAtlas,
+        pal: &TrodaiPalette,
+    ) {
+        let busy = self.is_busy();
+        let (primary_lbl, primary_ico) = match self.sub_tab {
+            StorageSubTab::Temporales => ("Analizar Temporales", IconId::Storage),
+            StorageSubTab::Duplicados => ("Buscar Duplicados", IconId::Storage),
+            StorageSubTab::MapaArbol => ("Analizar Espacio", IconId::Storage),
+            StorageSubTab::Residuos => ("Detectar Residuos", IconId::Storage),
+            StorageSubTab::OneDrive => ("Escanear OneDrive", IconId::Storage),
+            StorageSubTab::Cuarentena => ("Actualizar Boveda", IconId::Quarantine),
+        };
 
-        // Sub-pestanas 0px sin acentos cian
+        let mut trigger_primary = false;
+        draw_view_header(
+            ui,
+            pal,
+            "Limpieza y Almacenamiento Inteligente",
+            "Temporales por lotes NTFS, duplicados BLAKE3, Treemap jerarquico, residuos, OneDrive y Cuarentena 30d.",
+            |ui| {
+                if trodai_button(
+                    ui,
+                    icons,
+                    pal,
+                    primary_lbl,
+                    Some(primary_ico),
+                    ActionRole::Primary,
+                    !busy,
+                )
+                .clicked()
+                {
+                    trigger_primary = true;
+                }
+            },
+        );
+
+        draw_guide_strip(
+            ui,
+            icons,
+            pal,
+            "Que mejora esta vista (Almacenamiento y Cuarentena)",
+            &[
+                "Toda limpieza mueve primero a Cuarentena reversible (expira en 30 dias) con hashes SHA-256 verificados.",
+                "Duplicados BLAKE3 protege carpetas de programas/entornos y permite crear hardlinks NTFS en un clic.",
+                "OneDrive Local convierte archivos antiguos en 'Solo en linea' (+U -P) sin borrarlos de la nube.",
+            ],
+            &mut self.guide_expanded,
+        );
+
         ui.horizontal_wrapped(|ui| {
             for tab in StorageSubTab::ALL {
-                let sel = self.sub_tab == tab;
-                let btn =
-                    egui::Button::new(egui::RichText::new(tab.title()).size(12.0).color(if sel {
-                        pal.text_primary
-                    } else {
-                        pal.text_secondary
-                    }))
-                    .fill(if sel { pal.bg_active } else { pal.bg_glass })
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if sel {
-                            pal.border_selected
-                        } else {
-                            pal.border_hairline
-                        },
-                    ))
-                    .rounding(Rounding::ZERO);
-                if ui.add(btn).clicked() {
+                let ico = if tab == StorageSubTab::Cuarentena {
+                    Some(IconId::Quarantine)
+                } else {
+                    None
+                };
+                if trodai_button(
+                    ui,
+                    icons,
+                    pal,
+                    tab.title(),
+                    ico,
+                    ActionRole::ModeTab {
+                        selected: self.sub_tab == tab,
+                    },
+                    true,
+                )
+                .clicked()
+                {
                     self.sub_tab = tab;
                     if tab == StorageSubTab::Cuarentena && !self.quarantine_loaded {
                         self.reload_quarantine_ro();
@@ -391,44 +510,45 @@ impl StorageViewState {
         });
         ui.add_space(6.0);
 
-        // Barra de estado y progreso cooperativo
-        egui::Frame::none()
-            .fill(pal.bg_glass)
-            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-            .inner_margin(egui::Margin::symmetric(10.0, 6.0))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let msg = self
-                        .progress
-                        .as_ref()
-                        .map(|p| format!("[{}%] {}", p.percent, p.message))
-                        .unwrap_or_else(|| self.status_banner.clone());
-                    ui.label(
-                        egui::RichText::new(msg)
-                            .font(FontId::monospace(11.0))
-                            .color(pal.text_secondary),
-                    );
-                    if let Some((_, ctrl, _)) = &self.active_task {
+        // Barra de resumen + progreso cooperativo
+        if let Some(p) = self.progress.clone() {
+            egui::Frame::none()
+                .fill(pal.bg_glass_elevated)
+                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                .rounding(Rounding::ZERO)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new(format!("[{}%] {}", p.percent, p.message))
+                                .font(FontId::monospace(11.0))
+                                .color(pal.text_primary),
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new("Cancelar")
-                                        .stroke(Stroke::new(1.0_f32, pal.tag_risk)),
-                                )
-                                .clicked()
+                            if trodai_button(
+                                ui,
+                                icons,
+                                pal,
+                                "Cancelar",
+                                Some(IconId::Close),
+                                ActionRole::Risk,
+                                true,
+                            )
+                            .clicked()
                             {
-                                ctrl.cancel();
-                                self.status_banner =
-                                    "Cancelando operacion de forma segura...".to_string();
+                                if let Some((_, ctrl, _)) = &self.active_task {
+                                    ctrl.cancel();
+                                    self.status_banner =
+                                        "Cancelando operacion de forma segura...".to_string();
+                                }
                             }
                         });
-                    }
-                });
-                if let Some(p) = &self.progress {
+                    });
                     ui.add_space(4.0);
                     let frac = (p.percent as f32 / 100.0).clamp(0.0, 1.0);
                     let (bar_r, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 5.0),
+                        Vec2::new(ui.available_width(), 4.0),
                         egui::Sense::hover(),
                     );
                     ui.painter().rect_filled(bar_r, 0.0, pal.bg_track);
@@ -436,80 +556,138 @@ impl StorageViewState {
                         bar_r.min,
                         Vec2::new(bar_r.width() * frac, bar_r.height()),
                     );
-                    ui.painter().rect_filled(fill_r, 0.0, pal.border_selected);
-                }
-            });
-        ui.add_space(8.0);
+                    ui.painter().rect_filled(fill_r, 0.0, pal.accent);
+                });
+            ui.add_space(6.0);
+        } else {
+            draw_summary_bar(ui, pal, TagTone::Neutral, &self.status_banner, None);
+        }
+
+        if trigger_primary {
+            match self.sub_tab {
+                StorageSubTab::Temporales => self.spawn_scan_junk(),
+                StorageSubTab::Duplicados => self.spawn_scan_dups(),
+                StorageSubTab::MapaArbol => self.spawn_scan_tree(),
+                StorageSubTab::Residuos => self.spawn_scan_orphans(),
+                StorageSubTab::OneDrive => self.spawn_scan_onedrive(),
+                StorageSubTab::Cuarentena => self.reload_quarantine_ro(),
+            }
+        }
 
         match self.sub_tab {
-            StorageSubTab::Temporales => self.ui_junk(ui, pal),
-            StorageSubTab::Duplicados => self.ui_duplicates(ctx, ui, pal),
-            StorageSubTab::MapaArbol => self.ui_tree(ctx, ui, pal),
-            StorageSubTab::Residuos => self.ui_orphans(ctx, ui, pal),
-            StorageSubTab::OneDrive => self.ui_onedrive(ui, pal),
-            StorageSubTab::Cuarentena => self.ui_quarantine(ctx, ui, pal),
+            StorageSubTab::Temporales => self.ui_junk(ui, icons, pal),
+            StorageSubTab::Duplicados => self.ui_duplicates(ctx, ui, icons, pal),
+            StorageSubTab::MapaArbol => self.ui_tree(ctx, ui, icons, pal),
+            StorageSubTab::Residuos => self.ui_orphans(ctx, ui, icons, pal),
+            StorageSubTab::OneDrive => self.ui_onedrive(ui, icons, pal),
+            StorageSubTab::Cuarentena => self.ui_quarantine(ctx, ui, icons, pal),
         }
 
         self.draw_confirm_modal(ctx, pal);
     }
 
-    fn ui_junk(&mut self, ui: &mut egui::Ui, pal: &TrodaiPalette) {
-        let busy = self.is_busy();
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    !busy,
-                    egui::Button::new("Escanear temporales")
-                        .fill(pal.bg_active)
-                        .stroke(Stroke::new(1.0_f32, pal.border_selected)),
-                )
-                .clicked()
-            {
-                self.start_task("Analizando temporales...", |ctrl, tx| {
-                    let flag = ctrl.clone_flag();
-                    let cb = |pct: u8, msg: &str| {
-                        let _ = tx.send(StorageBgMsg::Progress(TaskProgress::new(pct, msg)));
-                    };
-                    let targets = scan_junk_targets(None, Some(&flag), Some(&cb));
-                    let _ = tx.send(StorageBgMsg::JunkScanned(targets));
-                });
-            }
-            if ui
-                .add_enabled(
-                    !busy && !self.junk_targets.is_empty(),
-                    egui::Button::new("Sel. seguros"),
-                )
-                .clicked()
-            {
-                for (i, t) in self.junk_targets.iter().enumerate() {
-                    if let Some(s) = self.junk_selected.get_mut(i) {
-                        *s = !t.requires_admin && t.file_count > 0;
-                    }
-                }
-            }
-            if ui
-                .add_enabled(
-                    !busy && !self.junk_targets.is_empty(),
-                    egui::Button::new("Limpiar sel."),
-                )
-                .clicked()
-            {
-                self.junk_selected.fill(false);
-            }
-            ui.checkbox(
-                &mut self.junk_use_quarantine,
-                "Respaldar en Cuarentena (30d)",
-            );
+    fn spawn_scan_junk(&mut self) {
+        self.start_task("Analizando temporales...", |ctrl, tx| {
+            let flag = ctrl.clone_flag();
+            let cb = |pct: u8, msg: &str| {
+                let _ = tx.send(StorageBgMsg::Progress(TaskProgress::new(pct, msg)));
+            };
+            let targets = scan_junk_targets(None, Some(&flag), Some(&cb));
+            let _ = tx.send(StorageBgMsg::JunkScanned(targets));
+        });
+    }
 
-            let any_sel = self.junk_selected.iter().any(|&v| v);
-            if ui
-                .add_enabled(
-                    !busy && any_sel,
-                    egui::Button::new("Limpiar seleccionados")
-                        .fill(pal.tag_ok_bg)
-                        .stroke(Stroke::new(1.0_f32, pal.tag_ok)),
-                )
-                .clicked()
+    fn spawn_scan_dups(&mut self) {
+        let root = self.dup_root.clone();
+        let min_bytes = self.dup_min_kb.saturating_mul(1024);
+        let prot = self.dup_protect_programs;
+        self.start_task("Buscando duplicados BLAKE3...", move |ctrl, tx| {
+            let flag = ctrl.clone_flag();
+            let cb = |pct: u8, msg: &str| {
+                let _ = tx.send(StorageBgMsg::Progress(TaskProgress::new(pct, msg)));
+            };
+            let mut cache = HashCache::open(None, 200).ok();
+            let res = find_duplicates(
+                &[root],
+                min_bytes,
+                prot,
+                cache.as_mut(),
+                Some(&flag),
+                Some(&cb),
+            );
+            let _ = tx.send(StorageBgMsg::DupsScanned(res));
+        });
+    }
+
+    fn spawn_scan_tree(&mut self) {
+        let root = self.tree_root.clone();
+        self.start_task("Construyendo mapa jerarquico...", move |ctrl, tx| {
+            let flag = ctrl.clone_flag();
+            let cb = |pct: u8, msg: &str| {
+                let _ = tx.send(StorageBgMsg::Progress(TaskProgress::new(pct, msg)));
+            };
+            let rep = analyze_storage_hierarchy(&root, 4, 80, 60, Some(&flag), Some(&cb));
+            let _ = tx.send(StorageBgMsg::TreeAnalyzed(rep));
+        });
+    }
+
+    fn spawn_scan_orphans(&mut self) {
+        let custom = self.orphan_custom_root.clone().map(|p| vec![p]);
+        let days = self.orphan_stale_days;
+        self.start_task(
+            "Buscando residuos y entornos inactivos...",
+            move |ctrl, tx| {
+                let flag = ctrl.clone_flag();
+                let cb = |pct: u8, msg: &str| {
+                    let _ = tx.send(StorageBgMsg::Progress(TaskProgress::new(pct, msg)));
+                };
+                let items = scan_orphan_artifacts(custom.as_deref(), days, Some(&flag), Some(&cb));
+                let _ = tx.send(StorageBgMsg::OrphansScanned(items));
+            },
+        );
+    }
+
+    fn spawn_scan_onedrive(&mut self) {
+        let min_mb = self.onedrive_min_mb;
+        let days = self.onedrive_days;
+        let prot_git = self.onedrive_protect_git;
+        self.start_task("Escaneando OneDrive local...", move |ctrl, tx| {
+            let flag = ctrl.clone_flag();
+            let cb = |pct: u8, msg: &str| {
+                let _ = tx.send(StorageBgMsg::Progress(TaskProgress::new(pct, msg)));
+            };
+            let roots = discover_onedrive_roots();
+            let items = scan_local_onedrive_candidates(
+                Some(&roots),
+                min_mb,
+                days,
+                prot_git,
+                Some(&flag),
+                Some(&cb),
+            );
+            let _ = tx.send(StorageBgMsg::OneDriveScanned { roots, items });
+        });
+    }
+
+    fn ui_junk(&mut self, ui: &mut egui::Ui, icons: &mut IconAtlas, pal: &TrodaiPalette) {
+        let busy = self.is_busy();
+        let any_sel = self.junk_selected.iter().any(|&v| v);
+        let sel_target = self
+            .junk_table
+            .selected_row
+            .and_then(|id| self.junk_targets.get(id).cloned());
+
+        ui.horizontal_wrapped(|ui| {
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Limpiar Seleccionados",
+                Some(IconId::Quarantine),
+                ActionRole::Move,
+                !busy && any_sel,
+            )
+            .clicked()
             {
                 let mut targets = self.junk_targets.clone();
                 let selected = self.junk_selected.clone();
@@ -574,67 +752,128 @@ impl StorageViewState {
                     });
                 });
             }
-        });
-        ui.add_space(8.0);
 
-        egui::Frame::none()
-            .fill(pal.bg_table)
-            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-            .inner_margin(egui::Margin::same(8.0))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("junk_table_scroll")
-                    .show(ui, |ui| {
-                        if self.junk_targets.is_empty() {
-                            ui.label(
-                                egui::RichText::new("Pulsa 'Escanear temporales' para listar caches seguros y archivos residuales.")
-                                    .color(pal.text_muted),
-                            );
-                            return;
-                        }
-                        for (idx, t) in self.junk_targets.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                if let Some(chk) = self.junk_selected.get_mut(idx) {
-                                    ui.checkbox(chk, "");
-                                }
-                                draw_status_tag(
-                                    ui,
-                                    &t.category,
-                                    if t.requires_admin { TagTone::Warn } else { TagTone::Neutral },
-                                    pal,
-                                );
-                                ui.label(egui::RichText::new(&t.label).strong().color(pal.text_primary));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.button("Ver").clicked() {
-                                        let _ = reveal_in_explorer(&t.path);
-                                    }
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} archivos | {}",
-                                            t.file_count,
-                                            format_bytes(t.reclaimable_bytes)
-                                        ))
-                                        .font(FontId::monospace(11.0))
-                                        .color(pal.text_secondary),
-                                    );
-                                });
-                            });
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "  {} (antiguedad min. {}d)",
-                                    t.path.display(),
-                                    t.min_age_days
-                                ))
-                                .font(FontId::monospace(10.0))
-                                .color(pal.text_muted),
-                            );
-                            ui.separator();
-                        }
-                    });
-            });
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Sel. Seguros",
+                None,
+                ActionRole::Ghost,
+                !busy && !self.junk_targets.is_empty(),
+            )
+            .clicked()
+            {
+                for (i, t) in self.junk_targets.iter().enumerate() {
+                    if let Some(s) = self.junk_selected.get_mut(i) {
+                        *s = !t.requires_admin && t.file_count > 0;
+                    }
+                }
+            }
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Deseleccionar",
+                None,
+                ActionRole::Ghost,
+                !busy && !self.junk_targets.is_empty(),
+            )
+            .clicked()
+            {
+                self.junk_selected.fill(false);
+            }
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Ver en Explorador",
+                Some(IconId::Folder),
+                ActionRole::Ghost,
+                sel_target.is_some(),
+            )
+            .clicked()
+            {
+                if let Some(ref t) = sel_target {
+                    let _ = reveal_in_explorer(&t.path);
+                }
+            }
+            ui.checkbox(
+                &mut self.junk_use_quarantine,
+                "Respaldar en Cuarentena (30d)",
+            );
+        });
+        ui.add_space(6.0);
+
+        let rows: Vec<TableRow> = self
+            .junk_targets
+            .iter()
+            .enumerate()
+            .map(|(idx, t)| {
+                let checked = self.junk_selected.get(idx).copied().unwrap_or(false);
+                let cat_col = if t.requires_admin {
+                    pal.tag_warn
+                } else {
+                    pal.text_secondary
+                };
+                TableRow {
+                    id: idx,
+                    cells: vec![
+                        TableCell::checkbox(checked, ""),
+                        TableCell::mono(&t.category).with_color(cat_col),
+                        TableCell::mono(t.file_count.to_string()),
+                        TableCell::mono(format_bytes(t.reclaimable_bytes)).with_color(
+                            if t.reclaimable_bytes > 0 {
+                                pal.tag_warn
+                            } else {
+                                pal.text_muted
+                            },
+                        ),
+                        TableCell::mono(format!("{} d", t.min_age_days)).with_color(pal.text_muted),
+                        TableCell::text(format!("{} — {}", t.label, t.path.display()))
+                            .with_tooltip(t.path.display().to_string()),
+                    ],
+                }
+            })
+            .collect();
+
+        let out = draw_data_table(
+            ui,
+            "storage_junk_table",
+            pal,
+            JUNK_COLUMNS,
+            &rows,
+            &mut self.junk_table,
+            240.0,
+            None,
+            "Pulsa 'Analizar Temporales' para listar caches seguros y archivos residuales.",
+            |menu_ui, row_id| {
+                if let Some(t) = self.junk_targets.get(row_id) {
+                    if menu_ui.button("Ver en Explorador").clicked() {
+                        let _ = reveal_in_explorer(&t.path);
+                        menu_ui.close_menu();
+                    }
+                    if menu_ui.button("Copiar ruta").clicked() {
+                        menu_ui.ctx().copy_text(t.path.display().to_string());
+                        menu_ui.close_menu();
+                    }
+                }
+            },
+        );
+        if let Some(row_id) = out.toggled_checkbox_row {
+            if let Some(slot) = self.junk_selected.get_mut(row_id) {
+                *slot = !*slot;
+            }
+        }
     }
 
-    fn ui_duplicates(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &TrodaiPalette) {
+    fn ui_duplicates(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        icons: &mut IconAtlas,
+        pal: &TrodaiPalette,
+    ) {
         let busy = self.is_busy();
         ui.horizontal_wrapped(|ui| {
             for (lbl, sub) in [
@@ -642,13 +881,20 @@ impl StorageViewState {
                 ("Documentos", Some("Documents")),
                 ("Perfil", None),
             ] {
-                if ui.add_enabled(!busy, egui::Button::new(lbl)).clicked() {
+                if trodai_button(ui, icons, pal, lbl, None, ActionRole::Ghost, !busy).clicked() {
                     self.dup_root = default_user_folder(sub);
                 }
             }
-            if ui
-                .add_enabled(!busy, egui::Button::new("Elegir carpeta..."))
-                .clicked()
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Elegir Carpeta...",
+                Some(IconId::Folder),
+                ActionRole::Ghost,
+                !busy,
+            )
+            .clicked()
             {
                 if let Some(chosen) =
                     pick_folder_dialog("Seleccionar carpeta para Duplicados", Some(&self.dup_root))
@@ -666,29 +912,10 @@ impl StorageViewState {
         ui.horizontal_wrapped(|ui| {
             ui.label("Min KB:");
             ui.add(egui::DragValue::new(&mut self.dup_min_kb).range(1..=1_000_000));
-            ui.checkbox(&mut self.dup_protect_programs, "Proteger programas y carpetas copiadas");
-            if ui
-                .add_enabled(
-                    !busy,
-                    egui::Button::new("Buscar duplicados")
-                        .fill(pal.bg_active)
-                        .stroke(Stroke::new(1.0_f32, pal.border_selected)),
-                )
-                .clicked()
-            {
-                let root = self.dup_root.clone();
-                let min_bytes = self.dup_min_kb.saturating_mul(1024);
-                let prot = self.dup_protect_programs;
-                self.start_task("Buscando duplicados BLAKE3...", move |ctrl, tx| {
-                    let flag = ctrl.clone_flag();
-                    let cb = |pct: u8, msg: &str| {
-                        let _ = tx.send(StorageBgMsg::Progress(TaskProgress::new(pct, msg)));
-                    };
-                    let mut cache = HashCache::open(None, 200).ok();
-                    let res = find_duplicates(&[root], min_bytes, prot, cache.as_mut(), Some(&flag), Some(&cb));
-                    let _ = tx.send(StorageBgMsg::DupsScanned(res));
-                });
-            }
+            ui.checkbox(
+                &mut self.dup_protect_programs,
+                "Proteger programas y carpetas copiadas",
+            );
 
             egui::ComboBox::from_id_salt("dup_rule_combo")
                 .selected_text(self.dup_rule.label())
@@ -703,14 +930,16 @@ impl StorageViewState {
                     }
                 });
             let safe_plan = select_duplicates_by_rule(&self.dup_results.groups, self.dup_rule);
-            if ui
-                .add_enabled(
-                    !busy && !safe_plan.is_empty(),
-                    egui::Button::new(format!("Autolimpiar ({} grupos)", safe_plan.len()))
-                        .fill(pal.tag_ok_bg)
-                        .stroke(Stroke::new(1.0_f32, pal.tag_ok)),
-                )
-                .clicked()
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                &format!("Autolimpiar ({} grupos)", safe_plan.len()),
+                Some(IconId::Quarantine),
+                ActionRole::Move,
+                !busy && !safe_plan.is_empty(),
+            )
+            .clicked()
             {
                 let plan_own = safe_plan;
                 self.start_task("Moviendo duplicados seguros a Cuarentena...", move |ctrl, tx| {
@@ -724,11 +953,20 @@ impl StorageViewState {
                                     format!("Asegurando duplicados ({done}/{tot})..."),
                                 )));
                             };
-                            let res = quarantine_duplicates_plan(&plan_own, &vault, Some(&flag), Some(&cb));
+                            let res = quarantine_duplicates_plan(
+                                &plan_own,
+                                &vault,
+                                Some(&flag),
+                                Some(&cb),
+                            );
                             log_audit_action(
                                 "Depuracion",
                                 "quarantine_duplicates",
-                                &format!("{} copias a Cuarentena ({})", res.moved, format_bytes(res.freed_bytes)),
+                                &format!(
+                                    "{} copias a Cuarentena ({})",
+                                    res.moved,
+                                    format_bytes(res.freed_bytes)
+                                ),
                                 res.freed_bytes,
                             );
                             format!(
@@ -750,53 +988,69 @@ impl StorageViewState {
         ui.add_space(6.0);
 
         ui.columns(2, |cols| {
-            // Columna izquierda: lista de grupos
-            egui::Frame::none()
-                .fill(pal.bg_table)
-                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-                .inner_margin(egui::Margin::same(8.0))
-                .show(&mut cols[0], |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("dup_groups_scroll")
-                        .show(ui, |ui| {
-                            if self.dup_results.groups.is_empty() {
-                                ui.label(
-                                    egui::RichText::new("Sin grupos duplicados cargados.")
-                                        .color(pal.text_muted),
-                                );
-                                return;
-                            }
-                            for (idx, g) in self.dup_results.groups.iter().enumerate() {
-                                let sel = self.dup_selected_group == Some(idx);
-                                let fname = g
-                                    .paths
-                                    .first()
-                                    .and_then(|p| p.file_name())
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("archivo");
-                                let row_lbl = format!(
-                                    "{} ({} copias | {} desp.)",
-                                    fname,
-                                    g.paths.len(),
-                                    format_bytes(g.wasted_bytes)
-                                );
-                                ui.horizontal(|ui| {
-                                    if !g.protected_reason.is_empty() {
-                                        draw_status_tag(ui, "PROTEGIDO", TagTone::Warn, pal);
-                                    }
-                                    if ui.selectable_label(sel, row_lbl).clicked() {
-                                        self.dup_selected_group = Some(idx);
-                                        self.dup_keep_path = g.paths.first().cloned();
-                                        self.preview.set_path(ctx, g.paths.first().cloned());
-                                    }
-                                });
-                            }
-                        });
-                });
+            let dup_rows: Vec<TableRow> = self
+                .dup_results
+                .groups
+                .iter()
+                .enumerate()
+                .map(|(idx, g)| {
+                    let fname = g
+                        .paths
+                        .first()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("archivo");
+                    let (st_lbl, st_col) = if g.protected_reason.is_empty() {
+                        ("SEGURO", pal.tag_ok)
+                    } else {
+                        ("PROTEGIDO", pal.tag_warn)
+                    };
+                    TableRow {
+                        id: idx,
+                        cells: vec![
+                            TableCell::mono(g.paths.len().to_string()),
+                            TableCell::mono(format_bytes(g.size_bytes))
+                                .with_color(pal.text_secondary),
+                            TableCell::mono(format_bytes(g.wasted_bytes))
+                                .with_color(pal.tag_warn),
+                            TableCell::text(fname).with_tooltip(
+                                g.paths
+                                    .iter()
+                                    .map(|p| p.display().to_string())
+                                    .collect::<Vec<_>>()
+                                    .join("\n"),
+                            ),
+                            TableCell::mono(st_lbl).with_color(st_col),
+                        ],
+                    }
+                })
+                .collect();
 
-            // Columna derecha: copias del grupo + hardlink + vista previa
+            let out = draw_data_table(
+                &mut cols[0],
+                "storage_dup_groups_table",
+                pal,
+                DUP_COLUMNS,
+                &dup_rows,
+                &mut self.dup_table,
+                240.0,
+                None,
+                "Pulsa 'Buscar Duplicados' para escanear copias identicas con BLAKE3.",
+                |_, _| {},
+            );
+            if let Some(row_id) = out.clicked_row {
+                if let Some(g) = self.dup_results.groups.get(row_id) {
+                    self.dup_selected_group = Some(row_id);
+                    self.dup_keep_path = g.paths.first().cloned();
+                    self.preview.set_path(ctx, g.paths.first().cloned());
+                }
+            }
+
             let Some(g_idx) = self.dup_selected_group else {
-                cols[1].label(egui::RichText::new("Selecciona un grupo para ver sus copias.").color(pal.text_muted));
+                cols[1].label(
+                    egui::RichText::new("Selecciona un grupo para ver sus copias.")
+                        .color(pal.text_muted),
+                );
                 return;
             };
             let Some(group) = self.dup_results.groups.get(g_idx).cloned() else {
@@ -813,6 +1067,7 @@ impl StorageViewState {
                     .fill(pal.bg_glass)
                     .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                     .inner_margin(egui::Margin::same(8.0))
+                    .rounding(Rounding::ZERO)
                     .show(ui, |ui| {
                         if !group.protected_reason.is_empty() {
                             draw_status_tag(ui, &group.protected_reason, TagTone::Warn, pal);
@@ -844,9 +1099,16 @@ impl StorageViewState {
                         let prot = !group.protected_reason.is_empty();
                         ui.horizontal(|ui| {
                             if let Some(keep_p) = keep.clone() {
-                                if ui
-                                    .add_enabled(!busy && !prot, egui::Button::new("Enlace duro NTFS"))
-                                    .clicked()
+                                if trodai_button(
+                                    ui,
+                                    icons,
+                                    pal,
+                                    "Hardlink NTFS",
+                                    None,
+                                    ActionRole::Move,
+                                    !busy && !prot,
+                                )
+                                .clicked()
                                 {
                                     let grp = group.clone();
                                     let keep_hl = keep_p.clone();
@@ -863,9 +1125,16 @@ impl StorageViewState {
                                         });
                                     });
                                 }
-                                if ui
-                                    .add_enabled(!busy && !prot, egui::Button::new("Mover copias a Cuarentena"))
-                                    .clicked()
+                                if trodai_button(
+                                    ui,
+                                    icons,
+                                    pal,
+                                    "Cuarentena Copias",
+                                    Some(IconId::Quarantine),
+                                    ActionRole::Move,
+                                    !busy && !prot,
+                                )
+                                .clicked()
                                 {
                                     let rem: Vec<PathBuf> = group
                                         .paths
@@ -878,7 +1147,12 @@ impl StorageViewState {
                                         let flag = ctrl.clone_flag();
                                         let msg = match QuarantineVault::new(None) {
                                             Ok(vault) => {
-                                                let r = quarantine_duplicates_plan(&plan_one, &vault, Some(&flag), None);
+                                                let r = quarantine_duplicates_plan(
+                                                    &plan_one,
+                                                    &vault,
+                                                    Some(&flag),
+                                                    None,
+                                                );
                                                 format!(
                                                     "Grupo asegurado en Cuarentena: {} copias ({}).",
                                                     r.moved,
@@ -902,7 +1176,13 @@ impl StorageViewState {
         });
     }
 
-    fn ui_tree(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &TrodaiPalette) {
+    fn ui_tree(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        icons: &mut IconAtlas,
+        pal: &TrodaiPalette,
+    ) {
         let busy = self.is_busy();
         ui.horizontal_wrapped(|ui| {
             for (lbl, sub) in [
@@ -910,13 +1190,20 @@ impl StorageViewState {
                 ("Documentos", Some("Documents")),
                 ("Perfil", None),
             ] {
-                if ui.add_enabled(!busy, egui::Button::new(lbl)).clicked() {
+                if trodai_button(ui, icons, pal, lbl, None, ActionRole::Ghost, !busy).clicked() {
                     self.tree_root = default_user_folder(sub);
                 }
             }
-            if ui
-                .add_enabled(!busy, egui::Button::new("Elegir carpeta..."))
-                .clicked()
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Elegir Carpeta...",
+                Some(IconId::Folder),
+                ActionRole::Ghost,
+                !busy,
+            )
+            .clicked()
             {
                 if let Some(chosen) = pick_folder_dialog(
                     "Seleccionar carpeta para Mapa de Espacio",
@@ -925,43 +1212,24 @@ impl StorageViewState {
                     self.tree_root = chosen;
                 }
             }
-            if ui
-                .add_enabled(
-                    !busy,
-                    egui::Button::new("Analizar espacio")
-                        .fill(pal.bg_active)
-                        .stroke(Stroke::new(1.0_f32, pal.border_selected)),
-                )
-                .clicked()
-            {
-                let root = self.tree_root.clone();
-                self.start_task("Construyendo mapa jerarquico...", move |ctrl, tx| {
-                    let flag = ctrl.clone_flag();
-                    let cb = |pct: u8, msg: &str| {
-                        let _ = tx.send(StorageBgMsg::Progress(TaskProgress::new(pct, msg)));
-                    };
-                    let rep = analyze_storage_hierarchy(&root, 4, 80, 60, Some(&flag), Some(&cb));
-                    let _ = tx.send(StorageBgMsg::TreeAnalyzed(rep));
-                });
-            }
             ui.separator();
             for (sv, lbl) in [
                 (TreeSubView::Treemap, "Treemap"),
                 (TreeSubView::Formatos, "Formatos"),
-                (TreeSubView::TopPesados, "Top 100 pesados"),
+                (TreeSubView::TopPesados, "Top 100 Pesados"),
             ] {
-                let sel = self.tree_sub_view == sv;
-                if ui
-                    .add(
-                        egui::Button::new(lbl)
-                            .fill(if sel {
-                                pal.bg_active
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .stroke(Stroke::new(1.0_f32, pal.border_hairline)),
-                    )
-                    .clicked()
+                if trodai_button(
+                    ui,
+                    icons,
+                    pal,
+                    lbl,
+                    None,
+                    ActionRole::ModeTab {
+                        selected: self.tree_sub_view == sv,
+                    },
+                    true,
+                )
+                .clicked()
                 {
                     self.tree_sub_view = sv;
                 }
@@ -971,7 +1239,7 @@ impl StorageViewState {
 
         let Some(mut rep) = self.tree_report.take() else {
             ui.label(
-                egui::RichText::new("Pulsa 'Analizar espacio' para inspeccionar carpetas, formatos y los 100 archivos mas pesados.")
+                egui::RichText::new("Pulsa 'Analizar Espacio' para inspeccionar carpetas, formatos y los 100 archivos mas pesados.")
                     .color(pal.text_muted),
             );
             return;
@@ -984,24 +1252,36 @@ impl StorageViewState {
             }
             TreeSubView::Formatos => {
                 ui.columns(2, |cols| {
-                    egui::ScrollArea::vertical().id_salt("formats_scroll").show(
+                    let fmt_rows: Vec<TableRow> = rep
+                        .formats
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, fg)| TableRow {
+                            id: idx,
+                            cells: vec![
+                                TableCell::mono(&fg.extension),
+                                TableCell::text(&fg.category).with_color(pal.text_secondary),
+                                TableCell::mono(fg.file_count.to_string()),
+                                TableCell::mono(format_bytes(fg.total_bytes)),
+                            ],
+                        })
+                        .collect();
+                    let out = draw_data_table(
                         &mut cols[0],
-                        |ui| {
-                            for (idx, fg) in rep.formats.iter().enumerate() {
-                                let sel = self.tree_selected_format == Some(idx);
-                                let lbl = format!(
-                                    "{} [{}] | {} arch | {}",
-                                    fg.extension,
-                                    fg.category,
-                                    fg.file_count,
-                                    format_bytes(fg.total_bytes)
-                                );
-                                if ui.selectable_label(sel, lbl).clicked() {
-                                    self.tree_selected_format = Some(idx);
-                                }
-                            }
-                        },
+                        "storage_formats_table",
+                        pal,
+                        FORMAT_COLUMNS,
+                        &fmt_rows,
+                        &mut self.format_table,
+                        240.0,
+                        None,
+                        "Sin formatos analizados.",
+                        |_, _| {},
                     );
+                    if let Some(row_id) = out.clicked_row {
+                        self.tree_selected_format = Some(row_id);
+                    }
+
                     if let Some(fi) = self.tree_selected_format {
                         if let Some(fg) = rep.formats.get(fi) {
                             cols[1].vertical(|ui| {
@@ -1056,48 +1336,122 @@ impl StorageViewState {
             }
             TreeSubView::TopPesados => {
                 ui.columns(2, |cols| {
-                    egui::ScrollArea::vertical().id_salt("top100_scroll").show(
+                    let top_rows: Vec<TableRow> = rep
+                        .heaviest_files
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, item)| {
+                            let name = item
+                                .path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("archivo");
+                            let full = item.path.display().to_string();
+                            TableRow {
+                                id: idx,
+                                cells: vec![
+                                    TableCell::mono(format_bytes(item.size_bytes))
+                                        .with_color(pal.tag_warn),
+                                    TableCell::text(name).with_tooltip(full.clone()),
+                                    TableCell::mono(full.clone())
+                                        .with_color(pal.text_secondary)
+                                        .with_tooltip(full),
+                                ],
+                            }
+                        })
+                        .collect();
+
+                    let out = draw_data_table(
                         &mut cols[0],
-                        |ui| {
-                            for item in &rep.heaviest_files {
-                                ui.horizontal(|ui| {
-                                    if ui.button("Ver").clicked() {
-                                        self.preview.set_path(ctx, Some(item.path.clone()));
-                                    }
-                                    if ui.button("Cuarentena").clicked() {
-                                        if let Ok(vault) = QuarantineVault::new(None) {
-                                            let (ok, msg, _) = vault.quarantine_path(
-                                                &item.path,
-                                                "Mapa:Pesado",
-                                                false,
-                                                false,
-                                            );
-                                            self.status_banner = msg;
-                                            if ok {
-                                                moved_to_subtract.push(item.path.clone());
-                                                self.quarantine_loaded = false;
-                                            }
+                        "storage_top100_table",
+                        pal,
+                        TOP100_COLUMNS,
+                        &top_rows,
+                        &mut self.top100_table,
+                        240.0,
+                        None,
+                        "Sin archivos pesados registrados.",
+                        |menu_ui, row_id| {
+                            if let Some(item) = rep.heaviest_files.get(row_id) {
+                                if menu_ui.button("Ver en Explorador").clicked() {
+                                    let _ = reveal_in_explorer(&item.path);
+                                    menu_ui.close_menu();
+                                }
+                                if menu_ui.button("Enviar a Cuarentena").clicked() {
+                                    if let Ok(vault) = QuarantineVault::new(None) {
+                                        let (ok, msg, _) = vault.quarantine_path(
+                                            &item.path,
+                                            "Mapa:Pesado",
+                                            false,
+                                            false,
+                                        );
+                                        self.status_banner = msg;
+                                        if ok {
+                                            moved_to_subtract.push(item.path.clone());
+                                            self.quarantine_loaded = false;
                                         }
                                     }
-                                    let name = item
-                                        .path
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("archivo");
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} | {} | {}",
-                                            format_bytes(item.size_bytes),
-                                            name,
-                                            item.path.display()
-                                        ))
-                                        .font(FontId::monospace(10.5)),
-                                    );
-                                });
+                                    menu_ui.close_menu();
+                                }
                             }
                         },
                     );
-                    self.preview.ui(&mut cols[1], pal);
+                    if let Some(row_id) = out.clicked_row {
+                        if let Some(item) = rep.heaviest_files.get(row_id) {
+                            self.preview.set_path(ctx, Some(item.path.clone()));
+                        }
+                    }
+
+                    cols[1].vertical(|ui| {
+                        let sel_item = self
+                            .top100_table
+                            .selected_row
+                            .and_then(|id| rep.heaviest_files.get(id).cloned());
+                        if let Some(ref item) = sel_item {
+                            ui.horizontal(|ui| {
+                                if trodai_button(
+                                    ui,
+                                    icons,
+                                    pal,
+                                    "Ver en Explorador",
+                                    Some(IconId::Folder),
+                                    ActionRole::Ghost,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    let _ = reveal_in_explorer(&item.path);
+                                }
+                                if trodai_button(
+                                    ui,
+                                    icons,
+                                    pal,
+                                    "Mover a Cuarentena",
+                                    Some(IconId::Quarantine),
+                                    ActionRole::Move,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    if let Ok(vault) = QuarantineVault::new(None) {
+                                        let (ok, msg, _) = vault.quarantine_path(
+                                            &item.path,
+                                            "Mapa:Pesado",
+                                            false,
+                                            false,
+                                        );
+                                        self.status_banner = msg;
+                                        if ok {
+                                            moved_to_subtract.push(item.path.clone());
+                                            self.quarantine_loaded = false;
+                                        }
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+                        }
+                        self.preview.ui(ui, pal);
+                    });
                 });
             }
         }
@@ -1108,58 +1462,26 @@ impl StorageViewState {
         self.tree_report = Some(rep);
     }
 
-    fn ui_orphans(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &TrodaiPalette) {
+    fn ui_orphans(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        icons: &mut IconAtlas,
+        pal: &TrodaiPalette,
+    ) {
         let busy = self.is_busy();
+        let any_sel = self.orphan_selected.iter().any(|&v| v);
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(!busy, egui::Button::new("Perfil completo + AppData"))
-                .clicked()
-            {
-                self.orphan_custom_root = None;
-            }
-            if ui
-                .add_enabled(!busy, egui::Button::new("Elegir carpeta..."))
-                .clicked()
-            {
-                if let Some(p) = pick_folder_dialog("Seleccionar carpeta para Residuos", None) {
-                    self.orphan_custom_root = Some(p);
-                }
-            }
-            ui.label("Inactivos dias:");
-            ui.add(egui::DragValue::new(&mut self.orphan_stale_days).range(7..=365));
-            if ui
-                .add_enabled(
-                    !busy,
-                    egui::Button::new("Buscar residuos")
-                        .fill(pal.bg_active)
-                        .stroke(Stroke::new(1.0_f32, pal.border_selected)),
-                )
-                .clicked()
-            {
-                let custom = self.orphan_custom_root.clone().map(|p| vec![p]);
-                let days = self.orphan_stale_days;
-                self.start_task(
-                    "Buscando residuos y entornos inactivos...",
-                    move |ctrl, tx| {
-                        let flag = ctrl.clone_flag();
-                        let cb = |pct: u8, msg: &str| {
-                            let _ = tx.send(StorageBgMsg::Progress(TaskProgress::new(pct, msg)));
-                        };
-                        let items =
-                            scan_orphan_artifacts(custom.as_deref(), days, Some(&flag), Some(&cb));
-                        let _ = tx.send(StorageBgMsg::OrphansScanned(items));
-                    },
-                );
-            }
-            let any_sel = self.orphan_selected.iter().any(|&v| v);
-            if ui
-                .add_enabled(
-                    !busy && any_sel,
-                    egui::Button::new("Mover seleccionados a Cuarentena")
-                        .fill(pal.tag_ok_bg)
-                        .stroke(Stroke::new(1.0_f32, pal.tag_ok)),
-                )
-                .clicked()
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Enviar a Cuarentena",
+                Some(IconId::Quarantine),
+                ActionRole::Move,
+                !busy && any_sel,
+            )
+            .clicked()
             {
                 let chosen: Vec<OrphanCandidate> = self
                     .orphans
@@ -1195,99 +1517,120 @@ impl StorageViewState {
                     let _ = tx.send(StorageBgMsg::OrphansQuarantined(msg));
                 });
             }
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Perfil + AppData",
+                None,
+                ActionRole::Ghost,
+                !busy,
+            )
+            .clicked()
+            {
+                self.orphan_custom_root = None;
+            }
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Elegir Carpeta...",
+                Some(IconId::Folder),
+                ActionRole::Ghost,
+                !busy,
+            )
+            .clicked()
+            {
+                if let Some(p) = pick_folder_dialog("Seleccionar carpeta para Residuos", None) {
+                    self.orphan_custom_root = Some(p);
+                }
+            }
+            ui.label("Inactivos dias:");
+            ui.add(egui::DragValue::new(&mut self.orphan_stale_days).range(7..=365));
         });
         ui.add_space(6.0);
 
         ui.columns(2, |cols| {
-            egui::ScrollArea::vertical()
-                .id_salt("orphans_scroll")
-                .show(&mut cols[0], |ui| {
-                    if self.orphans.is_empty() {
-                        ui.label(
-                            egui::RichText::new("Sin residuos detectados todavia.")
-                                .color(pal.text_muted),
-                        );
-                        return;
+            let rows: Vec<TableRow> = self
+                .orphans
+                .iter()
+                .enumerate()
+                .map(|(idx, item)| {
+                    let checked = self.orphan_selected.get(idx).copied().unwrap_or(false);
+                    let col = match item.confidence.as_str() {
+                        "SEGURO" => pal.tag_ok,
+                        "EN_USO" => pal.tag_risk,
+                        _ => pal.tag_warn,
+                    };
+                    TableRow {
+                        id: idx,
+                        cells: vec![
+                            TableCell::checkbox(checked, ""),
+                            TableCell::text(&item.kind).with_color(pal.text_secondary),
+                            TableCell::mono(&item.confidence)
+                                .with_color(col)
+                                .with_bold(),
+                            TableCell::mono(format_bytes(item.size_bytes)),
+                            TableCell::mono(item.path.display().to_string())
+                                .with_tooltip(item.path.display().to_string()),
+                        ],
                     }
-                    for (idx, item) in self.orphans.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let can_select = item.confidence != "EN_USO";
-                            if let Some(chk) = self.orphan_selected.get_mut(idx) {
-                                ui.add_enabled(can_select, egui::Checkbox::new(chk, ""));
-                            }
-                            let tone = match item.confidence.as_str() {
-                                "SEGURO" => TagTone::Ok,
-                                "EN_USO" => TagTone::Risk,
-                                _ => TagTone::Warn,
-                            };
-                            draw_status_tag(ui, &item.confidence, tone, pal);
-                            if ui
-                                .selectable_label(
-                                    false,
-                                    format!(
-                                        "{} | {} | {}",
-                                        item.kind,
-                                        format_bytes(item.size_bytes),
-                                        item.path.display()
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                self.preview.set_path(ctx, Some(item.path.clone()));
-                            }
-                        });
+                })
+                .collect();
+
+            let out = draw_data_table(
+                &mut cols[0],
+                "storage_orphans_table",
+                pal,
+                ORPHAN_COLUMNS,
+                &rows,
+                &mut self.orphan_table,
+                240.0,
+                None,
+                "Sin residuos detectados todavia.",
+                |menu_ui, row_id| {
+                    if let Some(it) = self.orphans.get(row_id) {
+                        if menu_ui.button("Ver en Explorador").clicked() {
+                            let _ = reveal_in_explorer(&it.path);
+                            menu_ui.close_menu();
+                        }
                     }
-                });
+                },
+            );
+            if let Some(row_id) = out.toggled_checkbox_row {
+                if let Some(it) = self.orphans.get(row_id) {
+                    if it.confidence != "EN_USO" {
+                        if let Some(slot) = self.orphan_selected.get_mut(row_id) {
+                            *slot = !*slot;
+                        }
+                    }
+                }
+            }
+            if let Some(row_id) = out.clicked_row {
+                if let Some(it) = self.orphans.get(row_id) {
+                    self.preview.set_path(ctx, Some(it.path.clone()));
+                }
+            }
+
             self.preview.ui(&mut cols[1], pal);
         });
     }
 
-    fn ui_onedrive(&mut self, ui: &mut egui::Ui, pal: &TrodaiPalette) {
+    fn ui_onedrive(&mut self, ui: &mut egui::Ui, icons: &mut IconAtlas, pal: &TrodaiPalette) {
         let busy = self.is_busy();
+        let any_sel = self.onedrive_selected.iter().any(|&v| v);
+
         ui.horizontal_wrapped(|ui| {
-            ui.label("Min MB:");
-            ui.add(egui::DragValue::new(&mut self.onedrive_min_mb).range(1.0..=50_000.0));
-            ui.label("Dias sin uso:");
-            ui.add(egui::DragValue::new(&mut self.onedrive_days).range(1..=365));
-            ui.checkbox(&mut self.onedrive_protect_git, "Proteger repos .git / .venv");
-            if ui
-                .add_enabled(
-                    !busy,
-                    egui::Button::new("Escanear OneDrive local")
-                        .fill(pal.bg_active)
-                        .stroke(Stroke::new(1.0_f32, pal.border_selected)),
-                )
-                .clicked()
-            {
-                let min_mb = self.onedrive_min_mb;
-                let days = self.onedrive_days;
-                let prot_git = self.onedrive_protect_git;
-                self.start_task("Escaneando OneDrive local...", move |ctrl, tx| {
-                    let flag = ctrl.clone_flag();
-                    let cb = |pct: u8, msg: &str| {
-                        let _ = tx.send(StorageBgMsg::Progress(TaskProgress::new(pct, msg)));
-                    };
-                    let roots = discover_onedrive_roots();
-                    let items = scan_local_onedrive_candidates(
-                        Some(&roots),
-                        min_mb,
-                        days,
-                        prot_git,
-                        Some(&flag),
-                        Some(&cb),
-                    );
-                    let _ = tx.send(StorageBgMsg::OneDriveScanned { roots, items });
-                });
-            }
-            let any_sel = self.onedrive_selected.iter().any(|&v| v);
-            if ui
-                .add_enabled(
-                    !busy && any_sel,
-                    egui::Button::new("Liberar espacio local (+U -P)")
-                        .fill(pal.tag_ok_bg)
-                        .stroke(Stroke::new(1.0_f32, pal.tag_ok)),
-                )
-                .clicked()
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Liberar Espacio Local (+U -P)",
+                Some(IconId::Storage),
+                ActionRole::Move,
+                !busy && any_sel,
+            )
+            .clicked()
             {
                 let mut chosen = Vec::new();
                 let mut kept = Vec::new();
@@ -1307,7 +1650,11 @@ impl StorageViewState {
                     log_audit_action(
                         "OneDrive",
                         "dehydrate_onedrive",
-                        &format!("{} archivos solo en nube ({})", rep.dehydrated, format_bytes(rep.freed_bytes)),
+                        &format!(
+                            "{} archivos solo en nube ({})",
+                            rep.dehydrated,
+                            format_bytes(rep.freed_bytes)
+                        ),
                         rep.freed_bytes,
                     );
                     let _ = tx.send(StorageBgMsg::OneDriveDehydrated {
@@ -1321,50 +1668,121 @@ impl StorageViewState {
                     });
                 });
             }
+            ui.label("Min MB:");
+            ui.add(egui::DragValue::new(&mut self.onedrive_min_mb).range(1.0..=50_000.0));
+            ui.label("Dias sin uso:");
+            ui.add(egui::DragValue::new(&mut self.onedrive_days).range(1..=365));
+            ui.checkbox(&mut self.onedrive_protect_git, "Proteger .git / .venv");
         });
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new("Nota: OneDrive Local deshidrata archivos inactivos en SSD sin borrarlos de la nube. OneDrive Nube (Microsoft Graph OAuth) llegara en v1.1.")
-                .size(11.0)
-                .color(pal.text_muted),
-        );
         ui.add_space(6.0);
 
-        egui::ScrollArea::vertical()
-            .id_salt("onedrive_scroll")
-            .show(ui, |ui| {
-                if self.onedrive_items.is_empty() {
-                    ui.label(egui::RichText::new("Pulsa 'Escanear OneDrive local' para listar archivos pesados hidratados.").color(pal.text_muted));
-                    return;
+        let rows: Vec<TableRow> = self
+            .onedrive_items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let checked = self.onedrive_selected.get(idx).copied().unwrap_or(false);
+                TableRow {
+                    id: idx,
+                    cells: vec![
+                        TableCell::checkbox(checked, ""),
+                        TableCell::text(&item.name).with_tooltip(&item.location),
+                        TableCell::text(&item.reason).with_color(pal.text_secondary),
+                        TableCell::mono(format_bytes(item.size_bytes)),
+                        TableCell::mono(&item.location)
+                            .with_color(pal.text_muted)
+                            .with_tooltip(&item.location),
+                    ],
                 }
-                for (idx, item) in self.onedrive_items.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        if let Some(chk) = self.onedrive_selected.get_mut(idx) {
-                            ui.checkbox(chk, "");
-                        }
-                        draw_status_tag(ui, &item.reason, TagTone::Neutral, pal);
-                        ui.label(
-                            egui::RichText::new(format!("{} | {}", format_bytes(item.size_bytes), item.location))
-                                .font(FontId::monospace(10.5)),
-                        );
-                    });
+            })
+            .collect();
+
+        let out = draw_data_table(
+            ui,
+            "storage_onedrive_table",
+            pal,
+            ONEDRIVE_COLUMNS,
+            &rows,
+            &mut self.onedrive_table,
+            240.0,
+            None,
+            "Pulsa 'Escanear OneDrive' para listar archivos pesados hidratados.",
+            |menu_ui, row_id| {
+                if let Some(it) = self.onedrive_items.get(row_id) {
+                    if menu_ui.button("Ver en Explorador").clicked() {
+                        let _ = reveal_in_explorer(&it.local_path);
+                        menu_ui.close_menu();
+                    }
                 }
-            });
+            },
+        );
+        if let Some(row_id) = out.toggled_checkbox_row {
+            if let Some(slot) = self.onedrive_selected.get_mut(row_id) {
+                *slot = !*slot;
+            }
+        }
     }
 
-    fn ui_quarantine(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &TrodaiPalette) {
+    fn ui_quarantine(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        icons: &mut IconAtlas,
+        pal: &TrodaiPalette,
+    ) {
         if !self.quarantine_loaded {
             self.reload_quarantine_ro();
         }
         let total_bytes: u64 = self.quarantine_items.iter().map(|r| r.size_bytes).sum();
+        let needle = self.quarantine_filter.trim().to_ascii_lowercase();
+        let filtered_indices: Vec<usize> = self
+            .quarantine_items
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                needle.is_empty()
+                    || r.original_path.to_ascii_lowercase().contains(&needle)
+                    || r.category.to_ascii_lowercase().contains(&needle)
+            })
+            .map(|(i, _)| i)
+            .collect();
+
+        let selected_rec = self
+            .quarantine_table
+            .selected_row
+            .and_then(|id| self.quarantine_items.get(id).cloned());
 
         ui.horizontal_wrapped(|ui| {
-            ui.label("Buscar:");
-            ui.add(egui::TextEdit::singleline(&mut self.quarantine_filter).desired_width(220.0));
-            if ui.button("Actualizar").clicked() {
-                self.reload_quarantine_ro();
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Restaurar Seleccionado",
+                Some(IconId::Check),
+                ActionRole::Restore,
+                selected_rec.is_some(),
+            )
+            .clicked()
+            {
+                if let Some(ref rec) = selected_rec {
+                    if let Ok(vault) = QuarantineVault::new(None) {
+                        let (_, msg) = vault.restore_item(&rec.item_id);
+                        self.status_banner = msg;
+                        self.reload_quarantine_ro();
+                    }
+                }
             }
-            if ui.button("Purgar basura >30d").clicked() {
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Purgar Basura >30d",
+                None,
+                ActionRole::Ghost,
+                !self.quarantine_items.is_empty(),
+            )
+            .clicked()
+            {
                 if let Ok(vault) = QuarantineVault::new(None) {
                     let (purged, freed) = vault.purge_expired_items(30, true);
                     self.status_banner = format!(
@@ -1374,20 +1792,27 @@ impl StorageViewState {
                     self.reload_quarantine_ro();
                 }
             }
-            if ui
-                .add_enabled(
-                    !self.quarantine_items.is_empty(),
-                    egui::Button::new("Vaciar boveda")
-                        .fill(pal.tag_risk_bg)
-                        .stroke(Stroke::new(1.0_f32, pal.tag_risk)),
-                )
-                .clicked()
+            if trodai_button(
+                ui,
+                icons,
+                pal,
+                "Vaciar Boveda",
+                Some(IconId::Close),
+                ActionRole::Risk,
+                !self.quarantine_items.is_empty(),
+            )
+            .clicked()
             {
                 self.confirm_modal = Some(ConfirmAction::EmptyQuarantineVault {
                     count: self.quarantine_items.len(),
                     total_bytes,
                 });
             }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.quarantine_filter)
+                    .desired_width(200.0)
+                    .hint_text("Buscar en Cuarentena..."),
+            );
             ui.label(
                 egui::RichText::new(format!(
                     "{} elementos | {} en boveda",
@@ -1400,62 +1825,68 @@ impl StorageViewState {
         });
         ui.add_space(6.0);
 
-        let needle = self.quarantine_filter.trim().to_ascii_lowercase();
-        let filtered: Vec<QuarantineRecord> = self
-            .quarantine_items
-            .iter()
-            .filter(|r| {
-                needle.is_empty()
-                    || r.original_path.to_ascii_lowercase().contains(&needle)
-                    || r.category.to_ascii_lowercase().contains(&needle)
-            })
-            .cloned()
-            .collect();
-
         ui.columns(2, |cols| {
-            egui::ScrollArea::vertical()
-                .id_salt("quarantine_scroll")
-                .show(&mut cols[0], |ui| {
-                    if filtered.is_empty() {
-                        ui.label(
-                            egui::RichText::new("Boveda de Cuarentena vacia.")
-                                .color(pal.text_muted),
-                        );
-                        return;
+            let rows: Vec<TableRow> = filtered_indices
+                .iter()
+                .map(|&idx| {
+                    let rec = &self.quarantine_items[idx];
+                    TableRow {
+                        id: idx,
+                        cells: vec![
+                            TableCell::mono(&rec.quarantined_at).with_color(pal.text_muted),
+                            TableCell::text(&rec.category).with_color(pal.text_secondary),
+                            TableCell::mono(format_bytes(rec.size_bytes)),
+                            TableCell::mono(&rec.original_path).with_tooltip(&rec.original_path),
+                        ],
                     }
-                    for rec in filtered {
-                        ui.horizontal(|ui| {
-                            draw_status_tag(ui, &rec.category, TagTone::Neutral, pal);
-                            if ui.button("Restaurar").clicked() {
-                                if let Ok(vault) = QuarantineVault::new(None) {
-                                    let (_, msg) = vault.restore_item(&rec.item_id);
-                                    self.status_banner = msg;
-                                    self.reload_quarantine_ro();
-                                }
-                            }
-                            if ui.button("Eliminar").clicked() {
-                                self.confirm_modal = Some(ConfirmAction::DeleteQuarantineItem {
-                                    item_id: rec.item_id.clone(),
-                                    name: rec.original_path.clone(),
-                                });
-                            }
-                            if ui
-                                .selectable_label(
-                                    false,
-                                    format!(
-                                        "{} | {}",
-                                        format_bytes(rec.size_bytes),
-                                        rec.original_path
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                self.preview
-                                    .set_path(ctx, Some(PathBuf::from(&rec.vault_path)));
-                            }
-                        });
+                })
+                .collect();
+
+            let mut restore_id: Option<String> = None;
+            let mut delete_rec: Option<QuarantineRecord> = None;
+            let out = draw_data_table(
+                &mut cols[0],
+                "storage_quarantine_table",
+                pal,
+                QUARANTINE_COLUMNS,
+                &rows,
+                &mut self.quarantine_table,
+                240.0,
+                None,
+                "Boveda de Cuarentena vacia.",
+                |menu_ui, row_id| {
+                    if let Some(rec) = self.quarantine_items.get(row_id).cloned() {
+                        if menu_ui.button("Restaurar al origen").clicked() {
+                            restore_id = Some(rec.item_id.clone());
+                            menu_ui.close_menu();
+                        }
+                        if menu_ui.button("Eliminar definitivamente...").clicked() {
+                            delete_rec = Some(rec);
+                            menu_ui.close_menu();
+                        }
                     }
+                },
+            );
+            if let Some(row_id) = out.clicked_row {
+                if let Some(rec) = self.quarantine_items.get(row_id) {
+                    self.preview
+                        .set_path(ctx, Some(PathBuf::from(&rec.vault_path)));
+                }
+            }
+            if let Some(id) = restore_id {
+                if let Ok(vault) = QuarantineVault::new(None) {
+                    let (_, msg) = vault.restore_item(&id);
+                    self.status_banner = msg;
+                    self.reload_quarantine_ro();
+                }
+            }
+            if let Some(rec) = delete_rec {
+                self.confirm_modal = Some(ConfirmAction::DeleteQuarantineItem {
+                    item_id: rec.item_id,
+                    name: rec.original_path,
                 });
+            }
+
             self.preview.ui(&mut cols[1], pal);
         });
     }
@@ -1486,9 +1917,13 @@ impl StorageViewState {
                 ui.horizontal(|ui| {
                     if ui
                         .add(
-                            egui::Button::new("Eliminar definitivamente")
-                                .fill(pal.tag_risk_bg)
-                                .stroke(Stroke::new(1.0_f32, pal.tag_risk)),
+                            egui::Button::new(
+                                egui::RichText::new("Eliminar definitivamente")
+                                    .color(pal.tag_risk),
+                            )
+                            .fill(pal.tag_risk_bg)
+                            .stroke(Stroke::new(1.0_f32, pal.tag_risk_bd))
+                            .rounding(Rounding::ZERO),
                         )
                         .clicked()
                     {

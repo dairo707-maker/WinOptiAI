@@ -445,3 +445,145 @@ fn draw_ring(painter: &egui::Painter, center: Pos2, radius: f32, frac: f32, stro
         prev = pt;
     }
 }
+
+/// Grafica escalonada de espacio liberado acumulado desde `audit.jsonl`.
+pub fn draw_freed_space_chart(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    events: &[AuditEvent],
+    now_ts: i64,
+    pal: &TrodaiPalette,
+) {
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, pal.bg_table);
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, pal.border_hairline));
+
+    let mut freed_events: Vec<&AuditEvent> = events.iter().filter(|e| e.freed_mb > 0.0).collect();
+    freed_events.sort_by(|a, b| a.ts.total_cmp(&b.ts));
+
+    let left = rect.left() + 62.0;
+    let right = rect.right() - 14.0;
+    let top = rect.top() + 12.0;
+    let bottom = rect.bottom() - 24.0;
+    let plot = Rect::from_min_max(
+        Pos2::new(left, top),
+        Pos2::new(right.max(left + 30.0), bottom.max(top + 30.0)),
+    );
+
+    let grid_col = Color32::from_rgba_unmultiplied(
+        pal.text_muted.r(),
+        pal.text_muted.g(),
+        pal.text_muted.b(),
+        55,
+    );
+    painter.rect_stroke(plot, 0.0, Stroke::new(1.0_f32, grid_col));
+
+    if freed_events.is_empty() {
+        painter.text(
+            plot.center(),
+            Align2::CENTER_CENTER,
+            "Sin eventos de liberacion de espacio registrados en el periodo.",
+            FontId::proportional(12.0),
+            pal.text_muted,
+        );
+        return;
+    }
+
+    let total_mb: f64 = freed_events.iter().map(|e| e.freed_mb).sum();
+    let max_mb = (total_mb * 1.15).max(10.0);
+
+    for frac in [0.0_f32, 0.5, 1.0] {
+        let y = plot.bottom() - frac * plot.height();
+        if frac > 0.0 && frac < 1.0 {
+            painter.line_segment(
+                [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
+                Stroke::new(1.0_f32, grid_col),
+            );
+        }
+        let val = max_mb * frac as f64;
+        let lbl = if val >= 1024.0 {
+            format!("{:.1} GB", val / 1024.0)
+        } else {
+            format!("{val:.0} MB")
+        };
+        painter.text(
+            Pos2::new(plot.left() - 6.0, y),
+            Align2::RIGHT_CENTER,
+            lbl,
+            FontId::monospace(9.5),
+            pal.text_muted,
+        );
+    }
+
+    let min_ts = freed_events
+        .first()
+        .map(|e| e.ts)
+        .unwrap_or(now_ts as f64 - 86400.0);
+    let span = ((now_ts as f64) - min_ts).max(3600.0);
+    let x_for = |ts: f64| -> f32 {
+        let f = ((ts - min_ts) / span).clamp(0.0, 1.0) as f32;
+        plot.left() + f * plot.width()
+    };
+
+    let mut acc = 0.0_f64;
+    let mut prev_x = plot.left();
+    let mut prev_y = plot.bottom();
+    let area_fill =
+        Color32::from_rgba_unmultiplied(pal.tag_ok.r(), pal.tag_ok.g(), pal.tag_ok.b(), 45);
+    for ev in &freed_events {
+        let x = x_for(ev.ts);
+        if x > prev_x {
+            let fill_r = Rect::from_min_max(Pos2::new(prev_x, prev_y), Pos2::new(x, plot.bottom()));
+            painter.rect_filled(fill_r, 0.0, area_fill);
+            painter.line_segment(
+                [Pos2::new(prev_x, prev_y), Pos2::new(x, prev_y)],
+                Stroke::new(1.6_f32, pal.tag_ok),
+            );
+        }
+        acc += ev.freed_mb;
+        let ny = plot.bottom() - ((acc / max_mb).clamp(0.0, 1.0) as f32) * plot.height();
+        painter.line_segment(
+            [Pos2::new(x, prev_y), Pos2::new(x, ny)],
+            Stroke::new(1.6_f32, pal.tag_ok),
+        );
+        prev_x = x;
+        prev_y = ny;
+    }
+    if plot.right() > prev_x {
+        let fill_r = Rect::from_min_max(
+            Pos2::new(prev_x, prev_y),
+            Pos2::new(plot.right(), plot.bottom()),
+        );
+        painter.rect_filled(fill_r, 0.0, area_fill);
+        painter.line_segment(
+            [Pos2::new(prev_x, prev_y), Pos2::new(plot.right(), prev_y)],
+            Stroke::new(1.6_f32, pal.tag_ok),
+        );
+    }
+
+    painter.text(
+        Pos2::new(plot.left() + 8.0, plot.top() + 5.0),
+        Align2::LEFT_TOP,
+        format!(
+            "Acumulado liberado: {:.1} MB ({} eventos)",
+            total_mb,
+            freed_events.len()
+        ),
+        FontId::monospace(10.5),
+        pal.text_primary,
+    );
+    painter.text(
+        Pos2::new(plot.left(), plot.bottom() + 9.0),
+        Align2::LEFT_CENTER,
+        format_axis_ts(min_ts as i64, span as i64),
+        FontId::monospace(9.5),
+        pal.text_muted,
+    );
+    painter.text(
+        Pos2::new(plot.right(), plot.bottom() + 9.0),
+        Align2::RIGHT_CENTER,
+        "ahora",
+        FontId::monospace(9.5),
+        pal.text_muted,
+    );
+}

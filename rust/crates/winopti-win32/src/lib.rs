@@ -27,12 +27,12 @@ pub use registry::{
     RegRawVal, RegVal,
 };
 pub use shell::{
-    launch_installer_visible, open_uri_or_tool, open_with_default_app, pick_folder_dialog,
-    reveal_in_explorer, run_elevated_command, set_app_user_model_id,
+    extract_file_icon_rgba, launch_installer_visible, open_uri_or_tool, open_with_default_app,
+    pick_folder_dialog, reveal_in_explorer, run_elevated_command, set_app_user_model_id,
 };
 pub use single_instance::SingleInstanceGuard;
 pub use system::{
     apply_window_theme, apply_window_theme_for_current_thread, disk_usage_gb, get_memory_snapshot,
     is_battery_saver_active, is_user_admin, windows_animations_enabled, MemorySnapshot,
 };
-pub use tray::{SystemTrayHandle, TrayCommand};
+pub use tray::{notify_existing_instance, SystemTrayHandle, TrayCommand, TrayMenuState};

@@ -1,17 +1,24 @@
+use std::ffi::c_void;
+use std::mem::size_of;
 use std::path::{Path, PathBuf};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+};
+use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SHGetFileInfoW,
     SetCurrentProcessExplicitAppUserModelID, ShellExecuteW, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
-    FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    FOS_PICKFOLDERS, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SIGDN_FILESYSPATH,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO, SW_SHOWNORMAL};
 
 use crate::fs::{is_local_disk_path, to_wide_null};
 
@@ -210,6 +217,143 @@ pub fn launch_installer_visible(setup_path: &Path, args: &str, work_dir: &Path) 
     (res.0 as usize) > 32
 }
 
+/// Extrae el icono local de un ejecutable o archivo `.ico` en formato RGBA8888 (solo disco local).
+pub fn extract_file_icon_rgba(path: &str, large: bool) -> Option<(Vec<u8>, u32, u32)> {
+    let clean = path.trim().trim_matches('"');
+    if clean.is_empty() || !is_local_disk_path(clean) {
+        return None;
+    }
+    let clean_path = Path::new(clean);
+    if !clean_path.is_file() {
+        return None;
+    }
+    let wide = to_wide_null(clean);
+    let mut shfi = SHFILEINFOW::default();
+    let flags = SHGFI_ICON
+        | if large {
+            SHGFI_LARGEICON
+        } else {
+            SHGFI_SMALLICON
+        };
+    let ok = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut shfi),
+            size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
+    };
+    if ok == 0 || shfi.hIcon.0.is_null() {
+        return None;
+    }
+    let hicon = shfi.hIcon;
+    let rgba = hicon_to_rgba(hicon);
+    unsafe {
+        let _ = DestroyIcon(hicon);
+    }
+    rgba
+}
+
+fn hicon_to_rgba(
+    hicon: windows::Win32::UI::WindowsAndMessaging::HICON,
+) -> Option<(Vec<u8>, u32, u32)> {
+    let mut info = ICONINFO::default();
+    if unsafe { GetIconInfo(hicon, &mut info) }.is_err() {
+        return None;
+    }
+    let color_bmp = info.hbmColor;
+    let mask_bmp = info.hbmMask;
+    let res = (|| -> Option<(Vec<u8>, u32, u32)> {
+        if color_bmp.0.is_null() {
+            return None;
+        }
+        let mut bmp = BITMAP::default();
+        if unsafe {
+            GetObjectW(
+                color_bmp,
+                size_of::<BITMAP>() as i32,
+                Some(&mut bmp as *mut _ as *mut c_void),
+            )
+        } == 0
+        {
+            return None;
+        }
+        let w = u32::try_from(bmp.bmWidth).ok()?;
+        let h = u32::try_from(bmp.bmHeight.abs()).ok()?;
+        if w == 0 || h == 0 || w > 256 || h > 256 {
+            return None;
+        }
+        let hdc = unsafe { CreateCompatibleDC(None) };
+        if hdc.0.is_null() {
+            return None;
+        }
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32), // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
+        let scan = unsafe {
+            GetDIBits(
+                hdc,
+                color_bmp,
+                0,
+                h,
+                Some(bgra.as_mut_ptr() as *mut c_void),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        };
+        unsafe {
+            let _ = DeleteDC(hdc);
+        }
+        if scan == 0 {
+            return None;
+        }
+        let mut any_alpha = false;
+        let mut rgba = vec![0u8; bgra.len()];
+        for (dst, src) in rgba
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(bgra.as_chunks::<4>().0.iter())
+        {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = src[3];
+            if src[3] != 0 {
+                any_alpha = true;
+            }
+        }
+        if !any_alpha {
+            for px in rgba.as_chunks_mut::<4>().0.iter_mut() {
+                if px[0] != 0 || px[1] != 0 || px[2] != 0 {
+                    px[3] = 255;
+                }
+            }
+        }
+        Some((rgba, w, h))
+    })();
+    unsafe {
+        if !color_bmp.0.is_null() {
+            let _ = DeleteObject(color_bmp);
+        }
+        if !mask_bmp.0.is_null() {
+            let _ = DeleteObject(mask_bmp);
+        }
+    }
+    res
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +373,11 @@ mod tests {
             "",
             Path::new(r"C:\Windows\System32"),
         ));
+        assert!(extract_file_icon_rgba(r"\\servidor\compartido\app.exe", false).is_none());
+        assert!(extract_file_icon_rgba(r"C:\no_existe_winopti_123.exe", false).is_none());
+        let np = extract_file_icon_rgba(r"C:\Windows\notepad.exe", false);
+        assert!(np.is_some());
+        let (px, w, h) = np.unwrap();
+        assert_eq!(px.len(), (w as usize) * (h as usize) * 4);
     }
 }
