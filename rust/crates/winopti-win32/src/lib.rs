@@ -2,6 +2,8 @@
 //! Mantiene las mismas reglas de seguridad de `win32_bridge.py` (v0.6.10).
 
 pub mod fs;
+pub mod pdh;
+pub mod process;
 pub mod registry;
 pub mod shell;
 pub mod single_instance;
@@ -12,6 +14,11 @@ pub use fs::{
     dehydrate_onedrive_file, file_volume_and_index, get_file_attributes, get_locking_processes,
     is_cloud_only_file, is_local_disk_path, is_reparse_or_system_file, LockingProcess,
     CLOUD_ONLY_DIR_MASK, CLOUD_ONLY_MASK,
+};
+pub use pdh::{read_performance_info, PdhReader, PdhSnapshot, PerformanceInfoSnapshot};
+pub use process::{
+    get_foreground_pid, purge_standby_memory_list, set_focus_keep_awake, set_process_ecoqos,
+    terminate_process_pid, trim_process_working_set, visible_window_pids,
 };
 pub use registry::{
     read_onedrive_accounts, read_uninstall_program_tokens, OneDriveRegistryAccount,

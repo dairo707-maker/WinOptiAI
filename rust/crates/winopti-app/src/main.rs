@@ -5,6 +5,7 @@
 mod charts;
 mod motion;
 mod preview;
+mod processes_view;
 mod storage_view;
 mod theme;
 mod treemap;
@@ -16,13 +17,16 @@ use egui::{
     Align, Align2, Color32, FontId, Layout, Pos2, Rect, Rounding, Sense, Stroke, TextureHandle,
     Vec2,
 };
-use sysinfo::System;
 
 use winopti_core::metrics_history::{
     epoch_now, load_audit_events, AuditEvent, MetricSample, MetricsStore, RANGE_24H, RANGE_7D,
 };
 use winopti_core::safety_guard::default_app_data_dir;
 use winopti_core::sre_policy::{AuditRecord, SREPolicyConfig, SREPolicyEngine};
+use winopti_process::telemetry::{
+    diagnose_bottleneck, BottleneckDiagnosis, BottleneckTone, LiveSystemTelemetry,
+    SustainedBottleneckMonitor, TelemetrySampler,
+};
 use winopti_win32::{
     apply_window_theme_for_current_thread, disk_usage_gb, get_memory_snapshot, is_user_admin,
     MemorySnapshot,
@@ -30,6 +34,7 @@ use winopti_win32::{
 
 use crate::charts::{draw_system_gauges, draw_time_series_chart, GaugeItem, TimeSeriesChartArgs};
 use crate::motion::{draw_polygonal_mesh, MotionPerformanceGuard};
+use crate::processes_view::ProcessesViewState;
 use crate::storage_view::StorageViewState;
 use crate::theme::{
     apply_trodai_style, draw_status_tag, get_palette, install_embedded_fonts, rasterize_svg,
@@ -72,7 +77,7 @@ impl NavTab {
 
     fn milestone(self) -> &'static str {
         match self {
-            NavTab::Resumen => "M1 (En vivo - solo lectura)",
+            NavTab::Resumen => "M3 (En vivo - solo lectura)",
             NavTab::Almacenamiento => "M2: Limpieza, BLAKE3, Treemap y Cuarentena",
             NavTab::Procesos => "M3: Telemetria PDH, AI Boost y Modo Enfoque",
             NavTab::TermicaBios => "M4: Perfiles powercfg, S.M.A.R.T. y BIOS",
@@ -99,11 +104,13 @@ struct WinOptiRustApp {
     chart_range: i64,
     secondary_io: bool,
 
-    sys: System,
+    telemetry: TelemetrySampler,
+    live: LiveSystemTelemetry,
+    bottleneck_monitor: SustainedBottleneckMonitor,
+    sustained_alert: Option<BottleneckDiagnosis>,
     mem: MemorySnapshot,
     disk_free_gb: f64,
     disk_total_gb: f64,
-    cpu_pct: f32,
     samples: Vec<MetricSample>,
     events: Vec<AuditEvent>,
     audit_rows: Vec<AuditRecord>,
@@ -122,6 +129,7 @@ struct WinOptiRustApp {
     brand_tex_light: Option<TextureHandle>,
     textures_loaded: bool,
     storage: StorageViewState,
+    processes: ProcessesViewState,
 }
 
 impl WinOptiRustApp {
@@ -133,8 +141,8 @@ impl WinOptiRustApp {
         let pal = get_palette(dark_mode);
         apply_trodai_style(&cc.egui_ctx, &pal);
 
-        let mut sys = System::new();
-        sys.refresh_cpu_usage();
+        let mut telemetry = TelemetrySampler::new();
+        let live = telemetry.sample();
         let mem = get_memory_snapshot();
         let (disk_free_gb, disk_total_gb) = disk_usage_gb("C:\\").unwrap_or((0.0, 0.0));
 
@@ -147,11 +155,13 @@ impl WinOptiRustApp {
             monitor_tab: MonitorSubTab::Historial,
             chart_range: RANGE_24H,
             secondary_io: false,
-            sys,
+            telemetry,
+            live,
+            bottleneck_monitor: SustainedBottleneckMonitor::new(30.0, 600.0),
+            sustained_alert: None,
             mem,
             disk_free_gb,
             disk_total_gb,
-            cpu_pct: 0.0,
             samples: Vec::new(),
             events: Vec::new(),
             audit_rows: Vec::new(),
@@ -168,6 +178,7 @@ impl WinOptiRustApp {
             brand_tex_light: None,
             textures_loaded: false,
             storage: StorageViewState::default(),
+            processes: ProcessesViewState::default(),
         };
         app.reload_history_ro();
         app
@@ -198,8 +209,24 @@ impl WinOptiRustApp {
             self.disk_free_gb = f;
             self.disk_total_gb = t;
         }
-        self.sys.refresh_cpu_usage();
-        self.cpu_pct = self.sys.global_cpu_usage();
+        self.live = self.telemetry.sample();
+        let diag = diagnose_bottleneck(
+            &self.live,
+            self.mem.used_pct,
+            self.mem.free_gb,
+            self.config.ram_threshold_gb,
+        );
+        if let Some(alert) = self
+            .bottleneck_monitor
+            .feed(&diag, self.anim_start.elapsed().as_secs_f64())
+        {
+            self.sustained_alert = Some(alert);
+        } else if diag.tone != BottleneckTone::Risk {
+            self.sustained_alert = None;
+        }
+        if self.active_tab == NavTab::Procesos {
+            self.processes.refresh_processes();
+        }
         self.last_sample = Instant::now();
     }
 
@@ -245,8 +272,10 @@ impl eframe::App for WinOptiRustApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.ensure_textures(ctx);
         self.storage.poll_bg();
-        if self.storage.audit_dirty {
+        self.processes.poll_bg();
+        if self.storage.audit_dirty || self.processes.audit_dirty {
             self.storage.audit_dirty = false;
+            self.processes.audit_dirty = false;
             self.reload_history_ro();
         }
         if self.dwm_theme_applied != Some(self.dark_mode) {
@@ -268,7 +297,7 @@ impl eframe::App for WinOptiRustApp {
         };
         if animate {
             ctx.request_repaint_after(Duration::from_millis(33));
-        } else if self.storage.is_busy() {
+        } else if self.storage.is_busy() || self.processes.is_busy() {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else {
             ctx.request_repaint_after(Duration::from_secs(2));
@@ -481,26 +510,122 @@ impl eframe::App for WinOptiRustApp {
             .show(ctx, |ui| match self.active_tab {
                 NavTab::Resumen => self.ui_overview(ui, &pal),
                 NavTab::Almacenamiento => self.storage.ui(ctx, ui, &pal),
+                NavTab::Procesos => self.processes.ui(ctx, ui, &pal),
                 other => self.ui_placeholder(ui, other, &pal),
             });
     }
 }
 
+impl Drop for WinOptiRustApp {
+    fn drop(&mut self) {
+        self.processes.cleanup_on_exit();
+    }
+}
+
 impl WinOptiRustApp {
     fn ui_overview(&mut self, ui: &mut egui::Ui, pal: &TrodaiPalette) {
+        let diag = diagnose_bottleneck(
+            &self.live,
+            self.mem.used_pct,
+            self.mem.free_gb,
+            self.config.ram_threshold_gb,
+        );
+        let diag_tone = match diag.tone {
+            BottleneckTone::Ok => TagTone::Ok,
+            BottleneckTone::Warn => TagTone::Warn,
+            BottleneckTone::Risk => TagTone::Risk,
+        };
+
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new("Resumen del Sistema (Rust nativo)").size(19.0).strong().color(pal.text_primary));
+                ui.label(egui::RichText::new("Resumen del Sistema (Rust + PDH)").size(19.0).strong().color(pal.text_primary));
                 ui.label(
-                    egui::RichText::new("Telemetria en vivo e historial real desde %LOCALAPPDATA%\\WinOptiAI (sin modificar archivos)")
+                    egui::RichText::new("Telemetria PDH en vivo e historial real desde %LOCALAPPDATA%\\WinOptiAI (sin modificar archivos)")
                         .size(12.0)
                         .color(pal.text_secondary),
                 );
             });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !self.processes.is_busy(),
+                        egui::Button::new("AI Boost")
+                            .fill(pal.bg_active)
+                            .stroke(Stroke::new(1.0_f32, pal.border_selected))
+                            .rounding(Rounding::ZERO),
+                    )
+                    .clicked()
+                {
+                    self.processes.trigger_ai_boost();
+                }
+                let focus_lbl = if self.processes.focus_active() {
+                    "Salir Modo Enfoque"
+                } else {
+                    "Modo Enfoque"
+                };
+                if ui
+                    .add(
+                        egui::Button::new(focus_lbl)
+                            .fill(if self.processes.focus_active() {
+                                pal.tag_ok_bg
+                            } else {
+                                Color32::TRANSPARENT
+                            })
+                            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                            .rounding(Rounding::ZERO),
+                    )
+                    .clicked()
+                {
+                    self.processes.toggle_focus_mode();
+                }
+            });
         });
-        ui.add_space(10.0);
+        ui.add_space(6.0);
 
-        // Fila unica de 4 KPIs
+        // Franja de diagnostico automatico de cuellos de botella
+        egui::Frame::none()
+            .fill(pal.bg_glass)
+            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+            .inner_margin(egui::Margin::symmetric(10.0, 5.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    draw_status_tag(ui, diag.label, diag_tone, pal);
+                    ui.label(
+                        egui::RichText::new(&diag.detail)
+                            .size(11.5)
+                            .color(pal.text_primary),
+                    );
+                    if let Some(alert) = &self.sustained_alert {
+                        draw_status_tag(
+                            ui,
+                            &format!("SOSTENIDO >30s: {}", alert.label),
+                            TagTone::Risk,
+                            pal,
+                        );
+                    }
+                    if diag.action_tab == 2 || diag.action_tab == 3 {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let target_tab = if diag.action_tab == 3 {
+                                NavTab::TermicaBios
+                            } else {
+                                NavTab::Procesos
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(format!("Abrir {}", target_tab.title()))
+                                        .stroke(Stroke::new(1.0_f32, pal.border_hairline)),
+                                )
+                                .clicked()
+                            {
+                                self.active_tab = target_tab;
+                            }
+                        });
+                    }
+                });
+            });
+        ui.add_space(8.0);
+
+        // Fila unica de 4 KPIs con telemetria PDH
         let free_gb = self.mem.free_gb;
         let thr_gb = self.config.ram_threshold_gb;
         let ram_tone = if free_gb < thr_gb {
@@ -521,16 +646,17 @@ impl WinOptiRustApp {
         } else {
             0.0
         };
-        let disk_tone = if disk_pct >= 92.0 {
+        let disk_tone = if disk_pct >= 92.0 || self.live.disk_active_pct >= 90.0 {
             TagTone::Risk
-        } else if disk_pct >= 82.0 {
+        } else if disk_pct >= 82.0 || self.live.disk_active_pct >= 65.0 {
             TagTone::Warn
         } else {
             TagTone::Ok
         };
-        let cpu_tone = if self.cpu_pct >= 90.0 {
+        let cpu_pct = self.live.cpu_utility_pct as f32;
+        let cpu_tone = if cpu_pct >= 90.0 {
             TagTone::Risk
-        } else if self.cpu_pct >= 70.0 {
+        } else if cpu_pct >= 70.0 {
             TagTone::Warn
         } else {
             TagTone::Ok
@@ -542,8 +668,8 @@ impl WinOptiRustApp {
                 "MEMORIA RAM",
                 &format!("{:.2} GB libres", self.mem.free_gb),
                 &format!(
-                    "de {:.0} GB ({:.0}% uso)",
-                    self.mem.total_gb, self.mem.used_pct
+                    "de {:.0} GB | Commit {:.0}% ({:.1} GB)",
+                    self.mem.total_gb, self.live.commit_pct, self.live.commit_used_gb
                 ),
                 self.mem.used_pct as f32 / 100.0,
                 ram_tag,
@@ -552,40 +678,69 @@ impl WinOptiRustApp {
             );
             draw_kpi_card(
                 &mut cols[1],
-                "DISCO LOCAL C:",
+                "DISCO C: / E/S",
                 &format!("{:.1} GB libres", self.disk_free_gb),
                 &format!(
-                    "{used_disk:.0} / {:.0} GB ({disk_pct:.0}%)",
-                    self.disk_total_gb
+                    "Activo {:.0}% · L {:.1} / E {:.1} MB/s",
+                    self.live.disk_active_pct, self.live.disk_read_mb_s, self.live.disk_write_mb_s
                 ),
                 disk_pct as f32 / 100.0,
-                if disk_pct >= 92.0 { "LLENO" } else { "OK" },
+                if self.live.disk_active_pct >= 90.0 {
+                    "E/S ALTA"
+                } else if disk_pct >= 92.0 {
+                    "LLENO"
+                } else {
+                    "OK"
+                },
                 disk_tone,
                 pal,
             );
             draw_kpi_card(
                 &mut cols[2],
-                "PROCESADOR CPU",
-                &format!("{:.0}%", self.cpu_pct),
-                "Lectura nativa sysinfo/Win32",
-                self.cpu_pct / 100.0,
-                if self.cpu_pct >= 70.0 { "ALTA" } else { "OK" },
+                "CPU / GPU (PDH)",
+                &format!("{cpu_pct:.0}%"),
+                &format!(
+                    "{:.0} MHz · GPU {:.0}% ({:.0} MB)",
+                    self.live.cpu_freq_mhz, self.live.gpu_util_pct, self.live.gpu_vram_shared_mb
+                ),
+                cpu_pct / 100.0,
+                if cpu_pct >= 70.0 { "ALTA" } else { "OK" },
                 cpu_tone,
                 pal,
             );
             let sre_on = self.config.auto_ram_relief_enabled;
             draw_kpi_card(
                 &mut cols[3],
-                "GUARDIA SRE",
-                if sre_on { "Activo" } else { "Manual" },
+                "RED Y GUARDIA SRE",
                 &format!(
-                    "Umbral < {:.1} GB · {} h",
+                    "RX {:.2} / TX {:.2} MB/s",
+                    self.live.net_rx_mb_s, self.live.net_tx_mb_s
+                ),
+                &format!(
+                    "Umbral < {:.1} GB · {} h · {}",
                     self.config.ram_threshold_gb,
-                    self.config.hysteresis_seconds / 60
+                    self.config.hysteresis_seconds / 60,
+                    if self.processes.focus_active() {
+                        "Enfoque ON"
+                    } else if sre_on {
+                        "SRE Activo"
+                    } else {
+                        "Manual"
+                    }
                 ),
                 if sre_on { 1.0 } else { 0.0 },
-                if sre_on { "ON" } else { "PAUSA" },
-                if sre_on { TagTone::Ok } else { TagTone::Warn },
+                if self.processes.focus_active() {
+                    "ENFOQUE"
+                } else if sre_on {
+                    "ON"
+                } else {
+                    "PAUSA"
+                },
+                if sre_on || self.processes.focus_active() {
+                    TagTone::Ok
+                } else {
+                    TagTone::Warn
+                },
                 pal,
             );
         });
@@ -793,36 +948,30 @@ impl WinOptiRustApp {
                                     color: ram_tone.colors(pal).2,
                                 },
                                 GaugeItem {
-                                    label: "DISCO C:",
-                                    pct: disk_pct as f32,
-                                    value_text: format!("{disk_pct:.0}%"),
+                                    label: "DISCO E/S",
+                                    pct: self.live.disk_active_pct as f32,
+                                    value_text: format!("{:.0}%", self.live.disk_active_pct),
                                     detail: format!("{:.0} GB lib.", self.disk_free_gb),
                                     color: disk_tone.colors(pal).2,
                                 },
                                 GaugeItem {
                                     label: "CPU",
-                                    pct: self.cpu_pct,
-                                    value_text: format!("{:.0}%", self.cpu_pct),
-                                    detail: "En vivo".to_string(),
+                                    pct: cpu_pct,
+                                    value_text: format!("{cpu_pct:.0}%"),
+                                    detail: format!("{:.0} MHz", self.live.cpu_freq_mhz),
                                     color: cpu_tone.colors(pal).2,
                                 },
                                 GaugeItem {
-                                    label: "SRE",
-                                    pct: if self.config.auto_ram_relief_enabled {
-                                        100.0
-                                    } else {
-                                        0.0
-                                    },
-                                    value_text: if self.config.auto_ram_relief_enabled {
-                                        "ON".into()
-                                    } else {
-                                        "OFF".into()
-                                    },
-                                    detail: format!("{:.1} GB", self.config.ram_threshold_gb),
-                                    color: if self.config.auto_ram_relief_enabled {
-                                        pal.tag_ok
-                                    } else {
+                                    label: "COMMIT",
+                                    pct: self.live.commit_pct as f32,
+                                    value_text: format!("{:.0}%", self.live.commit_pct),
+                                    detail: format!("{} hnd", self.live.handles_count),
+                                    color: if self.live.commit_pct >= 88.0 {
+                                        pal.tag_risk
+                                    } else if self.live.commit_pct >= 75.0 {
                                         pal.tag_warn
+                                    } else {
+                                        pal.tag_ok
                                     },
                                 },
                             ];
@@ -961,6 +1110,8 @@ fn run_self_check() -> i32 {
     let policy = SREPolicyEngine::open_readonly(None);
     let mem = get_memory_snapshot();
     let disk = disk_usage_gb("C:\\").unwrap_or((0.0, 0.0));
+    let mut sampler = TelemetrySampler::new();
+    let live = sampler.sample();
     let db_path = app_dir.join("metrics.sqlite");
     let db_count = if db_path.exists() {
         MetricsStore::open_readonly(db_path)
@@ -973,13 +1124,15 @@ fn run_self_check() -> i32 {
     let audit_count = load_audit_events(&policy.audit_path, 0.0).len();
     let report = serde_json::json!({
         "status": "ok",
-        "runtime": "winoptiai-rust-m1",
+        "runtime": "winoptiai-rust-m3",
         "app_dir": app_dir.display().to_string(),
         "theme_mode": policy.config.theme_mode,
         "language": policy.config.language,
         "ram_threshold_gb": policy.config.ram_threshold_gb,
         "ram_free_gb": mem.free_gb,
         "ram_total_gb": mem.total_gb,
+        "commit_pct": live.commit_pct,
+        "pdh_ok": live.pdh_ok,
         "disk_c_free_gb": disk.0,
         "disk_c_total_gb": disk.1,
         "metrics_sqlite_rows": db_count,

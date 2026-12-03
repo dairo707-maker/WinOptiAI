@@ -4303,8 +4303,8 @@ dependencies = [
  "image",
  "resvg",
  "serde_json",
- "sysinfo",
  "winopti-core",
+ "winopti-process",
  "winopti-storage",
  "winopti-win32",
  "winresource",
@@ -4322,6 +4322,16 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
+ "winopti-win32",
+]
+
+[[package]]
+name = "winopti-process"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "sysinfo",
+ "tempfile",
+ "winopti-core",
  "winopti-win32",
 ]
 
