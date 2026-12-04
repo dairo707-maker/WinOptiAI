@@ -1,0 +1,11 @@
+Verificacion (04/12/2026, Claude Code):
+- Pruebas nuevas: crash_guard (7: formato y lectura de crash.log, marca de sesion, informe solo
+  tras un cierre anotado, anonimizado por palabra completa, limites de mailto y GitHub, codigos de
+  Windows en palabras, rotacion del log), winopti-win32::crash (modulo que contiene una direccion),
+  updater::auto_check_tests (2: cada 12 h y nunca si esta apagada; aviso una vez por version),
+  crash_report_dialog (1) y task_queue (un panic deja la vista libre y queda en take_failures).
+- Suite completa 131/131, clippy -D warnings sin advertencias y fmt sin cambios.
+- Orden en main(): instancia unica, aviso de la version Python y luego crash_guard::install y
+  begin_session (una segunda copia que se cierra enseguida no toca la marca).
+- Decisiones del propietario en la entrevista: "Registro y aviso" y "Sola cada 12 h".
+- Sin push.
