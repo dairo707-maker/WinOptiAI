@@ -61,8 +61,45 @@ pub fn split_https_url(url: &str) -> Option<(String, u16, String)> {
     Some((host.to_string(), port, path.to_string()))
 }
 
+/// Motivo en espanol de los errores de WinHTTP. Windows no los describe con el texto del sistema
+/// (estan en winhttp.dll) y el aviso quedaba vacio: "No se pudo conectar con GitHub: envio:".
+fn winhttp_reason(code: u32) -> Option<&'static str> {
+    Some(match code {
+        12002 => "se agotó el tiempo de espera",
+        12007 => "no se encontró el servidor; revise la conexión a internet",
+        12017 => "la operación se canceló",
+        12029 => "no se pudo conectar con el servidor; revise internet, el firewall o el antivirus",
+        12030 => "la conexión se cortó; puede ser la red, un firewall o el antivirus",
+        12031 => "el servidor reinició la conexión",
+        12152 => "el servidor envió una respuesta que no se entiende",
+        12175 => {
+            "falló la conexión segura; revise la fecha y la hora del equipo o la revisión HTTPS \
+             del antivirus"
+        }
+        12037 | 12038 | 12044 | 12045 | 12057 | 12169 | 12179 => {
+            "el certificado del servidor no es válido"
+        }
+        12166 | 12167 | 12178 | 12180 => "no se pudo usar la configuración de proxy del equipo",
+        _ => return None,
+    })
+}
+
+/// Paso que fallo, motivo y codigo de Windows (para buscarlo si hiciera falta).
 fn win_err(step: &str, e: windows::core::Error) -> String {
-    format!("{step}: {}", e.message().trim())
+    let hr = e.code().0 as u32;
+    // HRESULT_FROM_WIN32: 0x8007xxxx lleva el codigo de Windows en los 16 bits bajos.
+    let code = if hr & 0xFFFF_0000 == 0x8007_0000 {
+        hr & 0xFFFF
+    } else {
+        hr
+    };
+    let system_text = e.message();
+    let reason = match winhttp_reason(code) {
+        Some(r) => r.to_string(),
+        None if system_text.trim().is_empty() => "error de Windows".to_string(),
+        None => system_text.trim().to_string(),
+    };
+    format!("{step}: {reason} (código {code})")
 }
 
 fn query_number(request: *mut c_void, level: u32) -> Option<u32> {
@@ -109,7 +146,7 @@ where
     let host_w = to_wide_null(&host);
     let connect = HInternet(unsafe { WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0) });
     if connect.0.is_null() {
-        return Err(win_err("conexion", windows::core::Error::from_win32()));
+        return Err(win_err("conexión", windows::core::Error::from_win32()));
     }
     let path_w = to_wide_null(&path);
     let request = HInternet(unsafe {
@@ -124,7 +161,7 @@ where
         )
     });
     if request.0.is_null() {
-        return Err(win_err("peticion", windows::core::Error::from_win32()));
+        return Err(win_err("petición", windows::core::Error::from_win32()));
     }
     if let Some(accept) = opts.accept {
         let header: Vec<u16> = format!("Accept: {accept}").encode_utf16().collect();
@@ -132,7 +169,7 @@ where
             .map_err(|e| win_err("encabezados", e))?;
     }
     unsafe { WinHttpSendRequest(request.0, None, None, 0, 0, 0) }
-        .map_err(|e| win_err("envio", e))?;
+        .map_err(|e| win_err("envío", e))?;
     unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) }
         .map_err(|e| win_err("respuesta", e))?;
 
@@ -210,5 +247,38 @@ mod tests {
         assert!(split_https_url("https://user:pw@evil.example/x").is_none());
         assert!(split_https_url("https:///sin-host").is_none());
         assert!(split_https_url("https://h/x\r\nInyectado: 1").is_none());
+    }
+
+    #[test]
+    fn winhttp_errors_say_why_and_keep_their_code() {
+        use windows::core::{Error, HRESULT};
+        let msg = win_err("envío", Error::from(HRESULT::from_win32(12029)));
+        assert!(msg.starts_with("envío: no se pudo conectar"), "{msg}");
+        assert!(msg.ends_with("(código 12029)"), "{msg}");
+        // Un codigo sin motivo propio conserva el texto de Windows; nunca queda vacio.
+        let msg = win_err("lectura", Error::from(HRESULT::from_win32(5)));
+        assert!(msg.ends_with("(código 5)"), "{msg}");
+        assert!(!msg.contains(":  (") && !msg.contains(": (código"), "{msg}");
+    }
+
+    /// Consulta real a la API de GitHub, como la del actualizador (necesita internet). A mano:
+    /// cargo test -p winopti-win32 --offline -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_request_to_github_releases_api() {
+        let result = https_get_text(
+            "https://api.github.com/repos/dairo707-maker/WinOptiAI/releases/latest",
+            HttpGetOptions {
+                user_agent: "WinOptiAI-prueba",
+                accept: Some("application/vnd.github+json"),
+                timeout_ms: 15_000,
+                max_bytes: 4 * 1024 * 1024,
+            },
+        );
+        match &result {
+            Ok(body) => println!("respuesta de {} bytes", body.len()),
+            Err(e) => println!("fallo: {e}"),
+        }
+        assert!(result.is_ok());
     }
 }
