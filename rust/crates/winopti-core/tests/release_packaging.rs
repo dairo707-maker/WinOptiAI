@@ -6,6 +6,7 @@ const BUILD: &str = include_str!("../../../scripts/build_rust_release.ps1");
 const ISS: &str = include_str!("../../../../packaging/installer_rust.iss");
 const APP_BUILD_RS: &str = include_str!("../../winopti-app/build.rs");
 const CARGO_CONFIG: &str = include_str!("../../../.cargo/config.toml");
+const APP_MAIN: &str = include_str!("../../winopti-app/src/main.rs");
 
 /// Cuerpo de una funcion del script (desde su `function` hasta la siguiente o el `switch` final).
 fn ps_function(name: &str) -> &'static str {
@@ -99,6 +100,48 @@ fn installer_packages_the_staged_exe_and_can_sign_with_inno() {
     ] {
         assert!(setup.contains(line), "{line}");
     }
+}
+
+#[test]
+fn installer_waits_for_the_app_to_close_itself_when_updating() {
+    // Prueba real del 04/12/2026: con AppMutex, el instalador revisaba el mutex apenas abria y
+    // pedia "cierrelo ahora" aunque la app ya se estuviera cerrando para actualizar; si la
+    // persona cancelaba, la app quedaba cerrada y sin actualizar. Ahora, en modo silencioso (el
+    // del actualizador) espera hasta 30 s y solo entonces pregunta.
+    assert!(
+        !ISS.lines().any(|l| l.trim_start().starts_with("AppMutex=")),
+        "AppMutex volvio a installer_rust.iss"
+    );
+    let code = ISS.split("\n[Code]").nth(1).expect("seccion [Code]");
+    for part in [
+        "function InitializeSetup(): Boolean;",
+        "if WizardSilent() then\n    WaitForAppExit(30000);",
+        "SetupMessage(msgSetupAppRunningError)",
+        "function InitializeUninstall(): Boolean;",
+        "SetupMessage(msgUninstallAppRunningError)",
+        "if MsgBox(Msg, mbError, MB_OKCANCEL) <> IDOK then",
+    ] {
+        assert!(code.replace("\r\n", "\n").contains(part), "{part}");
+    }
+    // Mismo mutex en el instalador y en la app.
+    let iss_name = code
+        .split("AppMutexName = '")
+        .nth(1)
+        .and_then(|s| s.split('\'').next())
+        .expect("AppMutexName");
+    let app_name = APP_MAIN
+        .split("const SINGLE_INSTANCE_MUTEX: &str = \"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .expect("SINGLE_INSTANCE_MUTEX")
+        .replace("\\\\", "\\");
+    assert_eq!(iss_name, app_name);
+    // La app se cierra sola en cuanto el instalador abre (ver about_updater_dialog::poll_bg).
+    assert!(APP_MAIN
+        .replace("\r\n", "\n")
+        .contains("if self.about_updater.poll_bg() {\n            self.perform_clean_exit(ctx);"));
+    // Y el instalador la vuelve a abrir al terminar en modo silencioso.
+    assert!(ISS.contains(r#"Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent"#));
 }
 
 #[test]

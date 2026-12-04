@@ -172,7 +172,8 @@ type WatchResult = (SREPolicyConfig, Option<(String, String)>);
 
 /// Minimo entre avisos del alivio automatico de RAM (la accion se registra igual en auditoria).
 const RELIEF_NOTICE_EVERY_SECS: u64 = 3600;
-/// Nombre del mutex de instancia unica (debe coincidir con `AppMutex` de installer_rust.iss).
+/// Nombre del mutex de instancia unica (debe coincidir con `AppMutexName` del [Code] de
+/// installer_rust.iss: el instalador espera a que la app lo suelte antes de copiar archivos).
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\TRODAI_WinOptiAI_Rust_Instance";
 /// Argumento con el que "Elevar" relanza la app como administradora.
 const ELEVATED_RELAUNCH_ARG: &str = "--elevated-relaunch";

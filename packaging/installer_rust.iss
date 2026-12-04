@@ -1,4 +1,5 @@
-; Inno Setup 6 script for WinOptiAI (100% Rust + egui) — sin taskkill, cierre ordenado por Restart Manager.
+; Inno Setup 6 script for WinOptiAI (100% Rust + egui) — sin taskkill: al actualizar, la app se cierra
+; sola y el instalador espera a que termine ([Code]); Restart Manager queda para la v0.6 en Python.
 ; La version llega desde rust/scripts/build_rust_release.ps1 (/DMyAppVersion=, tomada de rust/Cargo.toml).
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
@@ -23,7 +24,8 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}/releases
-AppMutex=Local\TRODAI_WinOptiAI_Rust_Instance
+; Sin AppMutex: revisaba el mutex de la app al instante y pedia cerrarla aunque ya se estuviera
+; cerrando para actualizar. La revision va en InitializeSetup e InitializeUninstall ([Code]).
 CloseApplications=yes
 RestartApplications=yes
 PrivilegesRequired=lowest
@@ -158,3 +160,57 @@ Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\docs"
+
+[Code]
+// Mutex de instancia unica: el mismo nombre que SINGLE_INSTANCE_MUTEX en
+// rust/crates/winopti-app/src/main.rs (lo comprueba release_packaging.rs).
+const
+  AppMutexName = 'Local\TRODAI_WinOptiAI_Rust_Instance';
+
+function AppIsRunning(): Boolean;
+begin
+  Result := CheckForMutexes(AppMutexName);
+end;
+
+// Espera hasta MaxMs milisegundos a que la app termine de cerrarse.
+function WaitForAppExit(MaxMs: Integer): Boolean;
+var
+  Waited: Integer;
+begin
+  Waited := 0;
+  while AppIsRunning() and (Waited < MaxMs) do
+  begin
+    Sleep(250);
+    Waited := Waited + 250;
+  end;
+  Result := not AppIsRunning();
+end;
+
+// Si la app sigue abierta, pide cerrarla con el aviso de Inno ya traducido (el mismo que mostraba
+// AppMutex) hasta que se cierre o la persona cancele.
+function AskUntilClosed(const Msg: String): Boolean;
+begin
+  Result := not AppIsRunning();
+  while not Result do
+  begin
+    if MsgBox(Msg, mbError, MB_OKCANCEL) <> IDOK then
+      exit;
+    Result := WaitForAppExit(3000);
+  end;
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  // Al actualizar desde Acerca de, la app abre este instalador en modo silencioso y enseguida se
+  // cierra sola (deja sus tareas en un punto seguro, hasta unos 5 s). Se espera hasta 30 s antes
+  // de preguntar: si se preguntaba al instante y la persona cancelaba, la app quedaba cerrada y
+  // sin actualizar. Abierto a mano, con ventanas, pregunta de una vez.
+  if WizardSilent() then
+    WaitForAppExit(30000);
+  Result := AskUntilClosed(FmtMessage(SetupMessage(msgSetupAppRunningError), ['{#MyAppName}']));
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := AskUntilClosed(FmtMessage(SetupMessage(msgUninstallAppRunningError), ['{#MyAppName}']));
+end;
