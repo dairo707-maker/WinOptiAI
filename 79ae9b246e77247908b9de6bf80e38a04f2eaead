@@ -1,0 +1,4 @@
+Verificacion (04/12/2026, Claude Code): solo documentacion. Ningun .rs incluye el README ni la
+guia; export_notes convierte docs/INSTALL_GUIDE.md en el HTML del instalador al compilarlo. Los
+datos del README se contrastaron con el codigo Rust (modulos, script de compilacion, 6 categorias
+de la Prueba rapida, controles de Procesos). Sin push.
