@@ -1,0 +1,209 @@
+# Compilacion de release de WinOptiAI 1.x (Rust) lista para firma de codigo con SignPath Foundation.
+#
+# - Solo se ejecuta a mano (pestana Actions, workflow "Release (firma SignPath)", boton Run workflow).
+#   NO publica releases: deja los archivos como artefactos del workflow para revisarlos y subirlos
+#   a mano al release.
+# - Todo corre en runners alojados por GitHub (windows-latest), requisito de SignPath para proyectos
+#   de codigo abierto. Sin cache a proposito: el binario que se firma se compila desde cero con las
+#   dependencias exactas de rust/Cargo.lock.
+# - La firma queda apagada hasta que SignPath apruebe el proyecto. Para activarla ver
+#   docs/FIRMA_DE_CODIGO.md (variables SIGNPATH_* y secreto SIGNPATH_API_TOKEN).
+#
+# Orden (la firma va por dentro y luego por fuera):
+#   1. formato, clippy y pruebas
+#   2. build_rust_release.ps1 -Stage apps       dist_rust/app/WinOptiAI.exe + dist_rust/WinOptiAI-Portable.exe
+#   3. [firma 1] WinOptiAI.exe de la app + portable
+#   4. build_rust_release.ps1 -Stage installer  dist_rust/WinOptiAI-Setup.exe (empaqueta el WinOptiAI.exe ya firmado)
+#   5. [firma 2] WinOptiAI-Setup.exe
+#   6. build_rust_release.ps1 -Stage manifest   dist_rust/SHA256SUMS.txt con los binarios finales
+
+name: Release (firma SignPath)
+
+on:
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: "Enviar a firmar con SignPath (requiere proyecto aprobado y configurado)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      SIGN_ENABLED: ${{ inputs.sign && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Descargar el codigo
+        uses: actions/checkout@v4
+
+      - name: Leer la version desde rust/Cargo.toml
+        id: version
+        run: |
+          $toml = Get-Content -Raw -Encoding utf8 rust/Cargo.toml
+          if ($toml -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"(\d+\.\d+\.\d+)"') {
+            throw "No se encontro una version X.Y.Z en [workspace.package] de rust/Cargo.toml"
+          }
+          $v = $Matches[1]
+          "value=$v" >> $env:GITHUB_OUTPUT
+          # El exe y el instalador llevan la version de cuatro partes en sus propiedades
+          # (ProductVersion); es la que comprueba SignPath.
+          "four=$v.0" >> $env:GITHUB_OUTPUT
+          Write-Host "Version: $v (propiedades del archivo: $v.0)"
+
+      - name: Avisar si se pidio firma sin configuracion
+        if: inputs.sign && vars.SIGNPATH_ORGANIZATION_ID == ''
+        run: Write-Host "::warning::Se pidio firmar pero falta la variable SIGNPATH_ORGANIZATION_ID; los binarios saldran SIN firma."
+
+      # Misma version de Rust que en el equipo del propietario (ver build-release.yml).
+      - name: Preparar Rust 1.100.1 con rustfmt y clippy
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          cargo --version
+
+      - name: Descargar las dependencias fijadas en Cargo.lock
+        working-directory: rust
+        run: cargo fetch --locked
+
+      - name: Formato y clippy
+        working-directory: rust
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --offline -- -D warnings
+
+      - name: Pruebas automaticas
+        working-directory: rust
+        run: cargo test --workspace --offline
+
+      - name: Verificar Inno Setup 6
+        run: |
+          $known = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path $known)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Compilar la app (exe, portable y notas en HTML)
+        working-directory: rust
+        run: powershell -NoProfile -File scripts\build_rust_release.ps1 -Stage apps
+
+      # ---------- Firma 1: ejecutables de la app ----------
+      - name: Subir ejecutables sin firmar
+        id: upload-unsigned-apps
+        if: env.SIGN_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sin-firmar-apps
+          # Raiz comun = dist_rust/  (zip: app/WinOptiAI.exe y WinOptiAI-Portable.exe)
+          path: |
+            dist_rust/app/WinOptiAI.exe
+            dist_rust/WinOptiAI-Portable.exe
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Firmar ejecutables con SignPath
+        if: env.SIGN_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_APPS }}
+          github-artifact-id: ${{ steps.upload-unsigned-apps.outputs.artifact-id }}
+          wait-for-completion: true
+          # Cada solicitud requiere aprobacion manual en SignPath: 1 hora de margen.
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-apps
+          parameters: |
+            version: "${{ steps.version.outputs.four }}"
+
+      - name: Reemplazar por los ejecutables firmados
+        if: env.SIGN_ENABLED == 'true'
+        run: |
+          Copy-Item signed-apps/app/WinOptiAI.exe dist_rust/app/WinOptiAI.exe -Force
+          Copy-Item signed-apps/WinOptiAI-Portable.exe dist_rust/WinOptiAI-Portable.exe -Force
+          foreach ($f in 'dist_rust/app/WinOptiAI.exe', 'dist_rust/WinOptiAI-Portable.exe') {
+            $s = Get-AuthenticodeSignature $f
+            if ($s.Status -ne 'Valid') { throw "$f no quedo firmado: $($s.Status)" }
+            Write-Host "$f firmado por: $($s.SignerCertificate.Subject)"
+          }
+
+      # ---------- Instalador ----------
+      - name: Compilar el instalador (Inno Setup)
+        working-directory: rust
+        run: powershell -NoProfile -File scripts\build_rust_release.ps1 -Stage installer
+
+      # ---------- Firma 2: instalador ----------
+      - name: Subir instalador sin firmar
+        id: upload-unsigned-setup
+        if: env.SIGN_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sin-firmar-instalador
+          path: dist_rust/WinOptiAI-Setup.exe
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Firmar instalador con SignPath
+        if: env.SIGN_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SETUP }}
+          github-artifact-id: ${{ steps.upload-unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-setup
+          parameters: |
+            version: "${{ steps.version.outputs.four }}"
+
+      - name: Reemplazar por el instalador firmado
+        if: env.SIGN_ENABLED == 'true'
+        run: |
+          Copy-Item signed-setup/WinOptiAI-Setup.exe dist_rust/WinOptiAI-Setup.exe -Force
+          $s = Get-AuthenticodeSignature dist_rust/WinOptiAI-Setup.exe
+          if ($s.Status -ne 'Valid') { throw "El instalador no quedo firmado: $($s.Status)" }
+          Write-Host "Instalador firmado por: $($s.SignerCertificate.Subject)"
+
+      # ---------- Resultado ----------
+      - name: Calcular SHA256SUMS.txt
+        working-directory: rust
+        run: powershell -NoProfile -File scripts\build_rust_release.ps1 -Stage manifest
+
+      - name: Resumen de firmas
+        run: |
+          "| Archivo | Firma | Tamano |" >> $env:GITHUB_STEP_SUMMARY
+          "|---|---|---|" >> $env:GITHUB_STEP_SUMMARY
+          foreach ($f in 'dist_rust/app/WinOptiAI.exe', 'dist_rust/WinOptiAI-Portable.exe', 'dist_rust/WinOptiAI-Setup.exe') {
+            $s = Get-AuthenticodeSignature $f
+            $mb = [math]::Round((Get-Item $f).Length / 1MB, 1)
+            "| $f | $($s.Status) | $mb MB |" >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      - name: Subir artefactos finales (no publica release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinOptiAI-${{ steps.version.outputs.value }}-Windows-x64${{ env.SIGN_ENABLED == 'true' && '-firmado' || '-sin-firma' }}
+          path: |
+            dist_rust/WinOptiAI-Setup.exe
+            dist_rust/WinOptiAI-Portable.exe
+            dist_rust/SHA256SUMS.txt
+            dist_rust/docs/*.html
+          if-no-files-found: error
+          retention-days: 30

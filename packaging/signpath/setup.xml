@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Configuracion de artefacto de SignPath: "setup" (firma 2 del workflow release.yml).
+  Copiar en SignPath: proyecto WinOptiAI, Artifact configurations, New (slug: setup).
+  El ZIP contiene solo WinOptiAI-Setup.exe (Inno Setup), compilado con el WinOptiAI.exe ya firmado.
+  Version del instalador: VersionInfoProductName y VersionInfoProductTextVersion de
+  packaging/installer_rust.iss (version de rust/Cargo.toml + ".0", por ejemplo 1.0.0.0).
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="WinOptiAI-Setup.exe" product-name="WinOptiAI" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
