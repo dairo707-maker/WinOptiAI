@@ -5,6 +5,7 @@
 mod about_updater_dialog;
 mod apps_view;
 mod charts;
+mod crash_report_dialog;
 mod floating_hud;
 mod fx;
 mod help;
@@ -40,6 +41,7 @@ use egui::{
 use winopti_apps::app_manager::{
     bulk_upgrade_skip_reason, can_upgrade, check_app_updates_winget, list_installed_apps,
 };
+use winopti_core::crash_guard;
 use winopti_core::daily_watch::{
     build_digest, digest_signature, due_slot, should_send, WatchFindings, JUNK_MIN_BYTES,
 };
@@ -52,7 +54,10 @@ use winopti_core::metrics_history::{
 use winopti_core::notifications::NotificationCenter;
 use winopti_core::safety_guard::default_app_data_dir;
 use winopti_core::sre_policy::{AuditRecord, SREPolicyConfig, SREPolicyEngine};
-use winopti_core::updater::APP_VERSION;
+use winopti_core::updater::{
+    auto_check_wait_secs, check_for_updates, should_notify_update, ReleaseInfo, APP_VERSION,
+    AUTO_CHECK_EVERY_SECS, AUTO_CHECK_RETRY_SECS,
+};
 use winopti_process::telemetry::{
     diagnose_bottleneck, BottleneckDiagnosis, BottleneckTone, LiveSystemTelemetry,
     SustainedBottleneckMonitor, TelemetrySampler,
@@ -72,6 +77,7 @@ use crate::charts::{
     draw_freed_space_chart, draw_system_gauges, draw_time_series_chart, GaugeItem,
     TimeSeriesChartArgs,
 };
+use crate::crash_report_dialog::CrashReportState;
 use crate::floating_hud::{draw_floating_hud, HudAction, HudRingHistory, HudSnapshot};
 use crate::fx::{SidebarPillState, UndoToastState, ViewTransitionState};
 use crate::help::WithHelp;
@@ -213,6 +219,11 @@ struct WinOptiRustApp {
     last_relief_notice: Option<Instant>,
     last_watch_check: Instant,
     watch_rx: Option<Receiver<WatchResult>>,
+    /// Busqueda automatica de versiones nuevas de WinOptiAI (al abrir y cada 12 h).
+    update_rx: Option<Receiver<Option<ReleaseInfo>>>,
+    next_update_check: Instant,
+    /// Version nueva encontrada (para el menu de la bandeja); vacia si no hay.
+    available_update: String,
 
     last_sample: Instant,
     last_db_reload: Instant,
@@ -235,13 +246,15 @@ struct WinOptiRustApp {
     tour: TourDialogState,
     about_updater: AboutUpdaterDialogState,
     whats_new: WhatsNewState,
+    crash_report: CrashReportState,
     notifications: NotificationsDrawerState,
     tray: Option<SystemTrayHandle>,
     tray_rx: Option<Receiver<TrayCommand>>,
 }
 
 impl WinOptiRustApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    /// `pending_crash`: informe del cierre inesperado de la sesion anterior, si lo hubo.
+    fn new(cc: &eframe::CreationContext<'_>, pending_crash: Option<String>) -> Self {
         center_root_window(cc);
         install_embedded_fonts(&cc.egui_ctx);
         let policy_ro = SREPolicyEngine::open_readonly(None);
@@ -305,6 +318,8 @@ impl WinOptiRustApp {
                         // Si la ventana estaba oculta, update() puede no correr: devolver a la
                         // normalidad lo que Modo Enfoque puso en EcoQoS antes de salir.
                         let _ = winopti_process::process_manager::emergency_restore_focus();
+                        // Cierre normal: la proxima apertura no muestra el aviso de fallo.
+                        crash_guard::end_session(&default_app_data_dir());
                         std::process::exit(0);
                     });
                 }
@@ -391,6 +406,10 @@ impl WinOptiRustApp {
             // Primera comprobacion del Vigia Diario ~45 s tras el arranque (cadencia 300 s)
             last_watch_check: Instant::now() - Duration::from_secs(255),
             watch_rx: None,
+            // Primera busqueda ~1 min tras abrir: no compite con los escaneos del arranque.
+            update_rx: None,
+            next_update_check: Instant::now() + Duration::from_secs(60),
+            available_update: String::new(),
             last_sample: Instant::now() - Duration::from_secs(5),
             last_db_reload: Instant::now() - Duration::from_secs(60),
             motion_guard: MotionPerformanceGuard::default(),
@@ -411,6 +430,7 @@ impl WinOptiRustApp {
             tour,
             about_updater: AboutUpdaterDialogState::default(),
             whats_new,
+            crash_report: CrashReportState::default(),
             notifications: NotificationsDrawerState::default(),
             tray: tray_handle,
             tray_rx,
@@ -418,6 +438,9 @@ impl WinOptiRustApp {
         if !whats_new_pending {
             // Nada que mostrar (instalacion nueva o version ya vista): queda registrada igual.
             app.mark_whats_new_seen();
+        }
+        if let Some(report) = pending_crash {
+            app.crash_report.show_after_crash(report);
         }
         app.notifications.ensure_loaded_ro();
         app.reload_history_ro();
@@ -440,7 +463,7 @@ impl WinOptiRustApp {
                 hud_visible: self.hud_visible,
                 sre_enabled: self.config.auto_ram_relief_enabled,
                 is_light_theme: !self.dark_mode,
-                available_update: String::new(),
+                available_update: self.available_update.clone(),
             });
         }
     }
@@ -619,6 +642,8 @@ impl WinOptiRustApp {
             egui::ViewportCommand::Close,
         );
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // Cierre normal: la proxima apertura no muestra el aviso de fallo.
+        crash_guard::end_session(&default_app_data_dir());
         std::process::exit(0);
     }
 
@@ -807,6 +832,118 @@ impl WinOptiRustApp {
         });
     }
 
+    /// Busca sola una version nueva de WinOptiAI al abrir y cada 12 horas (como la v0.6.x). Si la
+    /// hay, avisa una vez por version en la campana y la bandeja; nunca descarga ni instala sola.
+    fn poll_auto_update(&mut self) {
+        if let Some(ref rx) = self.update_rx {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.update_rx = None;
+                    self.apply_auto_update(result);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // Sin respuesta (por ejemplo sin Internet): se reintenta en una hora.
+                    self.update_rx = None;
+                    self.next_update_check =
+                        Instant::now() + Duration::from_secs_f64(AUTO_CHECK_RETRY_SECS);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            return;
+        }
+        if Instant::now() < self.next_update_check || self.about_updater.is_busy() {
+            return;
+        }
+        match auto_check_wait_secs(
+            self.config.auto_check_updates,
+            self.config.last_update_check_ts,
+            epoch_now() as f64,
+        ) {
+            // Apagada en la configuracion: se vuelve a mirar en una hora por si cambia.
+            None => {
+                self.next_update_check =
+                    Instant::now() + Duration::from_secs_f64(AUTO_CHECK_RETRY_SECS);
+            }
+            // Ya se consulto hace poco (quiza en otra sesion): espera lo que falta.
+            Some(wait) if wait > 0.0 => {
+                self.next_update_check = Instant::now() + Duration::from_secs_f64(wait);
+            }
+            Some(_) => {
+                let (tx, rx) = mpsc::channel();
+                self.update_rx = Some(rx);
+                thread::spawn(move || {
+                    let (ok, info, _) = check_for_updates(APP_VERSION);
+                    if ok {
+                        let _ = tx.send(info);
+                    }
+                });
+            }
+        }
+    }
+
+    fn apply_auto_update(&mut self, info: Option<ReleaseInfo>) {
+        self.next_update_check = Instant::now() + Duration::from_secs_f64(AUTO_CHECK_EVERY_SECS);
+        let mut notify = false;
+        if let Ok(mut eng) = SREPolicyEngine::new(None) {
+            eng.config.last_update_check_ts = epoch_now() as f64;
+            if let Some(ref rel) = info {
+                notify = should_notify_update(rel, &eng.config.last_notified_version);
+                if notify {
+                    eng.config.last_notified_version = rel.version.clone();
+                }
+            }
+            if eng.save_config().is_ok() {
+                self.config = eng.config.clone();
+                self.sre_guard.config = eng.config;
+            }
+        }
+        self.available_update = info
+            .filter(|rel| rel.update_available)
+            .map(|rel| rel.tag)
+            .unwrap_or_default();
+        if notify && !self.available_update.is_empty() {
+            let title = format!("WinOptiAI {} disponible", self.available_update);
+            if let Ok(mut nc) = NotificationCenter::new(None, 80) {
+                let _ = nc.add(
+                    "SUGERENCIA",
+                    &title,
+                    "Hay una versión nueva de WinOptiAI. Ábrela en Acerca de (o en el menú del icono junto al reloj) para ver sus novedades e instalarla; nada se descarga sin tu confirmación.",
+                    None,
+                );
+            }
+            self.notifications.reload_ro();
+            if let Some(ref tray) = self.tray {
+                tray.show_balloon(
+                    &title,
+                    "Abre Acerca de para ver las novedades e instalarla.",
+                );
+            }
+        }
+        self.sync_tray_state();
+    }
+
+    /// Avisa en la campana las tareas que se detuvieron por un fallo (quedan en crash.log).
+    fn notify_task_failures(&mut self) {
+        let failed = task_queue::hub().take_failures();
+        if failed.is_empty() {
+            return;
+        }
+        if let Ok(mut nc) = NotificationCenter::new(None, 80) {
+            for label in &failed {
+                let _ = nc.add(
+                    "ERROR",
+                    "Una tarea se detuvo por un fallo",
+                    &format!(
+                        "«{}» se detuvo por un fallo interno y no terminó. Puedes intentarlo de nuevo; el detalle quedó en Acerca de, «Informe de fallos».",
+                        label.trim_end_matches("...").trim_end()
+                    ),
+                    None,
+                );
+            }
+        }
+        self.notifications.reload_ro();
+    }
+
     fn reload_history_ro(&mut self) {
         let app_dir = default_app_data_dir();
         let db_path = app_dir.join("metrics.sqlite");
@@ -887,6 +1024,8 @@ impl eframe::App for WinOptiRustApp {
         self.startup.poll_bg();
         self.maintenance.poll_bg();
         self.poll_daily_watch();
+        self.poll_auto_update();
+        self.notify_task_failures();
         if self.about_updater.poll_bg() {
             self.perform_clean_exit(ctx);
         }
@@ -1556,6 +1695,11 @@ impl eframe::App for WinOptiRustApp {
         if std::mem::take(&mut self.about_updater.request_whats_new) {
             self.whats_new.open_version(APP_VERSION);
         }
+        if std::mem::take(&mut self.about_updater.request_crash_report) {
+            self.crash_report
+                .show_latest(crash_guard::latest_report(&default_app_data_dir()));
+        }
+        self.crash_report.ui(ctx, &pal);
         if self.whats_new.ui(ctx, &pal, self.lang) {
             self.mark_whats_new_seen();
         }
@@ -2329,6 +2473,14 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // Desde aqui los fallos quedan anotados en crash.log (despues de la instancia unica: una
+    // segunda copia que se cierra enseguida no escribe nada). Si la sesion anterior no se cerro
+    // bien y anoto un cierre, la ventana ofrece el informe al abrir.
+    let app_dir = default_app_data_dir();
+    crash_guard::install(app_dir.clone(), APP_VERSION);
+    let pending_crash = crash_guard::begin_session(&app_dir, epoch_now() as f64)
+        .and_then(|previous| crash_guard::pending_report(&app_dir, &previous));
+
     let mut viewport = egui::ViewportBuilder::default()
         // Alto inicial = alto minimo: cabe en pantallas de 1366x768 con la barra de tareas
         // (center_root_window la centra en el area de trabajo al crearla).
@@ -2347,9 +2499,11 @@ fn main() -> eframe::Result<()> {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "WinOptiAI",
         options,
-        Box::new(|cc| Ok(Box::new(WinOptiRustApp::new(cc)))),
-    )
+        Box::new(move |cc| Ok(Box::new(WinOptiRustApp::new(cc, pending_crash)))),
+    );
+    crash_guard::end_session(&app_dir);
+    result
 }

@@ -1,6 +1,7 @@
 //! Puente Win32 puro para WinOptiAI usando el crate oficial `windows`.
 //! Mantiene las mismas reglas de seguridad de `win32_bridge.py` (v0.6.10).
 
+pub mod crash;
 pub mod fs;
 pub mod http;
 pub mod pdh;
@@ -13,6 +14,7 @@ pub mod single_instance;
 pub mod system;
 pub mod tray;
 
+pub use crash::{module_at, set_native_crash_handler, NativeCrash};
 pub use fs::{
     attrs_is_cloud_only, attrs_is_reparse_or_system, attrs_skip_entry, create_ntfs_hardlink,
     dehydrate_onedrive_file, file_volume_and_index, get_file_attributes, get_locking_processes,

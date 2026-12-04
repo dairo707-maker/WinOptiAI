@@ -277,6 +277,28 @@ where
     fs::rename(&partial, dest).map_err(|e| format!("No se pudo preparar el instalador: {e}"))
 }
 
+/// Cada cuanto busca sola una version nueva, como la v0.6.x (decision del propietario): 12 horas.
+pub const AUTO_CHECK_EVERY_SECS: f64 = 12.0 * 3600.0;
+/// Tras un intento fallido (por ejemplo sin Internet), cuanto esperar para reintentar.
+pub const AUTO_CHECK_RETRY_SECS: f64 = 3600.0;
+
+/// Segundos que faltan para la proxima busqueda automatica (0 = ya toca), o `None` si esta
+/// apagada. Un reloj que retrocedio (ultima consulta "en el futuro") la deja tocar ya.
+pub fn auto_check_wait_secs(enabled: bool, last_check_ts: f64, now_ts: f64) -> Option<f64> {
+    if !enabled {
+        return None;
+    }
+    if last_check_ts <= 0.0 || now_ts < last_check_ts {
+        return Some(0.0);
+    }
+    Some((AUTO_CHECK_EVERY_SECS - (now_ts - last_check_ts)).max(0.0))
+}
+
+/// Avisar de una version nueva solo una vez por version (`last_notified_version`).
+pub fn should_notify_update(info: &ReleaseInfo, last_notified_version: &str) -> bool {
+    info.update_available && info.version.trim() != last_notified_version.trim()
+}
+
 pub fn check_for_updates(current_version: &str) -> (bool, Option<ReleaseInfo>, String) {
     let raw = match get_text(
         RELEASES_API_URL,
@@ -402,4 +424,41 @@ where
             info.tag
         ),
     )
+}
+
+#[cfg(test)]
+mod auto_check_tests {
+    use super::*;
+
+    #[test]
+    fn checks_every_twelve_hours_and_never_when_turned_off() {
+        let h = 3600.0;
+        assert_eq!(auto_check_wait_secs(true, 0.0, 1000.0 * h), Some(0.0));
+        assert_eq!(
+            auto_check_wait_secs(true, 100.0 * h, 105.0 * h),
+            Some(7.0 * h)
+        );
+        assert_eq!(auto_check_wait_secs(true, 100.0 * h, 112.0 * h), Some(0.0));
+        assert_eq!(auto_check_wait_secs(true, 100.0 * h, 99.0 * h), Some(0.0));
+        assert_eq!(auto_check_wait_secs(false, 0.0, 1000.0 * h), None);
+    }
+
+    #[test]
+    fn notifies_each_new_version_once() {
+        let mut info = ReleaseInfo {
+            tag: "v1.0.1".into(),
+            version: "1.0.1".into(),
+            notes: String::new(),
+            html_url: String::new(),
+            setup_url: None,
+            checksums_url: None,
+            setup_sha256: None,
+            update_available: true,
+        };
+        assert!(should_notify_update(&info, ""));
+        assert!(should_notify_update(&info, "1.0.0"));
+        assert!(!should_notify_update(&info, "1.0.1"));
+        info.update_available = false;
+        assert!(!should_notify_update(&info, ""));
+    }
 }

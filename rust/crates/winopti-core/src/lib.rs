@@ -1,6 +1,7 @@
 //! Nucleo de seguridad, politicas SRE e historial de WinOptiAI.
 //! Mantiene compatibilidad 100 % con los archivos en `%LOCALAPPDATA%\WinOptiAI\`.
 
+pub mod crash_guard;
 pub mod daily_watch;
 pub mod i18n;
 pub mod markdown;

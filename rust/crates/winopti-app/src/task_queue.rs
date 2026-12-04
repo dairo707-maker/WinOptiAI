@@ -22,6 +22,8 @@ use winopti_core::task_control::TaskControl;
 pub const MAX_RUNNING: usize = 3;
 /// Procesos de disco pesado (escaneos de Almacenamiento) que corren a la vez como maximo.
 pub const MAX_DISK_HEAVY: usize = 2;
+/// Tareas falladas que se recuerdan hasta que la ventana las avisa.
+const MAX_PENDING_FAILURES: usize = 20;
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
 
@@ -91,6 +93,8 @@ struct HubState {
     next_id: u64,
     running: Vec<Running>,
     queue: VecDeque<Queued>,
+    /// Nombres de las tareas que se detuvieron por un fallo, aun sin avisar.
+    failed: Vec<String>,
 }
 
 /// Indice de la primera tarea en cola que puede arrancar ya, respetando el orden de llegada,
@@ -180,7 +184,10 @@ impl TaskHub {
                 .name(format!("winoptiai-tarea-{id}"))
                 .spawn(move || {
                     // Un fallo dentro de la tarea no debe dejar su lugar ocupado para siempre.
-                    let _ = catch_unwind(AssertUnwindSafe(job));
+                    // Queda anotado en crash.log (crash_guard) y la campana lo avisa.
+                    if catch_unwind(AssertUnwindSafe(job)).is_err() {
+                        self.record_failure(id);
+                    }
                     self.finish(id);
                 });
             if spawned.is_err() {
@@ -188,6 +195,25 @@ impl TaskHub {
                 self.finish(id);
             }
         }
+    }
+
+    fn record_failure(&self, id: u64) {
+        let mut st = self.lock();
+        let label = st
+            .running
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.spec.label.clone());
+        if let Some(label) = label {
+            if st.failed.len() < MAX_PENDING_FAILURES {
+                st.failed.push(label);
+            }
+        }
+    }
+
+    /// Tareas que se detuvieron por un fallo desde la ultima consulta (para avisar en la campana).
+    pub fn take_failures(&self) -> Vec<String> {
+        std::mem::take(&mut self.lock().failed)
     }
 
     fn finish(&'static self, id: u64) {
@@ -658,6 +684,16 @@ mod tests {
         }
         assert!(!tasks.is_busy());
         assert_eq!(got, vec!["larga"]);
+        // La que fallo queda para el aviso de la campana, una sola vez; la quitada de la cola no.
+        // (La vista ya puede estar libre un instante antes de que se anote el fallo.)
+        let mut failed = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while failed.is_empty() && Instant::now() < deadline {
+            failed = hub.take_failures();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(failed, vec!["falla".to_string()]);
+        assert!(hub.take_failures().is_empty());
     }
 
     #[test]

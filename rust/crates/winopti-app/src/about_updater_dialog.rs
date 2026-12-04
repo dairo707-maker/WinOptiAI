@@ -39,6 +39,8 @@ pub struct AboutUpdaterDialogState {
     should_close_app_on_install: bool,
     /// La persona pidio ver las Novedades de la version instalada.
     pub request_whats_new: bool,
+    /// La persona pidio ver el informe de los ultimos fallos anotados.
+    pub request_crash_report: bool,
     /// La persona la pidio: subirla al frente aunque ya estuviera abierta y tapada.
     raise: RaiseRequest,
 }
@@ -53,6 +55,7 @@ impl Default for AboutUpdaterDialogState {
             bg_rx: None,
             should_close_app_on_install: false,
             request_whats_new: false,
+            request_crash_report: false,
             raise: RaiseRequest::default(),
         }
     }
@@ -265,6 +268,16 @@ impl AboutUpdaterDialogState {
                         .clicked()
                     {
                         self.request_whats_new = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(tr(lang, "about_crash_report"))
+                                .rounding(Rounding::ZERO),
+                        )
+                        .help("Informe de fallos")
+                        .clicked()
+                    {
+                        self.request_crash_report = true;
                     }
                     if ui
                         .add(egui::Button::new("GitHub").rounding(Rounding::ZERO))

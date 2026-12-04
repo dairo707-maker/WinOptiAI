@@ -136,6 +136,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "whats_new_btn") => "What's new",
         (Lang::Pt, "whats_new_btn") => "Novidades",
 
+        (Lang::Es, "about_crash_report") => "Informe de fallos",
+        (Lang::En, "about_crash_report") => "Crash report",
+        (Lang::Pt, "about_crash_report") => "Relatório de falhas",
+
         (Lang::Es, "whats_new_since") => "Desde tu versión anterior",
         (Lang::En, "whats_new_since") => "Since your previous version",
         (Lang::Pt, "whats_new_since") => "Desde a sua versão anterior",

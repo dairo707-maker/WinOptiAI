@@ -64,7 +64,8 @@ pub fn open_with_default_app(path: &Path) -> bool {
     (res.0 as usize) > 32
 }
 
-/// Abre una URI de configuracion (`ms-settings:...`), enlace web `https://` o herramienta local del sistema (`SystemPropertiesProtection.exe`, etc.).
+/// Abre una URI de configuracion (`ms-settings:...`), enlace web `https://`, borrador de correo
+/// (`mailto:`, informe de fallos) o herramienta local del sistema (`SystemPropertiesProtection.exe`, etc.).
 pub fn open_uri_or_tool(target: &str) -> bool {
     let trimmed = target.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
@@ -74,6 +75,7 @@ pub fn open_uri_or_tool(target: &str) -> bool {
     let allowed = lower.starts_with("ms-settings:")
         || lower.starts_with("https://")
         || lower.starts_with("http://")
+        || lower.starts_with("mailto:")
         || lower.starts_with("lenovo-vantage:")
         || (!trimmed.contains('\\')
             && !trimmed.contains('/')

@@ -246,6 +246,10 @@ const EXACT: &[(&str, &str)] = &[
     ("buscar actualizaciones de winoptiai", "Busca en GitHub si hay una versión nueva de WinOptiAI. Solo consulta."),
     ("descargar e instalar", "Descarga la versión nueva, comprueba su huella SHA-256 y la instala. WinOptiAI se cierra y se vuelve a abrir sola."),
     ("novedades", "Muestra las notas de cada versión en formato de lectura."),
+    ("informe de fallos", "Muestra los últimos fallos que anotó la app, sin tu nombre de usuario ni el del equipo, para copiarlos o enviarlos. Nada se envía solo."),
+    ("copiar informe", "Copia el informe para pegarlo donde quieras. También queda guardado en la carpeta reports de WinOptiAI."),
+    ("enviar por correo", "Abre un borrador de correo con el informe para el autor de WinOptiAI. Lo revisas y decides si lo envías; nada se envía solo."),
+    ("enviar por github", "Abre en GitHub un reporte con el informe ya escrito. Necesitas una cuenta de GitHub y nada se publica sin que lo confirmes."),
     ("github", "Abre la página del proyecto en GitHub."),
     ("ver todas en github", "Abre en GitHub las notas de todas las versiones."),
     ("desde tu version anterior", "Muestra todo lo nuevo desde la versión que tenías antes."),
@@ -505,7 +509,7 @@ mod tests {
     }
 
     /// Archivos con botones de la interfaz.
-    const SOURCES: [(&str, &str); 16] = [
+    const SOURCES: [(&str, &str); 17] = [
         ("main.rs", include_str!("main.rs")),
         ("apps_view.rs", include_str!("apps_view.rs")),
         ("storage_view.rs", include_str!("storage_view.rs")),
@@ -522,6 +526,10 @@ mod tests {
             include_str!("about_updater_dialog.rs"),
         ),
         ("whats_new_dialog.rs", include_str!("whats_new_dialog.rs")),
+        (
+            "crash_report_dialog.rs",
+            include_str!("crash_report_dialog.rs"),
+        ),
         ("tour_dialog.rs", include_str!("tour_dialog.rs")),
         ("preview.rs", include_str!("preview.rs")),
         ("floating_hud.rs", include_str!("floating_hud.rs")),
