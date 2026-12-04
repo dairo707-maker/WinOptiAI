@@ -1,0 +1,11 @@
+Verificacion (04/12/2026, Claude Code), en el worktree C:\Users\datg2\dev\WinOptiAI-firma con la carpeta target de rust-v1:
+- cargo test -p winopti-core --test signing_pipeline: 4/4 (la primera corrida fallo 2 porque la
+  prueba buscaba "-Stage apps" y encontraba el comentario del encabezado; ahora busca el paso real).
+- security_and_parity (guardia antivirus y cero emojis, incluye el .rs nuevo) 8/8 y
+  release_packaging 5/5.
+- cargo clippy -p winopti-core --all-targets -- -D warnings: sin advertencias. cargo fmt: sin cambios.
+- Base: rust-v1 en 79ae9b2. La rama ci/firma-signpath (PR #3, Python) queda intacta.
+- Licencias contadas con cargo metadata y cargo tree -e normal -p winopti-app (202 bibliotecas).
+- Tamanos del ultimo build: Setup 6,6 MB y Portable 14,7 MB (antes del runtime de C estatico);
+  confirmar tras recompilar.
+- El workflow no se ha corrido en GitHub (sin push). Sin push.
