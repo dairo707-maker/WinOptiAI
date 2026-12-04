@@ -8,7 +8,11 @@
 #define MyAppPublisher "TRODAI (Dairo · dairo707-maker) - WinOptiAI Open Source"
 #define MyAppURL "https://github.com/dairo707-maker/WinOptiAI"
 #define MyAppExeName "WinOptiAI.exe"
-#define RustReleaseExe "..\rust\target\release\winopti-app.exe"
+; El exe que se empaqueta: build_rust_release.ps1 pasa /DRustReleaseExe=dist_rust\app\WinOptiAI.exe
+; (ya firmado cuando hay firma). Sin ese dato se usa la salida directa de cargo.
+#ifndef RustReleaseExe
+  #define RustReleaseExe "..\rust\target\release\winopti-app.exe"
+#endif
 
 [Setup]
 AppId={{8F9D4A1C-3E2B-49A7-9C5D-7F120A98B31E}
@@ -42,6 +46,23 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 ShowLanguageDialog=yes
+; Ficha de version del instalador (editor, producto y version, igual que el exe). SignPath exige que
+; nombre y version coincidan: la version de 4 partes es la misma que build.rs pone en el exe.
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoCompany=TRODAI
+VersionInfoDescription={#MyAppName} - instalador
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}.0
+VersionInfoProductTextVersion={#MyAppVersion}.0
+VersionInfoTextVersion={#MyAppVersion}.0
+VersionInfoCopyright=Copyright (c) TRODAI (Dairo). Licencia MIT.
+; Firma con certificado local: build_rust_release.ps1 pasa /DSignToolName=winoptiai y /Swinoptiai=...
+; cuando existen WINOPTIAI_SIGN_PFX o WINOPTIAI_SIGN_SHA1, y asi Inno firma el instalador y el
+; desinstalador. Con SignPath (GitHub Actions) no se define: release.yml firma el instalador despues.
+#ifdef SignToolName
+SignTool={#SignToolName}
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"

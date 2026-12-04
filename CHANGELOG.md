@@ -47,6 +47,7 @@ WinOptiAI pasa a ser una aplicación nativa escrita en Rust: un solo ejecutable,
 ### Seguridad
 - **Restaurar copias del Registro con permisos de administrador** solo importa archivos que la propia app respaldó: comprueba su huella (SHA-256) y que escriban únicamente en las claves que limpia esta vista (programas desinstalados, App Paths y Run). Una copia hecha con una versión anterior se restaura con doble clic en su archivo .reg.
 - **Actualizar como administrador** solo se usa con apps que tienen un identificador de winget válido; ya no recurre al nombre que figura en el Registro.
+- **Instalador con ficha de versión:** las propiedades de `WinOptiAI-Setup.exe` muestran el editor (TRODAI), el producto y la versión, igual que la app; un ejecutable sin esos datos es una de las señales que usan los antivirus para desconfiar.
 
 ## [0.6.10] - 2026-11-30
 
