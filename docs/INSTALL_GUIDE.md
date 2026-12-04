@@ -12,7 +12,7 @@ En la sección **Releases** de GitHub (`github.com/dairo707-maker/WinOptiAI/rele
 2. **`WinOptiAI-Portable.exe`:** la misma aplicación en un solo archivo, para usarla sin instalar (por ejemplo, desde una memoria USB). No desempaca nada en la carpeta temporal.
 3. **`SHA256SUMS.txt`:** las huellas SHA-256 de los dos ejecutables, para comprobar que no fueron alterados.
 
-Requisitos: Windows 11 de 64 bits. No necesita Python ni otros programas.
+Requisitos: Windows 11 de 64 bits. No necesita instalar nada más (ni Python ni el paquete Visual C++ de Microsoft).
 
 ---
 
@@ -56,7 +56,7 @@ Confirme el nombre (`WinOptiAI`) o marque *No crear una carpeta en el Menú Inic
 - **Iniciar WinOptiAI minimizado en la bandeja al arrancar Windows** *(opcional, desmarcado por defecto)*
 
 ### Paso 6: Instalar y terminar
-Pulse **Instalar**. Al terminar, deje marcada **Ejecutar WinOptiAI ahora** y pulse **Finalizar**. La primera vez se abre el recorrido guiado de 7 pasos.
+Pulse **Instalar**. Al terminar, deje marcada **Ejecutar WinOptiAI ahora** y pulse **Finalizar**. La primera vez se abre el recorrido guiado de 8 pasos.
 
 Si actualiza desde una versión anterior con WinOptiAI abierta, el instalador la cierra de forma ordenada, la actualiza y la vuelve a abrir. La configuración, el historial y la Bóveda de Cuarentena se conservan. Después de actualizar, la app muestra una vez las **Novedades** de la versión.
 
