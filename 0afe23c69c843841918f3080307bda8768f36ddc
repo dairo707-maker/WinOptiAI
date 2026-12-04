@@ -1,8 +1,0 @@
-Verificacion (04/12/2026, Claude Code)
-- cargo fmt --all: sin cambios pendientes.
-- cargo test -p winopti-core --test release_packaging: 4 aprobadas.
-- cargo clippy -p winopti-core --all-targets -- -D warnings: 0 avisos.
-- Parser de PowerShell sobre build_rust_release.ps1: 0 errores de sintaxis.
-- Funciones de firma probadas aparte con valores falsos: sin certificado no firman; con
-  huella arman "$q<signtool>$q sign /fd SHA256 /tr ... /sha1 ABCDEF $f" para Inno.
-- Pendiente: la compilacion completa (etapa all) en la reinstalacion final.
