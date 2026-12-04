@@ -1,0 +1,5 @@
+Verificacion (04/12/2026, Claude Code): solo documentacion. Describe lo que entro en los
+commits 949b95a (runtime de C), 9153e00 (registro de fallos y busqueda de versiones), 79ae9b2
+(README y guias) y el de las fuentes de egui, mas las decisiones del propietario en las
+entrevistas del 03 y 04/12/2026 (ayuda al pasar el mouse, botones flotantes, progreso en
+segundo plano). La suite completa paso en el commit anterior (133/133). Sin push.
