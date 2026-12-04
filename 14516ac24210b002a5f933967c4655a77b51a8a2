@@ -1,0 +1,9 @@
+Verificacion (04/12/2026, Claude Code)
+- cargo fmt --all -- --check: sin cambios.
+- cargo test --workspace --offline -j 2 --no-fail-fast: 105 aprobadas, 0 fallidas.
+- cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings: 0 avisos.
+- Revision en 3 pasadas (diccionario, lista amplia y titulos en mayusculas) sobre literales
+  fuera de pruebas, sin lineas en ingles/portugues ni literales que leen Windows o winget.
+  El escaner inicial saltaba el codigo despues de un #[cfg(test)] suelto (widgets.rs,
+  task_queue.rs, icons.rs): corregido y revisado.
+- Pendiente: verlo en pantalla en la reinstalacion final.
