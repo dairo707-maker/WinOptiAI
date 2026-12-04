@@ -1,9 +1,11 @@
 //! Empaquetado de la version Rust: compilacion por etapas para poder firmar entre una y otra,
 //! ficha de version comprobada y firma local opcional (adaptado del PR de firma de la v0.6.10).
+//! Ademas, los exe no dependen del runtime de Visual C++ (arrancan en un Windows recien instalado).
 
 const BUILD: &str = include_str!("../../../scripts/build_rust_release.ps1");
 const ISS: &str = include_str!("../../../../packaging/installer_rust.iss");
 const APP_BUILD_RS: &str = include_str!("../../winopti-app/build.rs");
+const CARGO_CONFIG: &str = include_str!("../../../.cargo/config.toml");
 
 /// Cuerpo de una funcion del script (desde su `function` hasta la siguiente o el `switch` final).
 fn ps_function(name: &str) -> &'static str {
@@ -38,15 +40,18 @@ fn build_script_is_ascii_and_has_three_stages() {
             "{stage}"
         );
     }
-    // Reglas antivirus de la v0.6.10 tambien en el script de compilacion.
+    // Reglas antivirus de la v0.6.10 tambien en el script de compilacion. Los textos van por
+    // partes: security_and_parity.rs revisa que ningun .rs los contenga escritos tal cual.
+    let build = BUILD.to_ascii_lowercase();
     for banned in [
-        "-EncodedCommand",
-        "-ExecutionPolicy Bypass",
-        "-WindowStyle Hidden",
-        "taskkill",
-        "Add-Type",
+        concat!("-Encoded", "Command"),
+        concat!("-ExecutionPolicy", " Bypass"),
+        concat!("-WindowStyle", " Hidden"),
+        concat!("task", "kill"),
+        concat!("Add", "-Type"),
+        concat!("vss", "admin"),
     ] {
-        assert!(!BUILD.contains(banned), "{banned}");
+        assert!(!build.contains(&banned.to_ascii_lowercase()), "{banned}");
     }
 }
 
@@ -114,4 +119,78 @@ fn local_signing_is_off_without_certificate_and_uses_sha256_with_timestamp() {
     // Inno ya pone comillas a $f; las rutas con espacios van entre $q.
     let inno = ps_function("Get-InnoSignTool");
     assert!(inno.contains("' $f'") && inno.contains("'$q'"));
+}
+
+/// DLL que importa un ejecutable PE (tabla normal y diferida), en minusculas.
+fn pe_imports(data: &[u8]) -> Vec<String> {
+    let u16_at = |o: usize| usize::from(u16::from_le_bytes([data[o], data[o + 1]]));
+    let u32_at =
+        |o: usize| u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]) as usize;
+    let pe = u32_at(0x3C);
+    assert_eq!(&data[pe..pe + 4], b"PE\0\0", "no es un ejecutable PE");
+    let opt = pe + 24;
+    let opt_size = u16_at(pe + 20);
+    // Los directorios de datos empiezan a 112 bytes en PE32+ (64 bits) y a 96 en PE32.
+    let dirs = opt + if u16_at(opt) == 0x20B { 112 } else { 96 };
+    // (direccion virtual, tamano, posicion en el archivo) de cada seccion.
+    let sections: Vec<(usize, usize, usize)> = (0..u16_at(pe + 6))
+        .map(|i| {
+            let s = opt + opt_size + i * 40;
+            (
+                u32_at(s + 12),
+                u32_at(s + 8).max(u32_at(s + 16)),
+                u32_at(s + 20),
+            )
+        })
+        .collect();
+    let file_offset = |rva: usize| {
+        sections
+            .iter()
+            .find(|(va, size, _)| (*va..va + size).contains(&rva))
+            .map(|(va, _, raw)| rva - va + raw)
+            .expect("direccion fuera de las secciones")
+    };
+    let name_at = |off: usize| {
+        let len = data[off..].iter().position(|&b| b == 0).unwrap_or(0);
+        String::from_utf8_lossy(&data[off..off + len]).to_ascii_lowercase()
+    };
+    let mut names = Vec::new();
+    // Directorio 1: importaciones (descriptor de 20 bytes, nombre en +12).
+    // Directorio 13: importaciones diferidas (descriptor de 32 bytes, nombre en +4).
+    for (dir, desc_len, name_field) in [(1, 20, 12), (13, 32, 4)] {
+        let rva = u32_at(dirs + dir * 8);
+        if rva == 0 {
+            continue;
+        }
+        let mut off = file_offset(rva);
+        while data[off..off + desc_len].iter().any(|&b| b != 0) {
+            names.push(name_at(file_offset(u32_at(off + name_field))));
+            off += desc_len;
+        }
+    }
+    names
+}
+
+#[test]
+fn executables_do_not_need_the_visual_cpp_redistributable() {
+    // Sin esto la app no arranca en un Windows 11 recien instalado: falta VCRUNTIME140.dll, que
+    // trae el paquete Microsoft Visual C++ Redistributable y que el instalador no incluye.
+    assert!(CARGO_CONFIG.contains(r#"[target.'cfg(all(windows, target_env = "msvc"))']"#));
+    assert!(CARGO_CONFIG.contains(r#"rustflags = ["-C", "target-feature=+crt-static"]"#));
+    // Las pruebas se compilan con las mismas banderas que la app: el exe de esta prueba lo demuestra.
+    let exe = std::fs::read(std::env::current_exe().expect("ruta del exe")).expect("leer el exe");
+    let imports = pe_imports(&exe);
+    assert!(
+        imports.iter().any(|d| d == "kernel32.dll"),
+        "lectura de importaciones: {imports:?}"
+    );
+    // El runtime universal (api-ms-win-crt-*) es parte de Windows 10 y 11; estas DLL no.
+    let redistributable: Vec<&String> = imports
+        .iter()
+        .filter(|d| d.starts_with("vcruntime") || d.starts_with("msvcp"))
+        .collect();
+    assert!(
+        redistributable.is_empty(),
+        "el exe depende del paquete Visual C++ Redistributable: {redistributable:?}"
+    );
 }

@@ -28,6 +28,7 @@ WinOptiAI pasa a ser una aplicación nativa escrita en Rust: un solo ejecutable,
 - **Botones sin borde:** estilo flotante moderno con esquinas rectas. El botón principal de cada vista va relleno; los demás son transparentes y se iluminan al pasar el mouse. Las listas desplegables abiertas siguen el mismo estilo.
 
 ### Corregido
+- **Arranca en cualquier Windows 11:** la app y el portable ya no necesitan el paquete «Microsoft Visual C++ Redistributable» (`VCRUNTIME140.dll`), que no viene en un Windows recién instalado y que el instalador no trae. Ese componente va ahora dentro del ejecutable: la app ya no carga esos archivos de Visual C++.
 - **Bóveda de Cuarentena:** dos operaciones al mismo tiempo ya no pueden perder registros de restauración. El registro se confirma por tramos y, si estuviera dañado, se respalda en lugar de sobrescribirlo.
 - **Deshacer y Optimizar unidad** ya no congelan la ventana: Deshacer pasa por la cola y la optimización espera el permiso de administrador (UAC) en segundo plano.
 - **Autolimpiar duplicados** vuelve a mostrar el resumen (copias, tamaño, carpetas y grupos protegidos) y pide confirmación antes de mover nada; con varios grupos seleccionados, actúa solo sobre esos.
