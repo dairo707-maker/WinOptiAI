@@ -38,9 +38,9 @@ pub enum AutoCleanRule {
 impl AutoCleanRule {
     pub fn label(self) -> &'static str {
         match self {
-            AutoCleanRule::KeepOldest => "Conservar mas antiguo",
-            AutoCleanRule::KeepNewest => "Conservar mas reciente",
-            AutoCleanRule::KeepShortestPath => "Conservar ruta mas corta",
+            AutoCleanRule::KeepOldest => "Conservar más antiguo",
+            AutoCleanRule::KeepNewest => "Conservar más reciente",
+            AutoCleanRule::KeepShortestPath => "Conservar ruta más corta",
             AutoCleanRule::KeepOutsideDownloads => "Conservar fuera de Descargas",
         }
     }
@@ -476,7 +476,7 @@ pub fn find_duplicates(
         }
     }
     if let Some(cb) = progress {
-        cb(100, "Analisis de duplicados completado");
+        cb(100, "Análisis de duplicados completado");
     }
 
     DuplicateResults {

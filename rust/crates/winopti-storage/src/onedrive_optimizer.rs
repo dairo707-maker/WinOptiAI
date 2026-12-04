@@ -232,7 +232,7 @@ pub fn scan_local_onedrive_candidates(
 
     candidates.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
     if let Some(cb) = progress {
-        cb(100, "Analisis OneDrive local completado");
+        cb(100, "Análisis OneDrive local completado");
     }
     candidates
 }
@@ -267,7 +267,7 @@ pub fn dehydrate_local_onedrive_files(
         }
     }
     if let Some(cb) = progress {
-        cb(100, "Deshidratacion OneDrive completada");
+        cb(100, "Deshidratación OneDrive completada");
     }
     rep
 }

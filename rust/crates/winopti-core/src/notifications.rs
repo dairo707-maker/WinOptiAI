@@ -187,9 +187,9 @@ impl PeriodicAdvisor {
         }
         if zombie_count >= 2 && zombie_ram_mb >= 200.0 && self.can_emit("zombies", now_secs) {
             out.push(AdvisorSuggestion {
-                title: "Workers MCP / Node huerfanos".to_string(),
+                title: "Workers MCP / Node huérfanos".to_string(),
                 detail: format!(
-                    "Hay {zombie_count} procesos huerfanos reteniendo {zombie_ram_mb:.0} MB de RAM. Revisa el Cazador MCP en Procesos e IA."
+                    "Hay {zombie_count} procesos huérfanos reteniendo {zombie_ram_mb:.0} MB de RAM. Revisa el Cazador MCP en Procesos e IA."
                 ),
                 action_tab: 2,
             });

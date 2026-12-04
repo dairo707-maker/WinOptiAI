@@ -66,11 +66,11 @@ const UPGRADE_OK_PROTECTED: &[&str] = &[
 const RETIRED_PACKAGES: &[(&str, &str)] = &[
     (
         "teams machine-wide installer",
-        "Teams clasico fue retirado por Microsoft: ya no recibe actualizaciones. El Teams nuevo no lo necesita; puedes desinstalarlo.",
+        "Teams clásico fue retirado por Microsoft: ya no recibe actualizaciones. El Teams nuevo no lo necesita; puedes desinstalarlo.",
     ),
     (
         "microsoft.teams.classic",
-        "Teams clasico fue retirado por Microsoft: ya no recibe actualizaciones. El Teams nuevo no lo necesita; puedes desinstalarlo.",
+        "Teams clásico fue retirado por Microsoft: ya no recibe actualizaciones. El Teams nuevo no lo necesita; puedes desinstalarlo.",
     ),
 ];
 
@@ -185,13 +185,13 @@ pub fn is_protected_application(name: &str, publisher: &str, install_location: &
         return "Entrada sin nombre".to_string();
     }
     if low.contains("winoptiai") || low.contains("trodai") {
-        return "Aplicacion activa de mantenimiento (WinOptiAI)".to_string();
+        return "Aplicación activa de mantenimiento (WinOptiAI)".to_string();
     }
     if PROTECTED_NAME_KEYWORDS.iter().any(|k| low.contains(k)) {
-        return "Componente critico de sistema, seguridad o runtime".to_string();
+        return "Componente crítico de sistema, seguridad o runtime".to_string();
     }
     if PROTECTED_PREFIXES.iter().any(|p| low.starts_with(p)) {
-        return "Paquete de actualizacion/runtime del sistema operativo".to_string();
+        return "Paquete de actualización/runtime del sistema operativo".to_string();
     }
     if pub_low.contains("bitdefender") {
         return "Software de seguridad/antivirus protegido".to_string();
@@ -632,7 +632,7 @@ pub fn check_app_updates_winget(apps: &mut Vec<InstalledApp>) -> (usize, String)
     if !is_winget_available() {
         return (
             0,
-            "winget no esta disponible en este equipo (solo listado del Registro).".to_string(),
+            "winget no está disponible en este equipo (solo listado del Registro).".to_string(),
         );
     }
     let out = Command::new(winget_exe())
@@ -709,9 +709,9 @@ pub fn check_app_updates_winget(apps: &mut Vec<InstalledApp>) -> (usize, String)
     sort_installed_apps(apps);
 
     let msg = if matched > 0 {
-        format!("Se encontraron {matched} actualizacion(es) disponible(s) via winget.")
+        format!("Se encontraron {matched} actualización(es) disponible(s) vía winget.")
     } else {
-        "Todas las aplicaciones compatibles estan al dia segun winget.".to_string()
+        "Todas las aplicaciones compatibles están al día según winget.".to_string()
     };
     (matched, msg)
 }
@@ -733,7 +733,7 @@ pub fn ensure_winget_direct_download(path: Option<&Path>) -> String {
 
     if p.exists() {
         let Ok(raw) = fs::read_to_string(p) else {
-            return "omitido: no se pudo leer la configuracion de winget".to_string();
+            return "omitido: no se pudo leer la configuración de winget".to_string();
         };
         let stripped = raw.trim_start_matches('\u{feff}');
         let no_comments: String = stripped
@@ -755,7 +755,7 @@ pub fn ensure_winget_direct_download(path: Option<&Path>) -> String {
         };
         root_obj = m.clone();
     } else if !p.parent().map(|par| par.exists()).unwrap_or(false) {
-        return "omitido: winget no esta instalado para este usuario".to_string();
+        return "omitido: winget no está instalado para este usuario".to_string();
     }
 
     let already = root_obj
@@ -931,7 +931,7 @@ pub fn classify_winget_failure(returncode: i32, output: &str) -> (&'static str, 
         {
             return (
                 "ok_restart",
-                "Actualizacion completada (reinicia la app o el equipo si lo pide).".to_string(),
+                "Actualización completada (reinicia la app o el equipo si lo pide).".to_string(),
                 url,
             );
         }
@@ -940,7 +940,7 @@ pub fn classify_winget_failure(returncode: i32, output: &str) -> (&'static str, 
     if WINGET_REBOOT_REQUIRED_CODES.contains(&code) {
         return (
             "ok_restart",
-            "Actualizacion completada (requiere reiniciar la aplicacion o el equipo).".to_string(),
+            "Actualización completada (requiere reiniciar la aplicación o el equipo).".to_string(),
             url,
         );
     }
@@ -987,7 +987,7 @@ pub fn classify_winget_failure(returncode: i32, output: &str) -> (&'static str, 
     {
         return (
             "tls_error",
-            "Windows rechazo el certificado HTTPS del servidor (0x80072F0D). Revisa tu red o actualiza desde el sitio oficial."
+            "Windows rechazó el certificado HTTPS del servidor (0x80072F0D). Revisa tu red o actualiza desde el sitio oficial."
                 .to_string(),
             url,
         );
@@ -997,7 +997,7 @@ pub fn classify_winget_failure(returncode: i32, output: &str) -> (&'static str, 
         return (
             "blocked",
             format!(
-                "Estaban abiertos {}. Cierralos y vuelve a intentar.",
+                "Estaban abiertos {}. Ciérralos y vuelve a intentar.",
                 blocking.join(", ")
             ),
             url,
@@ -1006,7 +1006,7 @@ pub fn classify_winget_failure(returncode: i32, output: &str) -> (&'static str, 
     if (low.contains("desinstalaci") || low.contains("uninstall")) && low.contains("1603") {
         return (
             "uninstall_failed",
-            "No se pudo quitar la version anterior (1603). Desinstalala y luego instala la nueva, o usa el modo interactivo."
+            "No se pudo quitar la versión anterior (1603). Desinstálala y luego instala la nueva, o usa el modo interactivo."
                 .to_string(),
             url,
         );
@@ -1029,7 +1029,7 @@ pub fn classify_winget_failure(returncode: i32, output: &str) -> (&'static str, 
         .chars()
         .take(160)
         .collect();
-    ("failed", format!("codigo 0x{code:08X}: {snippet}"), url)
+    ("failed", format!("código 0x{code:08X}: {snippet}"), url)
 }
 
 pub fn running_app_processes(app: &InstalledApp) -> Vec<String> {
@@ -1107,16 +1107,16 @@ where
     if !is_winget_available() {
         return (
             false,
-            "winget no esta disponible en este equipo.".to_string(),
+            "winget no está disponible en este equipo.".to_string(),
         );
     }
     ensure_winget_direct_download(None);
     let target = if app.available_version.is_empty() {
-        "ultima".to_string()
+        "la última versión".to_string()
     } else {
-        app.available_version.clone()
+        format!("la versión {}", app.available_version)
     };
-    on_progress(5, &format!("Actualizando {} -> {target}...", app.name));
+    on_progress(5, &format!("Actualizando {} a {target}...", app.name));
 
     let log_path = winget_log_path(app);
     let log_file = match OpenOptions::new()
@@ -1188,7 +1188,7 @@ where
             return (
                 false,
                 format!(
-                    "{}: la actualizacion ya iniciada sigue en segundo plano hasta terminar (no se interrumpe para no romper la instalacion).",
+                    "{}: la actualización ya iniciada sigue en segundo plano hasta terminar (no se interrumpe para no romper la instalación).",
                     app.name
                 ),
             );
@@ -1197,7 +1197,7 @@ where
             return (
                 false,
                 format!(
-                    "{} lleva {} min instalandose: sigue en segundo plano. Busca actualizaciones de nuevo en unos minutos.",
+                    "{} lleva {} min instalándose: sigue en segundo plano. Busca actualizaciones de nuevo en unos minutos.",
                     app.name,
                     elapsed / 60
                 ),
@@ -1238,21 +1238,21 @@ where
             on_progress(100, &format!("{} actualizado", app.name));
             let msg = if category == "ok_restart" {
                 format!(
-                    "{} actualizado correctamente ({target}; reinicia la app o PC si lo solicita).",
+                    "{} actualizado correctamente a {target} (reinicia la app o el PC si lo solicita).",
                     app.name
                 )
             } else {
-                format!("{} actualizado correctamente ({target}).", app.name)
+                format!("{} actualizado correctamente a {target}.", app.name)
             };
             (true, msg)
         }
         "al_dia" => {
             app.upgrade_status.clear();
             app.upgrade_note.clear();
-            on_progress(100, &format!("{} al dia", app.name));
+            on_progress(100, &format!("{} al día", app.name));
             (
                 true,
-                format!("{} ya estaba en la ultima version.", app.name),
+                format!("{} ya estaba en la última versión.", app.name),
             )
         }
         _ => {
@@ -1286,7 +1286,7 @@ pub fn upgrade_app_winget_elevated(app: &mut InstalledApp) -> (bool, String) {
         return (
             false,
             format!(
-                "{}: sin un ID de winget valido no se actualiza con permisos de administrador. Usa Actualizar o el instalador interactivo.",
+                "{}: sin un ID de winget válido no se actualiza con permisos de administrador. Usa Actualizar o el instalador interactivo.",
                 app.name
             ),
         );
@@ -1294,7 +1294,7 @@ pub fn upgrade_app_winget_elevated(app: &mut InstalledApp) -> (bool, String) {
     if !is_winget_available() {
         return (
             false,
-            "winget no esta disponible en este equipo.".to_string(),
+            "winget no está disponible en este equipo.".to_string(),
         );
     }
     let args = format!(
@@ -1315,14 +1315,14 @@ pub fn elevated_upgrade_verdict(app: &mut InstalledApp, outcome: ElevatedRun) ->
     match outcome {
         ElevatedRun::NotStarted => (
             false,
-            format!("Elevacion UAC cancelada o rechazada para {}.", app.name),
+            format!("Elevación UAC cancelada o rechazada para {}.", app.name),
         ),
         ElevatedRun::StillRunning => {
-            app.upgrade_note = "Instalacion elevada UAC en curso.".to_string();
+            app.upgrade_note = "Instalación elevada UAC en curso.".to_string();
             (
                 false,
                 format!(
-                    "{} lleva mas de {} min instalandose con permisos de Administrador: sigue en segundo plano.",
+                    "{} lleva más de {} min instalándose con permisos de Administrador: sigue en segundo plano.",
                     app.name,
                     WINGET_UPGRADE_MAX_WAIT_SECS / 60
                 ),
@@ -1344,7 +1344,7 @@ pub fn elevated_upgrade_verdict(app: &mut InstalledApp, outcome: ElevatedRun) ->
                     app.upgrade_note.clear();
                     (
                         true,
-                        format!("{} ya estaba en la ultima version.", app.name),
+                        format!("{} ya estaba en la última versión.", app.name),
                     )
                 }
                 _ => {
@@ -1365,7 +1365,7 @@ pub fn upgrade_app_winget_interactive(app: &mut InstalledApp) -> (bool, String) 
     if !is_winget_available() {
         return (
             false,
-            "winget no esta disponible en este equipo.".to_string(),
+            "winget no está disponible en este equipo.".to_string(),
         );
     }
     let mut args = vec!["upgrade"];
@@ -1392,7 +1392,7 @@ pub fn upgrade_app_winget_interactive(app: &mut InstalledApp) -> (bool, String) 
             (
                 true,
                 format!(
-                    "{}: se abrio su instalador. Completa los pasos en esa ventana.",
+                    "{}: se abrió su instalador. Completa los pasos en esa ventana.",
                     app.name
                 ),
             )
@@ -1419,7 +1419,7 @@ pub fn bulk_upgrade_skip_reason(app: &InstalledApp) -> String {
         return block;
     }
     if app.available_version.is_empty() {
-        return "Sin nueva version".to_string();
+        return "Sin nueva versión".to_string();
     }
     let low = format!("{} {}", app.name, app.winget_id).to_ascii_lowercase();
     if BULK_SKIP_KEYWORDS.iter().any(|k| low.contains(k)) {
@@ -1430,7 +1430,7 @@ pub fn bulk_upgrade_skip_reason(app: &InstalledApp) -> String {
         major_version(&app.available_version),
     ) {
         if cur < 1000 && new > cur {
-            return format!("Salto de version mayor (de {cur} a {new}): revisar antes");
+            return format!("Salto de versión mayor (de {cur} a {new}): revisar antes");
         }
     }
     String::new()
@@ -1610,12 +1610,12 @@ pub fn uninstall_installed_app(app: &InstalledApp, engine: &mut SREPolicyEngine)
                 let _ = engine.record_audit_event(
                     "USER",
                     "APP_UNINSTALL",
-                    &format!("Desinstalada '{}' via winget", app.name),
+                    &format!("Desinstalada '{}' vía winget", app.name),
                     0.0,
                 );
                 return (
                     true,
-                    format!("{} desinstalado correctamente via winget.", app.name),
+                    format!("{} desinstalado correctamente vía winget.", app.name),
                 );
             }
         }
@@ -1632,7 +1632,7 @@ pub fn uninstall_installed_app(app: &InstalledApp, engine: &mut SREPolicyEngine)
         return (
             false,
             format!(
-                "No hay comando de desinstalacion registrado para {}.",
+                "No hay comando de desinstalación registrado para {}.",
                 app.name
             ),
         );
@@ -1669,7 +1669,7 @@ pub fn uninstall_installed_app(app: &InstalledApp, engine: &mut SREPolicyEngine)
     if matches!(outcome, Some(1602) | Some(1223)) {
         return (
             false,
-            format!("Desinstalacion de '{}' cancelada por el usuario.", app.name),
+            format!("Desinstalación de '{}' cancelada por el usuario.", app.name),
         );
     }
     // Muchos desinstaladores (NSIS, Inno) se copian a %TEMP% y siguen trabajando despues de que
@@ -1762,12 +1762,12 @@ pub fn uninstall_verdict(
         Some(0) => (
             false,
             format!(
-                "El desinstalador de '{name}' termino, pero la app sigue registrada. Si quedo una ventana del desinstalador abierta, completala y vuelve a escanear."
+                "El desinstalador de '{name}' terminó, pero la app sigue registrada. Si quedó una ventana del desinstalador abierta, complétala y vuelve a escanear."
             ),
         ),
         Some(code) => (
             false,
-            format!("El desinstalador de '{name}' finalizo con codigo {code}: la app sigue instalada."),
+            format!("El desinstalador de '{name}' finalizó con código {code}: la app sigue instalada."),
         ),
     }
 }

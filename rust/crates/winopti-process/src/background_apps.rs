@@ -80,15 +80,15 @@ pub struct BackgroundApp {
 pub fn caution_note(name: &str) -> &'static str {
     let low = name.trim().to_ascii_lowercase().replace(' ', "");
     if low.contains("onedrive") {
-        "Detiene la sincronizacion de OneDrive hasta que se vuelva a abrir."
+        "Detiene la sincronización de OneDrive hasta que se vuelva a abrir."
     } else if low.contains("whatsapp") {
         "Dejaras de recibir notificaciones de WhatsApp hasta abrirlo."
     } else if low.contains("teams") {
         "Dejaras de recibir llamadas y chats de Teams hasta abrirlo."
     } else if low.contains("dropbox") {
-        "Detiene la sincronizacion de Dropbox."
+        "Detiene la sincronización de Dropbox."
     } else if low.contains("googledrive") {
-        "Detiene la sincronizacion de Google Drive."
+        "Detiene la sincronización de Google Drive."
     } else {
         "Sin ventana abierta: se puede cerrar sin perder trabajo."
     }

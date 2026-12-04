@@ -398,7 +398,7 @@ impl QuarantineVault {
     fn save_manifest_unlocked(&self, records: &[QuarantineRecord]) -> Result<(), SafetyError> {
         if self.manifest_unreadable.load(Ordering::SeqCst) {
             return Err(SafetyError::Io(std::io::Error::other(
-                "no se pudo leer el registro de la Boveda (manifest.json); no se sobrescribe para no perder los datos de restauracion",
+                "no se pudo leer el registro de la Bóveda (manifest.json); no se sobrescribe para no perder los datos de restauración",
             )));
         }
         let json = serde_json::to_string_pretty(records)?;
@@ -468,9 +468,9 @@ impl QuarantineVault {
             // Sin registro no habria forma de restaurarlo: se devuelve a su lugar.
             let back = move_fast(&vault_target, source).is_ok();
             let note = if back {
-                "el archivo quedo en su lugar original"
+                "el archivo quedó en su lugar original"
             } else {
-                "el archivo quedo en la Boveda sin registro"
+                "el archivo quedó en la Bóveda sin registro"
             };
             return (
                 false,
@@ -480,7 +480,7 @@ impl QuarantineVault {
         }
         (
             true,
-            "Movido a cuarentena con respaldo de restauracion".to_string(),
+            "Movido a cuarentena con respaldo de restauración".to_string(),
             Some(record),
         )
     }
@@ -502,7 +502,7 @@ impl QuarantineVault {
         if !vault_path.exists() {
             return (
                 false,
-                "El archivo fisico ya no existe en la boveda".to_string(),
+                "El archivo físico ya no existe en la bóveda".to_string(),
             );
         }
 
@@ -512,7 +512,7 @@ impl QuarantineVault {
                 return (false, "Error leyendo manifiesto del lote".to_string());
             };
             let Ok(entries) = serde_json::from_str::<Vec<(String, String)>>(&raw) else {
-                return (false, "Manifiesto de lote invalido".to_string());
+                return (false, "Manifiesto de lote inválido".to_string());
             };
             let files_dir = vault_path.join("files");
             let mut restored = 0usize;
@@ -538,7 +538,7 @@ impl QuarantineVault {
             }
             return (
                 true,
-                format!("Lote restaurado: {restored} archivos devueltos a su ubicacion original"),
+                format!("Lote restaurado: {restored} archivos devueltos a su ubicación original"),
             );
         }
 
@@ -558,7 +558,7 @@ impl QuarantineVault {
             match compute_sha256(&vault_path) {
                 Ok(actual) if actual == rec.sha256 => {}
                 _ => {
-                    return (false, "Fallo de integridad SHA-256 en boveda".to_string());
+                    return (false, "Fallo de integridad SHA-256 en bóveda".to_string());
                 }
             }
         }
@@ -952,7 +952,7 @@ impl QuarantineVault {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let records = self.load_manifest_unlocked();
         let Some(rec) = records.iter().find(|r| r.item_id == item_id).cloned() else {
-            return (false, "Registro no encontrado en la boveda".to_string());
+            return (false, "Registro no encontrado en la bóveda".to_string());
         };
         let vp = Path::new(&rec.vault_path);
         let removed = if !vp.exists() {
@@ -965,7 +965,7 @@ impl QuarantineVault {
         if !removed {
             return (
                 false,
-                "No se pudo eliminar el elemento fisico (puede estar bloqueado)".to_string(),
+                "No se pudo eliminar el elemento físico (puede estar bloqueado)".to_string(),
             );
         }
         let kept: Vec<QuarantineRecord> = records

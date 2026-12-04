@@ -17,7 +17,7 @@ pub const LEGEND_ITEMS: &[(&str, &str)] = &[
     ("Modelos IA / Binarios", "IA / Binarios"),
     ("Documentos", "Documentos"),
     ("Archivos Comprimidos", "Comprimidos"),
-    ("Imagenes", "Imagenes"),
+    ("Imágenes", "Imágenes"),
     ("Otros", "Otros / Mixto"),
 ];
 
@@ -54,13 +54,13 @@ pub fn treemap_category_colors(category: &str, is_dark: bool) -> (Color32, Color
         "Video" => ("#15375C", "#0EA5E9", "#BFDBFE", "#2563EB"),
         "Modelos IA / Binarios" => ("#232959", "#6366F1", "#C7D2FE", "#4F46E5"),
         "Documentos" => ("#123E38", "#10B981", "#A7F3D0", "#059669"),
-        "Datos y Codigo" => ("#16403B", "#14B8A6", "#99F6E4", "#0D9488"),
+        "Datos y Código" => ("#16403B", "#14B8A6", "#99F6E4", "#0D9488"),
         "Archivos Comprimidos" => ("#453013", "#F59E0B", "#FDE68A", "#D97706"),
         "Instaladores y Ejecutables" => ("#462A16", "#FB923C", "#FED7AA", "#EA580C"),
-        "Imagenes" => ("#47212C", "#F43F5E", "#FECDD3", "#E11D48"),
+        "Imágenes" => ("#47212C", "#F43F5E", "#FECDD3", "#E11D48"),
         "Audio" => ("#3C234B", "#A855F7", "#E9D5FF", "#9333EA"),
         "Correo (Outlook)" => ("#1E3A5F", "#38BDF8", "#BAE6FD", "#0284C7"),
-        "Maquinas virtuales" => ("#3A2449", "#8B5CF6", "#DDD6FE", "#7C3AED"),
+        "Máquinas virtuales" => ("#3A2449", "#8B5CF6", "#DDD6FE", "#7C3AED"),
         "Registros y temporales" => ("#333845", "#94A3B8", "#E2E8F0", "#64748B"),
         _ => ("#17233E", "#3B82F6", "#CBD5E1", "#475569"),
     };
@@ -307,7 +307,7 @@ impl TreemapState {
             painter.text(
                 canvas.center(),
                 Align2::CENTER_CENTER,
-                "Carpeta vacia o protegida.",
+                "Carpeta vacía o protegida.",
                 FontId::proportional(12.0),
                 pal.text_muted,
             );

@@ -46,7 +46,7 @@ impl Default for AboutUpdaterDialogState {
     fn default() -> Self {
         Self {
             open: false,
-            status_text: format!("Version instalada: v{APP_VERSION} (Motor nativo Rust)."),
+            status_text: format!("Versión instalada: v{APP_VERSION} (Motor nativo Rust)."),
             release: None,
             release_blocks: Vec::new(),
             bg_rx: None,

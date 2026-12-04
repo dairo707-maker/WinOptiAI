@@ -89,7 +89,7 @@ where
     F: FnMut(&[u8], u64, Option<u64>) -> bool,
 {
     let (host, port, path) =
-        split_https_url(url).ok_or_else(|| "direccion no permitida (solo https)".to_string())?;
+        split_https_url(url).ok_or_else(|| "dirección no permitida (solo https)".to_string())?;
     let agent_w = to_wide_null(opts.user_agent);
     let session = HInternet(unsafe {
         WinHttpOpen(
@@ -142,7 +142,7 @@ where
     }
     let announced = query_number(request.0, WINHTTP_QUERY_CONTENT_LENGTH).map(u64::from);
     if announced.is_some_and(|n| n > opts.max_bytes) {
-        return Err("la respuesta supera el tamano permitido".to_string());
+        return Err("la respuesta supera el tamaño permitido".to_string());
     }
 
     let mut received = 0u64;
@@ -163,7 +163,7 @@ where
         }
         received += u64::from(read);
         if received > opts.max_bytes {
-            return Err("la respuesta supera el tamano permitido".to_string());
+            return Err("la respuesta supera el tamaño permitido".to_string());
         }
         if !sink(&buf[..read as usize], received, announced) {
             return Err("descarga cancelada".to_string());

@@ -438,7 +438,7 @@ impl<M: Send + 'static> ViewTasks<M> {
             Some(t) => {
                 let extra = self.tasks.len() - 1;
                 Some(if extra > 0 {
-                    format!("{} (+{extra} mas)", t.label)
+                    format!("{} (+{extra} más)", t.label)
                 } else {
                     t.label.clone()
                 })

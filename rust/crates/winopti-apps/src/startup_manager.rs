@@ -187,7 +187,7 @@ pub fn classify_startup_item(
             "DESACTIVAR",
             "risk",
             format!(
-                "Inactiva hace {} dias; consume arranque sin uso",
+                "Inactiva hace {} días; consume arranque sin uso",
                 age_days as i64
             ),
             false,
@@ -246,7 +246,7 @@ pub fn apply_enabled_state(item: &mut StartupItem) {
         item.recommendation = "LISTO".to_string();
         item.rec_tone = "ok".to_string();
         item.reason =
-            "Ya no arranca con Windows; reactivalo solo si lo necesitas al iniciar".to_string();
+            "Ya no arranca con Windows; reactívalo solo si lo necesitas al iniciar".to_string();
     }
 }
 
@@ -831,7 +831,7 @@ where
     progress_cb(75, "Consultando tareas programadas de inicio...");
     items.extend(scan_scheduled_logon_tasks(&usage_map, &ram_map, now));
 
-    progress_cb(90, "Consultando servicios automaticos de terceros...");
+    progress_cb(90, "Consultando servicios automáticos de terceros...");
     items.extend(scan_third_party_services(&usage_map, &ram_map, now));
 
     for item in &mut items {
@@ -887,7 +887,7 @@ fn apply_startup_toggle(
         return (
             false,
             format!(
-                "'{}' esta protegida (seguridad/hardware/nube) y no debe desactivarse.",
+                "'{}' está protegida (seguridad/hardware/nube) y no debe desactivarse.",
                 item.name
             ),
         );
@@ -988,7 +988,7 @@ fn apply_startup_toggle(
     }
 
     let Some((hive, sub)) = approved_spec(&item.location_kind) else {
-        return (false, "Ubicacion de inicio no soportada.".to_string());
+        return (false, "Ubicación de inicio no soportada.".to_string());
     };
     let payload = startup_approved_payload(enable, None);
     let action_lbl = if enable { "reactivada" } else { "desactivada" };

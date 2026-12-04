@@ -68,10 +68,10 @@ pub fn parse_driver_search(stdout: &str) -> Result<Vec<DriverUpdate>, String> {
     }
     if trimmed.starts_with('[') {
         serde_json::from_str::<Vec<DriverUpdate>>(trimmed)
-            .map_err(|e| format!("JSON invalido de WUA: {e}"))
+            .map_err(|e| format!("JSON inválido de WUA: {e}"))
     } else if trimmed.starts_with('{') {
         let single: DriverUpdate =
-            serde_json::from_str(trimmed).map_err(|e| format!("JSON invalido de WUA: {e}"))?;
+            serde_json::from_str(trimmed).map_err(|e| format!("JSON inválido de WUA: {e}"))?;
         Ok(vec![single])
     } else {
         Err("Respuesta inesperada del servicio Windows Update".to_string())
@@ -119,7 +119,7 @@ pub fn check_pending_driver_updates() -> DriverCheckResult {
         Ok(res) => DriverCheckResult {
             ok: false,
             status_text: if res.stderr.trim().is_empty() {
-                "Windows Update no respondio a la consulta de controladores.".to_string()
+                "Windows Update no respondió a la consulta de controladores.".to_string()
             } else {
                 res.stderr.trim().chars().take(180).collect()
             },

@@ -65,7 +65,7 @@ impl NotificationsDrawerState {
                     if ui
                         .add_enabled(
                             self.unread > 0,
-                            egui::Button::new("Marcar leidos").rounding(Rounding::ZERO),
+                            egui::Button::new("Marcar leídos").rounding(Rounding::ZERO),
                         )
                         .clicked()
                     {

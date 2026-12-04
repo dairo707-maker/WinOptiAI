@@ -31,23 +31,23 @@ pub fn read_hiberboot_enabled() -> Option<u32> {
 /// Veredicto de "Desactivar inicio rapido": solo se da por hecho si el Registro lo confirma.
 pub fn fast_startup_result(outcome: ElevatedRun, hiberboot_now: Option<u32>) -> (bool, String) {
     match outcome {
-        ElevatedRun::NotStarted => (false, "Operacion cancelada en solicitud UAC.".to_string()),
+        ElevatedRun::NotStarted => (false, "Operación cancelada en solicitud UAC.".to_string()),
         _ if hiberboot_now == Some(0) => (
             true,
-            "Inicio rapido desactivado (aplica en el proximo apagado).".to_string(),
+            "Inicio rápido desactivado (aplica en el próximo apagado).".to_string(),
         ),
         ElevatedRun::Exited(0) => (
             false,
-            "Windows no confirmo el cambio del inicio rapido; revisalo en Opciones de energia."
+            "Windows no confirmó el cambio del inicio rápido; revísalo en Opciones de energía."
                 .to_string(),
         ),
         ElevatedRun::Exited(code) => (
             false,
-            format!("reg.exe no pudo desactivar el inicio rapido (codigo {code})."),
+            format!("reg.exe no pudo desactivar el inicio rápido (código {code})."),
         ),
         ElevatedRun::StillRunning => (
             false,
-            "El cambio del inicio rapido sigue en proceso; vuelve a auditar en un momento."
+            "El cambio del inicio rápido sigue en proceso; vuelve a auditar en un momento."
                 .to_string(),
         ),
     }
@@ -58,7 +58,7 @@ pub fn uefi_restart_result(outcome: ElevatedRun) -> (bool, String) {
     match outcome {
         ElevatedRun::Exited(0) => (
             true,
-            "Reinicio a configuracion UEFI/BIOS programado en 5 segundos.".to_string(),
+            "Reinicio a configuración UEFI/BIOS programado en 5 segundos.".to_string(),
         ),
         ElevatedRun::NotStarted => (
             false,
@@ -67,12 +67,12 @@ pub fn uefi_restart_result(outcome: ElevatedRun) -> (bool, String) {
         ElevatedRun::Exited(code) => (
             false,
             format!(
-                "Windows no programo el reinicio a UEFI (codigo {code}); este equipo puede no admitir el arranque directo al firmware."
+                "Windows no programó el reinicio a UEFI (código {code}); este equipo puede no admitir el arranque directo al firmware."
             ),
         ),
         ElevatedRun::StillRunning => (
             true,
-            "Reinicio a UEFI solicitado; Windows aun lo esta procesando.".to_string(),
+            "Reinicio a UEFI solicitado; Windows aún lo está procesando.".to_string(),
         ),
     }
 }
@@ -343,10 +343,10 @@ pub fn parse_hardware_audit_json(
 ) -> Result<HardwareAuditReport, String> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
-        return Err("Salida vacia de auditoria WMI/CIM".to_string());
+        return Err("Salida vacía de auditoría WMI/CIM".to_string());
     }
     let payload: RawAuditPayload = serde_json::from_str(trimmed)
-        .map_err(|e| format!("JSON invalido de auditoria hardware: {e}"))?;
+        .map_err(|e| format!("JSON inválido de auditoría hardware: {e}"))?;
 
     let boot_drive_type = payload
         .disks
@@ -428,13 +428,13 @@ fn build_recommendations(report: &mut HardwareAuditReport, power: &ActivePowerSt
         recs.push(AuditRecommendation {
             id: "thermal_aggressive".to_string(),
             severity: "warning".to_string(),
-            category: "Termica".to_string(),
-            title: "Plan de energia muy agresivo en CA".to_string(),
+            category: "Térmica".to_string(),
+            title: "Plan de energía muy agresivo en CA".to_string(),
             detail: format!(
                 "El esquema activo ({}) empuja Turbo agresivo / EPP bajo, elevando temperatura del chasis.",
                 report.active_power_scheme
             ),
-            action_label: "Aplicar Frio / Silencioso".to_string(),
+            action_label: "Aplicar Frío / Silencioso".to_string(),
             action_id: "apply_cool_profile".to_string(),
             impact: "Reduce ~10-18 C y ruido de ventilador".to_string(),
         });
@@ -463,11 +463,11 @@ fn build_recommendations(report: &mut HardwareAuditReport, power: &ActivePowerSt
                 severity: "warning".to_string(),
                 category: "Disco".to_string(),
                 title: format!("SSD caliente ({} C): {}", d.temp_c, d.name),
-                detail: "Temperatura de unidad por encima de 65 C sostenidos reduce vida util."
+                detail: "Temperatura de unidad por encima de 65 C sostenidos reduce vida útil."
                     .to_string(),
-                action_label: "Aplicar Frio / Silencioso".to_string(),
+                action_label: "Aplicar Frío / Silencioso".to_string(),
                 action_id: "apply_cool_profile".to_string(),
-                impact: "Baja carga termica interna".to_string(),
+                impact: "Baja carga térmica interna".to_string(),
             });
         }
         if d.wear_pct >= 80 {
@@ -491,10 +491,10 @@ fn build_recommendations(report: &mut HardwareAuditReport, power: &ActivePowerSt
             severity: "critical".to_string(),
             category: "Sistema".to_string(),
             title: format!(
-                "Errores criticos recientes (14d): {} WHEA, {} BSOD",
+                "Errores críticos recientes (14d): {} WHEA, {} BSOD",
                 report.whea_hardware_errors_14d, report.bugcheck_count_14d
             ),
-            detail: "Windows registro fallos de hardware o reinicios inesperados en los ultimos 14 dias."
+            detail: "Windows registró fallos de hardware o reinicios inesperados en los últimos 14 días."
                 .to_string(),
             action_label: "Reparar imagen (DISM + SFC)".to_string(),
             action_id: "run_sfc_dism".to_string(),
@@ -507,14 +507,14 @@ fn build_recommendations(report: &mut HardwareAuditReport, power: &ActivePowerSt
             severity: "warning".to_string(),
             category: "Disco".to_string(),
             title: format!(
-                "{} errores de disco registrados en 14 dias",
+                "{} errores de disco registrados en 14 días",
                 report.disk_errors_14d
             ),
             detail: "El Visor de eventos reporto reintentos de lectura/escritura en disco."
                 .to_string(),
             action_label: "Ejecutar CHKDSK C: /scan".to_string(),
             action_id: "run_chkdsk_scan".to_string(),
-            impact: "Diagnostico en linea sin reiniciar".to_string(),
+            impact: "Diagnóstico en línea sin reiniciar".to_string(),
         });
     }
 
@@ -529,10 +529,10 @@ fn build_recommendations(report: &mut HardwareAuditReport, power: &ActivePowerSt
                         severity: "info".to_string(),
                         category: "GPU".to_string(),
                         title: format!("Driver Intel GPU ({}) anterior a rama 32.x", g.driver),
-                        detail: format!("Adaptador {} con version {}.", g.name, g.driver),
+                        detail: format!("Adaptador {} con versión {}.", g.name, g.driver),
                         action_label: "Actualizar Intel GPU".to_string(),
                         action_id: "update_intel_gpu".to_string(),
-                        impact: "Mejora estabilidad grafica y OpenCL/DX12".to_string(),
+                        impact: "Mejora estabilidad gráfica y OpenCL/DX12".to_string(),
                     });
                 }
             }
@@ -564,7 +564,7 @@ fn build_recommendations(report: &mut HardwareAuditReport, power: &ActivePowerSt
                 ),
                 action_label: oem_label.to_string(),
                 action_id: oem_action.to_string(),
-                impact: "Parches de seguridad y curvas termicas".to_string(),
+                impact: "Parches de seguridad y curvas térmicas".to_string(),
             });
         }
     }
@@ -575,12 +575,12 @@ fn build_recommendations(report: &mut HardwareAuditReport, power: &ActivePowerSt
             id: "fast_startup_on".to_string(),
             severity: "info".to_string(),
             category: "Sistema".to_string(),
-            title: "Inicio rapido (Fast Startup) activo".to_string(),
+            title: "Inicio rápido (Fast Startup) activo".to_string(),
             detail: "Guarda estado del kernel al apagar; desactivarlo garantiza reinicios limpios tras actualizar drivers."
                 .to_string(),
-            action_label: "Desactivar Inicio rapido (UAC)".to_string(),
+            action_label: "Desactivar Inicio rápido (UAC)".to_string(),
             action_id: "disable_fast_startup".to_string(),
-            impact: "Arranque en frio limpio y menos bloqueo dual-boot".to_string(),
+            impact: "Arranque en frío limpio y menos bloqueo dual-boot".to_string(),
         });
     }
     if report.hvci_enabled == Some(false) {
@@ -589,11 +589,11 @@ fn build_recommendations(report: &mut HardwareAuditReport, power: &ActivePowerSt
             severity: "info".to_string(),
             category: "Seguridad".to_string(),
             title: "Integridad de memoria (HVCI) desactivada".to_string(),
-            detail: "Aumenta ligeramente rendimiento en hardware antiguo pero reduce proteccion de drivers de kernel."
+            detail: "Aumenta ligeramente rendimiento en hardware antiguo pero reduce protección de drivers de kernel."
                 .to_string(),
             action_label: "Abrir Seguridad / Windows Update".to_string(),
             action_id: "open_windows_update".to_string(),
-            impact: "Proteccion contra controladores vulnerables".to_string(),
+            impact: "Protección contra controladores vulnerables".to_string(),
         });
     }
 
@@ -609,9 +609,9 @@ fn build_recommendations(report: &mut HardwareAuditReport, power: &ActivePowerSt
                 "Slots usados {}/{}. Umbral preventivo SRE recomendado: {:.1} GB libres.",
                 report.ram_slots_used, report.ram_slots_total, thresh
             ),
-            action_label: "Abrir opciones de energia".to_string(),
+            action_label: "Abrir opciones de energía".to_string(),
             action_id: "open_power_settings".to_string(),
-            impact: "Reduce paginacion en disco".to_string(),
+            impact: "Reduce paginación en disco".to_string(),
         });
     }
 
@@ -621,13 +621,13 @@ fn build_recommendations(report: &mut HardwareAuditReport, power: &ActivePowerSt
             recs.push(AuditRecommendation {
                 id: "battery_wear".to_string(),
                 severity: "warning".to_string(),
-                category: "Termica".to_string(),
-                title: format!("Salud de bateria al {pct:.1}%"),
-                detail: "Capacidad de carga completa por debajo del 75% de diseno original."
+                category: "Térmica".to_string(),
+                title: format!("Salud de batería al {pct:.1}%"),
+                detail: "Capacidad de carga completa por debajo del 75% de diseño original."
                     .to_string(),
-                action_label: "Abrir bateria y energia".to_string(),
+                action_label: "Abrir batería y energía".to_string(),
                 action_id: "open_power_settings".to_string(),
-                impact: "Ajusta ahorro energetico en DC".to_string(),
+                impact: "Ajusta ahorro energético en DC".to_string(),
             });
         }
     }
@@ -638,8 +638,8 @@ fn build_recommendations(report: &mut HardwareAuditReport, power: &ActivePowerSt
             id: "hardware_healthy".to_string(),
             severity: "ok".to_string(),
             category: "Sistema".to_string(),
-            title: "Hardware, BIOS y discos en estado optimo".to_string(),
-            detail: "Sin errores criticos en 14 dias ni anomalias S.M.A.R.T. detectadas."
+            title: "Hardware, BIOS y discos en estado óptimo".to_string(),
+            detail: "Sin errores críticos en 14 días ni anomalías S.M.A.R.T. detectadas."
                 .to_string(),
             action_label: String::new(),
             action_id: String::new(),
@@ -669,7 +669,7 @@ pub fn audit_hardware_and_bios() -> HardwareAuditReport {
             ram_total_gb: mem.total_gb,
             active_power_scheme: power.active_scheme_name,
             raw_error: if res.stderr.trim().is_empty() {
-                "PowerShell devolvio error en auditoria".to_string()
+                "PowerShell devolvió error en auditoría".to_string()
             } else {
                 res.stderr.trim().chars().take(200).collect()
             },
@@ -678,7 +678,7 @@ pub fn audit_hardware_and_bios() -> HardwareAuditReport {
         Err(err) => HardwareAuditReport {
             ram_total_gb: mem.total_gb,
             active_power_scheme: power.active_scheme_name,
-            raw_error: format!("No se pudo lanzar auditoria WMI: {err}"),
+            raw_error: format!("No se pudo lanzar auditoría WMI: {err}"),
             ..Default::default()
         },
     }
@@ -712,7 +712,7 @@ pub fn execute_audit_action(action_id: &str, engine: &mut SREPolicyEngine) -> (b
             (
                 ok,
                 if ok {
-                    "Abriendo pagina oficial Intel Driver & Support Assistant.".to_string()
+                    "Abriendo página oficial Intel Driver & Support Assistant.".to_string()
                 } else {
                     "No se pudo abrir el navegador.".to_string()
                 },
@@ -736,7 +736,7 @@ pub fn execute_audit_action(action_id: &str, engine: &mut SREPolicyEngine) -> (b
                 if ok {
                     "Abriendo Windows Update.".to_string()
                 } else {
-                    "No se pudo abrir Configuracion.".to_string()
+                    "No se pudo abrir Configuración.".to_string()
                 },
             )
         }
@@ -745,9 +745,9 @@ pub fn execute_audit_action(action_id: &str, engine: &mut SREPolicyEngine) -> (b
             (
                 ok,
                 if ok {
-                    "Abriendo Energia y bateria de Windows.".to_string()
+                    "Abriendo Energía y batería de Windows.".to_string()
                 } else {
-                    "No se pudo abrir Configuracion.".to_string()
+                    "No se pudo abrir Configuración.".to_string()
                 },
             )
         }
@@ -756,10 +756,10 @@ pub fn execute_audit_action(action_id: &str, engine: &mut SREPolicyEngine) -> (b
             if ok {
                 (
                     true,
-                    "CHKDSK C: /scan en linea lanzado con UAC.".to_string(),
+                    "CHKDSK C: /scan en línea lanzado con UAC.".to_string(),
                 )
             } else {
-                (false, "Operacion cancelada en solicitud UAC.".to_string())
+                (false, "Operación cancelada en solicitud UAC.".to_string())
             }
         }
         "run_sfc_dism" => {
@@ -770,7 +770,7 @@ pub fn execute_audit_action(action_id: &str, engine: &mut SREPolicyEngine) -> (b
                     "DISM /RestoreHealth lanzado con UAC. Luego ejecuta sfc /scannow.".to_string(),
                 )
             } else {
-                (false, "Operacion cancelada en solicitud UAC.".to_string())
+                (false, "Operación cancelada en solicitud UAC.".to_string())
             }
         }
         "run_winsxs_cleanup" => {
@@ -782,7 +782,7 @@ pub fn execute_audit_action(action_id: &str, engine: &mut SREPolicyEngine) -> (b
                     "Limpieza profunda WinSxS lanzada con UAC.".to_string(),
                 )
             } else {
-                (false, "Operacion cancelada en solicitud UAC.".to_string())
+                (false, "Operación cancelada en solicitud UAC.".to_string())
             }
         }
         "disable_fast_startup" => {
@@ -810,6 +810,6 @@ pub fn execute_audit_action(action_id: &str, engine: &mut SREPolicyEngine) -> (b
             let ok = open_uri_or_tool("https://www.asus.com/support/");
             (ok, "Abriendo soporte oficial ASUS.".to_string())
         }
-        _ => (false, format!("Accion no reconocida: {action_id}")),
+        _ => (false, format!("Acción no reconocida: {action_id}")),
     }
 }

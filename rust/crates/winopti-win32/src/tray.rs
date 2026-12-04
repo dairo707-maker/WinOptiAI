@@ -218,8 +218,8 @@ pub fn create_hicon_from_rgba(rgba: &[u8], width: u32, height: u32) -> Option<HI
 
 fn thermal_short_label(key: &str) -> &'static str {
     match key {
-        "cool" => "Frio",
-        "ai_local" => "IA Maxima",
+        "cool" => "Frío",
+        "ai_local" => "IA Máxima",
         _ => "Equilibrado",
     }
 }
@@ -308,7 +308,7 @@ fn show_context_menu(hwnd: HWND) {
                 MF_UNCHECKED
             },
         ID_TRAY_COOL,
-        "Enfriar en un clic (Frio + EcoQoS)",
+        "Enfriar en un clic (Frío + EcoQoS)",
     );
     unsafe {
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -316,13 +316,13 @@ fn show_context_menu(hwnd: HWND) {
 
     if let Ok(sub) = unsafe { CreatePopupMenu() } {
         for (id, key, label) in [
-            (ID_TRAY_THERMAL_COOL, "cool", "Frio / Silencioso"),
+            (ID_TRAY_THERMAL_COOL, "cool", "Frío / Silencioso"),
             (
                 ID_TRAY_THERMAL_BALANCED,
                 "balanced",
                 "Equilibrado Inteligente",
             ),
-            (ID_TRAY_THERMAL_AI, "ai_local", "IA Local Maxima"),
+            (ID_TRAY_THERMAL_AI, "ai_local", "IA Local Máxima"),
         ] {
             let chk = if st.thermal_profile == key {
                 MF_CHECKED
@@ -332,7 +332,7 @@ fn show_context_menu(hwnd: HWND) {
             append_menu_line(sub, MF_STRING | chk, id, label);
         }
         let sub_title = format!(
-            "Perfil Termico: {}",
+            "Perfil Térmico: {}",
             thermal_short_label(&st.thermal_profile)
         );
         let sub_w = to_wide_null(&sub_title);
@@ -361,7 +361,7 @@ fn show_context_menu(hwnd: HWND) {
                 MF_UNCHECKED
             },
         ID_TRAY_SRE,
-        "Guardia SRE Automatico",
+        "Guardia SRE Automático",
     );
     append_menu_line(
         hmenu,

@@ -262,14 +262,14 @@ fn power_profile_and_hibernation_report_only_what_windows_confirms() {
     let q = "    Índice de configuración de corriente alterna actual: 0x00000002\r\n    Índice de configuración de corriente continua actual: 0x00000003\r\n";
     assert_eq!(parse_powercfg_indices(q), (Some(2), Some(3)));
 
-    // Hibernacion: solo hay exito si powercfg termino con codigo 0.
+    // Hibernacion: solo hay exito si powercfg terminó con código 0.
     let (ok, msg) = hibernation_result(ElevatedRun::Exited(0), false);
     assert!(ok && msg.contains("desactivada"));
     assert!(hibernation_result(ElevatedRun::Exited(0), true)
         .1
         .contains("reactivada"));
     let (ok, msg) = hibernation_result(ElevatedRun::Exited(1), false);
-    assert!(!ok && msg.contains("codigo 1"));
+    assert!(!ok && msg.contains("código 1"));
     assert!(!hibernation_result(ElevatedRun::NotStarted, false).0);
     assert!(!hibernation_result(ElevatedRun::StillRunning, true).0);
 }
@@ -282,12 +282,12 @@ fn fast_startup_and_uefi_verdicts_follow_what_windows_confirms() {
     assert!(!fast_startup_result(ElevatedRun::Exited(0), Some(1)).0);
     assert!(!fast_startup_result(ElevatedRun::Exited(0), None).0);
     let (ok, msg) = fast_startup_result(ElevatedRun::Exited(5), Some(1));
-    assert!(!ok && msg.contains("codigo 5"));
+    assert!(!ok && msg.contains("código 5"));
     assert!(!fast_startup_result(ElevatedRun::StillRunning, Some(1)).0);
     assert!(uefi_restart_result(ElevatedRun::Exited(0)).0);
     assert!(!uefi_restart_result(ElevatedRun::NotStarted).0);
     let (ok, msg) = uefi_restart_result(ElevatedRun::Exited(1));
-    assert!(!ok && msg.contains("codigo 1"));
+    assert!(!ok && msg.contains("código 1"));
 }
 
 /// Un .reg de HKLM solo se importa con UAC si escribe dentro de las claves que se respaldaron.

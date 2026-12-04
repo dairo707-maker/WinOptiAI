@@ -111,10 +111,10 @@ pub fn parse_volumes(stdout: &str) -> Result<Vec<VolumeInfo>, String> {
     }
     if trimmed.starts_with('[') {
         serde_json::from_str::<Vec<VolumeInfo>>(trimmed)
-            .map_err(|e| format!("JSON invalido de volumenes: {e}"))
+            .map_err(|e| format!("JSON inválido de volúmenes: {e}"))
     } else if trimmed.starts_with('{') {
         let single: VolumeInfo = serde_json::from_str(trimmed)
-            .map_err(|e| format!("JSON invalido de volumenes: {e}"))?;
+            .map_err(|e| format!("JSON inválido de volúmenes: {e}"))?;
         Ok(vec![single])
     } else {
         Err("Salida inesperada al leer unidades fijas".to_string())
@@ -125,7 +125,7 @@ pub fn list_volumes() -> Result<Vec<VolumeInfo>, String> {
     let res = run_ps(PS_VOLUMES).map_err(|e| format!("Error consultando unidades: {e}"))?;
     if res.returncode != 0 {
         return Err(if res.stderr.trim().is_empty() {
-            "Get-Volume devolvio error".to_string()
+            "Get-Volume devolvió error".to_string()
         } else {
             res.stderr.trim().chars().take(180).collect()
         });
@@ -165,12 +165,12 @@ pub fn ssd_health_summary(volumes: &[VolumeInfo]) -> (usize, String) {
         if !worn.is_empty() {
             alerts.push(format!("desgaste elevado: {}", worn.join(", ")));
         }
-        return (ssds.len(), format!("Atencion SSD: {}.", alerts.join("; ")));
+        return (ssds.len(), format!("Atención SSD: {}.", alerts.join("; ")));
     }
     (
         ssds.len(),
         format!(
-            "{} SSD monitoreado(s): salud normal segun StorageReliabilityCounter.",
+            "{} SSD monitoreado(s): salud normal según StorageReliabilityCounter.",
             ssds.len()
         ),
     )
@@ -183,7 +183,7 @@ pub fn optimize_volume_elevated(letter: &str, media: &str) -> (bool, String) {
         .next()
         .filter(|c| c.is_ascii_alphabetic());
     let Some(dl) = ch else {
-        return (false, "Letra de unidad invalida.".to_string());
+        return (false, "Letra de unidad inválida.".to_string());
     };
     let dl_up = dl.to_ascii_uppercase();
     let is_ssd =
@@ -195,7 +195,7 @@ pub fn optimize_volume_elevated(letter: &str, media: &str) -> (bool, String) {
         let mode = if is_ssd { "reTRIM SSD" } else { "optimizacion" };
         (true, format!("Lanzado {mode} en unidad {dl_up}: (UAC)."))
     } else {
-        (false, "Operacion cancelada en solicitud UAC.".to_string())
+        (false, "Operación cancelada en solicitud UAC.".to_string())
     }
 }
 
@@ -222,21 +222,21 @@ pub fn system_space_items() -> Vec<SpaceItem> {
     if hib > 0 {
         items.push(SpaceItem {
             id: "hiber_off".to_string(),
-            title: "Archivo de hibernacion (hiberfil.sys)".to_string(),
+            title: "Archivo de hibernación (hiberfil.sys)".to_string(),
             size_bytes: hib,
-            detail: "Permite hibernar y el Inicio rapido. Desactivarlo libera este espacio, pero ya no podras hibernar y el arranque en frio puede tardar unos segundos mas. Se puede reactivar.".to_string(),
-            action_label: "Desactivar hibernacion (UAC)".to_string(),
+            detail: "Permite hibernar y el Inicio rápido. Desactivarlo libera este espacio, pero ya no podrás hibernar y el arranque en frío puede tardar unos segundos más. Se puede reactivar.".to_string(),
+            action_label: "Desactivar hibernación (UAC)".to_string(),
             action_supported: true,
         });
     } else {
         items.push(SpaceItem {
             id: "hiber_on".to_string(),
-            title: "Hibernacion desactivada".to_string(),
+            title: "Hibernación desactivada".to_string(),
             size_bytes: 0,
             detail:
-                "La hibernacion y el Inicio rapido estan apagados. Reactivalos si quieres hibernar."
+                "La hibernación y el Inicio rápido están apagados. Reactívalos si quieres hibernar."
                     .to_string(),
-            action_label: "Reactivar hibernacion (UAC)".to_string(),
+            action_label: "Reactivar hibernación (UAC)".to_string(),
             action_supported: true,
         });
     }
@@ -244,16 +244,16 @@ pub fn system_space_items() -> Vec<SpaceItem> {
         id: "winsxs".to_string(),
         title: "Componentes viejos de actualizaciones de Windows (WinSxS)".to_string(),
         size_bytes: 0,
-        detail: "Windows guarda versiones anteriores de sus componentes tras cada actualizacion. Limpiarlas libera espacio y no afecta nada (solo impide desinstalar actualizaciones ya instaladas).".to_string(),
+        detail: "Windows guarda versiones anteriores de sus componentes tras cada actualización. Limpiarlas libera espacio y no afecta nada (solo impide desinstalar actualizaciones ya instaladas).".to_string(),
         action_label: "Limpiar componentes (UAC)".to_string(),
         action_supported: true,
     });
     items.push(SpaceItem {
         id: "restore".to_string(),
-        title: "Puntos de restauracion".to_string(),
+        title: "Puntos de restauración".to_string(),
         size_bytes: 0,
-        detail: "Abre 'Proteccion del sistema' de Windows: en Configurar puedes ajustar cuanto espacio usan. WinOptiAI no manipula instantaneas de volumen directamente.".to_string(),
-        action_label: "Abrir Proteccion del sistema".to_string(),
+        detail: "Abre 'Protección del sistema' de Windows: en Configurar puedes ajustar cuánto espacio usan. WinOptiAI no manipula instantáneas de volumen directamente.".to_string(),
+        action_label: "Abrir Protección del sistema".to_string(),
         action_supported: true,
     });
     if page > 0 {
@@ -281,7 +281,7 @@ pub fn run_space_action(item_id: &str) -> (bool, String) {
                         .to_string(),
                 )
             } else {
-                (false, "Operacion cancelada (UAC).".to_string())
+                (false, "Operación cancelada (UAC).".to_string())
             }
         }
         "restore" => {
@@ -289,13 +289,13 @@ pub fn run_space_action(item_id: &str) -> (bool, String) {
             if ok {
                 (
                     true,
-                    "Se abrio 'Proteccion del sistema': pulsa Configurar para ajustar el espacio."
+                    "Se abrió 'Protección del sistema': pulsa Configurar para ajustar el espacio."
                         .to_string(),
                 )
             } else {
                 (
                     false,
-                    "No se pudo abrir 'Proteccion del sistema'.".to_string(),
+                    "No se pudo abrir 'Protección del sistema'.".to_string(),
                 )
             }
         }
@@ -317,18 +317,18 @@ const POWERCFG_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Mensaje honesto de `powercfg /hibernate on|off` segun su codigo de salida real.
 pub fn hibernation_result(outcome: ElevatedRun, enable: bool) -> (bool, String) {
     match outcome {
-        ElevatedRun::NotStarted => (false, "Operacion cancelada (UAC).".to_string()),
+        ElevatedRun::NotStarted => (false, "Operación cancelada (UAC).".to_string()),
         ElevatedRun::Exited(0) if enable => (
             true,
-            "Hibernacion reactivada: Windows volvio a crear hiberfil.sys.".to_string(),
+            "Hibernación reactivada: Windows volvió a crear hiberfil.sys.".to_string(),
         ),
         ElevatedRun::Exited(0) => (
             true,
-            "Hibernacion desactivada: Windows borro hiberfil.sys y libero ese espacio.".to_string(),
+            "Hibernación desactivada: Windows borró hiberfil.sys y liberó ese espacio.".to_string(),
         ),
         ElevatedRun::Exited(code) => (
             false,
-            format!("Windows no pudo cambiar la hibernacion (powercfg termino con codigo {code})."),
+            format!("Windows no pudo cambiar la hibernación (powercfg terminó con código {code})."),
         ),
         ElevatedRun::StillRunning => (
             false,

@@ -46,7 +46,7 @@ enum ProcBgMsg {
 const PROC_COLUMNS: &[TableColumn] = &[
     TableColumn::new("PID", 76.0, CellAlign::Right).min_width(58.0),
     TableColumn::new("PROCESO", 230.0, CellAlign::Left).min_width(120.0),
-    TableColumn::new("CLASIFICACION", 150.0, CellAlign::Center).min_width(96.0),
+    TableColumn::new("CLASIFICACIÓN", 150.0, CellAlign::Center).min_width(96.0),
     TableColumn::new("CPU (%)", 86.0, CellAlign::Right).min_width(64.0),
     TableColumn::new("E/S MB/s", 94.0, CellAlign::Right).min_width(68.0),
     TableColumn::new("RAM (MB)", 96.0, CellAlign::Right).min_width(70.0),
@@ -104,7 +104,7 @@ impl Default for ProcessesViewState {
             bottom_tab: BottomSubTab::BgApps,
             bg_apps: Vec::new(),
             zombies: Vec::new(),
-            status_banner: "Telemetria PDH de procesos activa (EcoQoS, Standby y Cazador MCP)."
+            status_banner: "Telemetría PDH de procesos activa (EcoQoS, Standby y Cazador MCP)."
                 .to_string(),
             tasks: ViewTasks::new("Procesos"),
             confirm_modal: None,
@@ -156,7 +156,7 @@ impl ProcessesViewState {
     fn trigger_boost(&mut self, origin: BoostOrigin) {
         let title = match origin {
             BoostOrigin::Manual => "Aplicando AI Boost (RAM + EcoQoS)...",
-            BoostOrigin::Auto => "Alivio automatico de RAM (EcoQoS)...",
+            BoostOrigin::Auto => "Alivio automático de RAM (EcoQoS)...",
             BoostOrigin::Cool => "Enfriar: EcoQoS en apps de segundo plano...",
         };
         self.tasks
@@ -222,7 +222,7 @@ impl ProcessesViewState {
                 }
                 ProcBgMsg::ZombiesScanned(list) => {
                     self.status_banner =
-                        format!("Workers IA huerfanos detectados: {}.", list.len());
+                        format!("Workers IA huérfanos detectados: {}.", list.len());
                     self.zombies = list;
                 }
                 ProcBgMsg::ZombieClosed(m) => {
@@ -295,7 +295,7 @@ impl ProcessesViewState {
         );
         let label = match workers.as_slice() {
             [one] => format!("Finalizando {} (PID {})...", one.name, one.pid),
-            many => format!("Finalizando {} workers huerfanos...", many.len()),
+            many => format!("Finalizando {} workers huérfanos...", many.len()),
         };
         self.tasks.spawn(key, label, None, false, move |tx| {
             let mut ok_n = 0usize;
@@ -311,7 +311,7 @@ impl ProcessesViewState {
             let summary = if workers.len() == 1 {
                 last
             } else {
-                format!("{ok_n} de {} workers huerfanos finalizados.", workers.len())
+                format!("{ok_n} de {} workers huérfanos finalizados.", workers.len())
             };
             let _ = tx.send(ProcBgMsg::ZombieClosed(summary));
         });
@@ -331,8 +331,8 @@ impl ProcessesViewState {
         draw_view_header(
             ui,
             pal,
-            "Procesos y Optimizacion IA",
-            "EcoQoS, compactacion acotada (max. 12 apps), Modo Enfoque reversible y cazador MCP.",
+            "Procesos y Optimización IA",
+            "EcoQoS, compactación acotada (máx. 12 apps), Modo Enfoque reversible y cazador MCP.",
             |ui| {
                 if trodai_button(
                     ui,
@@ -354,11 +354,11 @@ impl ProcessesViewState {
             ui,
             icons,
             pal,
-            "Que mejora esta vista (Procesos y Optimizacion IA)",
+            "Qué mejora esta vista (Procesos y Optimización IA)",
             &[
-                "Aplica Modo Eficiencia Windows 11 (EcoQoS) y compresion segura sin tocar ventanas activas ni agentes en curso.",
+                "Aplica Modo Eficiencia Windows 11 (EcoQoS) y compresión segura sin tocar ventanas activas ni agentes en curso.",
                 "Modo Enfoque suspende temporalmente procesos secundarios en segundo plano y mantiene el equipo despierto de forma reversible.",
-                "Detecta aplicaciones en segundo plano sin ventana y workers Node/Python/uv huerfanos (PPID muerto).",
+                "Detecta aplicaciones en segundo plano sin ventana y workers Node/Python/uv huérfanos (PPID muerto).",
             ],
             &mut self.guide_expanded,
         );
@@ -680,7 +680,7 @@ impl ProcessesViewState {
                 ui.horizontal(|ui| {
                     for (tab, lbl) in [
                         (BottomSubTab::BgApps, "Apps en segundo plano"),
-                        (BottomSubTab::Zombies, "Workers IA huerfanos (MCP)"),
+                        (BottomSubTab::Zombies, "Workers IA huérfanos (MCP)"),
                     ] {
                         let role = ActionRole::ModeTab {
                             selected: self.bottom_tab == tab,
@@ -781,7 +781,7 @@ impl ProcessesViewState {
                                 {
                                     self.tasks.spawn(
                                         "buscar-workers",
-                                        "Buscando workers Node/Python/uv huerfanos...",
+                                        "Buscando workers Node/Python/uv huérfanos...",
                                         None,
                                         false,
                                         |tx| {
@@ -871,7 +871,7 @@ impl ProcessesViewState {
                             &mut self.zombie_table,
                             88.0,
                             Some(bottom_tbl_h),
-                            "Sin workers Node/Python/uv huerfanos detectados.",
+                            "Sin workers Node/Python/uv huérfanos detectados.",
                             |menu_ui, _row_id, sel: &[usize]| {
                                 let picked: Vec<ZombieWorker> = sel
                                     .iter()
@@ -916,7 +916,7 @@ impl ProcessesViewState {
                 let text = match &target {
                     ConfirmCloseTarget::BgApps(apps) => match apps.as_slice() {
                         [app] => format!(
-                            "Se cerrara '{}' ({} procesos, ~{:.0} MB).\n{}",
+                            "Se cerrará '{}' ({} procesos, ~{:.0} MB).\n{}",
                             app.display,
                             app.pids.len(),
                             app.ram_mb,
@@ -927,7 +927,7 @@ impl ProcessesViewState {
                             let names: Vec<&str> =
                                 many.iter().map(|a| a.display.as_str()).collect();
                             format!(
-                                "Se cerraran {} apps en segundo plano (~{ram:.0} MB):\n{}",
+                                "Se cerrarán {} apps en segundo plano (~{ram:.0} MB):\n{}",
                                 many.len(),
                                 names.join(", ")
                             )
@@ -935,13 +935,13 @@ impl ProcessesViewState {
                     },
                     ConfirmCloseTarget::Zombies(list) => match list.as_slice() {
                         [z] => format!(
-                            "Se finalizara el worker huerfano '{}' (PID {}, {:.1} MB).\n{}",
+                            "Se finalizará el worker huérfano '{}' (PID {}, {:.1} MB).\n{}",
                             z.name, z.pid, z.ram_mb, z.cmdline
                         ),
                         many => {
                             let ram: f64 = many.iter().map(|z| z.ram_mb).sum();
                             format!(
-                                "Se finalizaran {} workers huerfanos (~{ram:.0} MB).",
+                                "Se finalizarán {} workers huérfanos (~{ram:.0} MB).",
                                 many.len()
                             )
                         }
@@ -993,7 +993,7 @@ impl ProcessesViewState {
 fn boost_summary(origin: BoostOrigin, rep: &AiBoostReport) -> String {
     match origin {
         BoostOrigin::Manual if rep.trim_paused => format!(
-            "AI Boost: EcoQoS en {} apps | compactacion en pausa: la ultima fue hace menos de 2 min (proteccion antivirus).",
+            "AI Boost: EcoQoS en {} apps | compactación en pausa: la última fue hace menos de 2 min (protección antivirus).",
             rep.ecoqos_applied
         ),
         BoostOrigin::Manual => format!(
@@ -1001,7 +1001,7 @@ fn boost_summary(origin: BoostOrigin, rep: &AiBoostReport) -> String {
             rep.freed_mb, rep.ecoqos_applied, rep.trimmed_processes
         ),
         BoostOrigin::Auto => format!(
-            "Alivio automatico: EcoQoS en {} apps de segundo plano (sin compactar memoria).",
+            "Alivio automático: EcoQoS en {} apps de segundo plano (sin compactar memoria).",
             rep.ecoqos_applied
         ),
         BoostOrigin::Cool => format!(

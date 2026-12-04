@@ -217,7 +217,7 @@ pub fn purge_standby_memory_list() -> (bool, String) {
         );
     }
     let Ok(ntdll) = (unsafe { GetModuleHandleW(w!("ntdll.dll")) }) else {
-        return (false, "No se encontro ntdll.dll.".to_string());
+        return (false, "No se encontró ntdll.dll.".to_string());
     };
     let Some(proc_addr) = (unsafe { GetProcAddress(ntdll, s!("NtSetSystemInformation")) }) else {
         return (
@@ -243,7 +243,7 @@ pub fn purge_standby_memory_list() -> (bool, String) {
     } else {
         (
             false,
-            format!("NtSetSystemInformation devolvio 0x{:08X}.", st as u32),
+            format!("NtSetSystemInformation devolvió 0x{:08X}.", st as u32),
         )
     }
 }

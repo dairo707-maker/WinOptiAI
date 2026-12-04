@@ -381,14 +381,14 @@ pub fn draw_guide_strip(
             ui.horizontal(|ui| {
                 // Alto del boton: etiqueta, titulo y boton quedan centrados en la misma linea.
                 ui.set_min_height(27.0);
-                draw_status_tag(ui, "GUIA", TagTone::Neutral, pal);
+                draw_status_tag(ui, "GUÍA", TagTone::Neutral, pal);
                 ui.add_space(4.0);
                 // Primero el boton; el titulo usa el ancho que queda y pasa a otra linea si no cabe.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let toggle_lbl = if *expanded {
                         "Ocultar"
                     } else {
-                        "Ver que mejora"
+                        "Ver qué mejora"
                     };
                     if trodai_button(ui, icons, pal, toggle_lbl, None, ActionRole::Ghost, true)
                         .clicked()

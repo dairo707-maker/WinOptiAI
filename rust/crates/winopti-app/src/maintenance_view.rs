@@ -73,7 +73,7 @@ const REG_COLUMNS: &[TableColumn] = &[
         .min_width(42.0)
         .unsortable(),
     TableColumn::new("HIVE", 68.0, CellAlign::Center).min_width(54.0),
-    TableColumn::new("CATEGORIA", 145.0, CellAlign::Left).min_width(92.0),
+    TableColumn::new("CATEGORÍA", 145.0, CellAlign::Left).min_width(92.0),
     TableColumn::new("APUNTA A / MOTIVO", 310.0, CellAlign::Left).min_width(140.0),
     TableColumn::new("CLAVE DE REGISTRO", 380.0, CellAlign::Left).min_width(150.0),
 ];
@@ -83,16 +83,16 @@ const VOL_COLUMNS: &[TableColumn] = &[
     TableColumn::new("TIPO", 110.0, CellAlign::Center).min_width(78.0),
     TableColumn::new("ESTADO", 104.0, CellAlign::Center).min_width(78.0),
     TableColumn::new("LIBRE", 100.0, CellAlign::Right).min_width(74.0),
-    TableColumn::new("TAMANO", 100.0, CellAlign::Right).min_width(74.0),
+    TableColumn::new("TAMAÑO", 100.0, CellAlign::Right).min_width(74.0),
     TableColumn::new("TEMP / DESGASTE", 132.0, CellAlign::Center).min_width(90.0),
-    TableColumn::new("OPTIMIZACION", 210.0, CellAlign::Left).min_width(110.0),
+    TableColumn::new("OPTIMIZACIÓN", 210.0, CellAlign::Left).min_width(110.0),
 ];
 
 const SPACE_COLUMNS: &[TableColumn] = &[
     TableColumn::new("ELEMENTO", 230.0, CellAlign::Left).min_width(130.0),
     TableColumn::new("OCUPA", 96.0, CellAlign::Right).min_width(70.0),
     TableColumn::new("QUE HACE", 440.0, CellAlign::Left).min_width(180.0),
-    TableColumn::new("ACCION", 190.0, CellAlign::Center).min_width(110.0),
+    TableColumn::new("ACCIÓN", 190.0, CellAlign::Center).min_width(110.0),
 ];
 
 const BACKUP_COLUMNS: &[TableColumn] = &[
@@ -186,7 +186,7 @@ impl MaintenanceViewState {
                     self.reg_table.clear_selection();
                     self.pending_hklm.clear();
                     self.status_banner = format!(
-                        "Auditoria de Registro lista: {count} entrada(s) apuntando a rutas inexistentes."
+                        "Auditoría de Registro lista: {count} entrada(s) apuntando a rutas inexistentes."
                     );
                 }
                 MaintBgMsg::RegistryCleaned {
@@ -265,7 +265,7 @@ impl MaintenanceViewState {
     fn spawn_load_drives(&mut self) {
         self.tasks.spawn(
             "unidades",
-            "Consultando volumenes fijos y contadores S.M.A.R.T....",
+            "Consultando volúmenes fijos y contadores S.M.A.R.T....",
             None,
             false,
             |tx| {
@@ -372,7 +372,7 @@ impl MaintenanceViewState {
             ui,
             pal,
             "Mantenimiento y Salud del Sistema",
-            "Limpieza segura de Registro (.reg previo), optimizacion TRIM/HDD y espacio reservado de Windows.",
+            "Limpieza segura de Registro (.reg previo), optimización TRIM/HDD y espacio reservado de Windows.",
             |ui| {
                 let (lbl, icon) = match self.sub_tab {
                     MaintSubTab::RegistroRoto => ("Escanear Registro", IconId::Maintenance),
@@ -404,11 +404,11 @@ impl MaintenanceViewState {
             ui,
             icons,
             pal,
-            "Que mejora esta vista (Mantenimiento del Sistema)",
+            "Qué mejora esta vista (Mantenimiento del Sistema)",
             &[
-                "Solo marca entradas del Registro cuyo ejecutable o ruta local dejo de existir, y exporta respaldo .reg antes de borrar.",
+                "Solo marca entradas del Registro cuyo ejecutable o ruta local dejó de existir, y exporta respaldo .reg antes de borrar.",
                 "Muestra estado S.M.A.R.T., desgaste SSD, temperatura y lanza TRIM/Defrag con UAC.",
-                "Cada ajuste de espacio de Windows (WinSxS, Hibernacion, Papelera, CompactOS) explica su efecto antes de ejecutar.",
+                "Cada ajuste de espacio de Windows (WinSxS, Hibernación, Papelera, CompactOS) explica su efecto antes de ejecutar.",
             ],
             &mut self.guide_expanded,
         );
@@ -715,7 +715,7 @@ impl MaintenanceViewState {
             &mut self.vol_table,
             240.0,
             None,
-            "Pulsa 'Revisar Unidades' para consultar volumenes fijos y S.M.A.R.T.",
+            "Pulsa 'Revisar Unidades' para consultar volúmenes fijos y S.M.A.R.T.",
             |menu_ui, row_id, sel: &[usize]| {
                 if sel.len() > 1 {
                     if menu_ui
@@ -760,7 +760,7 @@ impl MaintenanceViewState {
 
         ui.horizontal_wrapped(|ui| {
             let (lbl, pending) = match selected_items.as_slice() {
-                [] => ("Ejecutar Accion Seleccionada".to_string(), false),
+                [] => ("Ejecutar Acción Seleccionada".to_string(), false),
                 [s] => (
                     s.action_label.clone(),
                     self.tasks.has(&format!("espacio:{}", s.id)),
@@ -941,7 +941,7 @@ impl MaintenanceViewState {
             &mut self.backup_table,
             240.0,
             None,
-            "Aun no hay respaldos .reg en %LOCALAPPDATA%\\WinOptiAI\\registry_backups.",
+            "Aún no hay respaldos .reg en %LOCALAPPDATA%\\WinOptiAI\\registry_backups.",
             |menu_ui, row_id, sel: &[usize]| {
                 if sel.len() > 1 {
                     if menu_ui
@@ -1002,7 +1002,7 @@ impl MaintenanceViewState {
                 ui.set_max_width(460.0);
                 ui.label(
                     egui::RichText::new(format!(
-                        "Se exportara y verificara primero un respaldo .reg de las {count} entrada(s) seleccionadas antes de eliminarlas. Las entradas HKLM quedaran listas para aprobacion UAC separada."
+                        "Se exportará y verificará primero un respaldo .reg de las {count} entrada(s) seleccionadas antes de eliminarlas. Las entradas HKLM quedarán listas para aprobación UAC separada."
                     ))
                     .size(12.0)
                     .color(pal.text_primary),

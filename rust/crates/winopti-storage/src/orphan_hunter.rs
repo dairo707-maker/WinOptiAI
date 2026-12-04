@@ -310,7 +310,7 @@ pub fn scan_orphan_artifacts(
 
     candidates.sort_by_key(|a| std::cmp::Reverse(a.size_bytes));
     if let Some(cb) = progress {
-        cb(100, "Analisis de residuos completado");
+        cb(100, "Análisis de residuos completado");
     }
     candidates
 }

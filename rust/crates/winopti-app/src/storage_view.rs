@@ -149,7 +149,7 @@ const JUNK_COLUMNS: &[TableColumn] = &[
     TableColumn::new("SEL", 46.0, CellAlign::Center)
         .min_width(42.0)
         .unsortable(),
-    TableColumn::new("CATEGORIA", 145.0, CellAlign::Left).min_width(92.0),
+    TableColumn::new("CATEGORÍA", 145.0, CellAlign::Left).min_width(92.0),
     TableColumn::new("ARCHIVOS", 86.0, CellAlign::Right).min_width(64.0),
     TableColumn::new("RECUPERABLE", 108.0, CellAlign::Right).min_width(76.0),
     TableColumn::new("EDAD MIN.", 86.0, CellAlign::Center).min_width(64.0),
@@ -165,14 +165,14 @@ const DUP_COLUMNS: &[TableColumn] = &[
 ];
 
 const FORMAT_COLUMNS: &[TableColumn] = &[
-    TableColumn::new("EXTENSION", 96.0, CellAlign::Left).min_width(68.0),
-    TableColumn::new("CATEGORIA", 120.0, CellAlign::Left).min_width(82.0),
+    TableColumn::new("EXTENSIÓN", 96.0, CellAlign::Left).min_width(68.0),
+    TableColumn::new("CATEGORÍA", 120.0, CellAlign::Left).min_width(82.0),
     TableColumn::new("ARCHIVOS", 82.0, CellAlign::Right).min_width(60.0),
     TableColumn::new("PESO TOTAL", 105.0, CellAlign::Right).min_width(74.0),
 ];
 
 const TOP100_COLUMNS: &[TableColumn] = &[
-    TableColumn::new("TAMANO", 98.0, CellAlign::Right).min_width(72.0),
+    TableColumn::new("TAMAÑO", 98.0, CellAlign::Right).min_width(72.0),
     TableColumn::new("ARCHIVO", 180.0, CellAlign::Left).min_width(100.0),
     TableColumn::new("RUTA COMPLETA", 310.0, CellAlign::Left).min_width(140.0),
 ];
@@ -183,7 +183,7 @@ const ORPHAN_COLUMNS: &[TableColumn] = &[
         .unsortable(),
     TableColumn::new("TIPO", 112.0, CellAlign::Left).min_width(78.0),
     TableColumn::new("ESTADO", 94.0, CellAlign::Center).min_width(70.0),
-    TableColumn::new("TAMANO", 92.0, CellAlign::Right).min_width(68.0),
+    TableColumn::new("TAMAÑO", 92.0, CellAlign::Right).min_width(68.0),
     TableColumn::new("RUTA DETECTADA", 260.0, CellAlign::Left).min_width(130.0),
 ];
 
@@ -193,14 +193,14 @@ const ONEDRIVE_COLUMNS: &[TableColumn] = &[
         .unsortable(),
     TableColumn::new("ARCHIVO", 210.0, CellAlign::Left).min_width(110.0),
     TableColumn::new("MOTIVO", 180.0, CellAlign::Left).min_width(100.0),
-    TableColumn::new("TAMANO", 98.0, CellAlign::Right).min_width(70.0),
-    TableColumn::new("UBICACION EN ONEDRIVE", 360.0, CellAlign::Left).min_width(150.0),
+    TableColumn::new("TAMAÑO", 98.0, CellAlign::Right).min_width(70.0),
+    TableColumn::new("UBICACIÓN EN ONEDRIVE", 360.0, CellAlign::Left).min_width(150.0),
 ];
 
 const QUARANTINE_COLUMNS: &[TableColumn] = &[
     TableColumn::new("FECHA", 136.0, CellAlign::Left).min_width(96.0),
-    TableColumn::new("CATEGORIA", 132.0, CellAlign::Left).min_width(88.0),
-    TableColumn::new("TAMANO", 92.0, CellAlign::Right).min_width(68.0),
+    TableColumn::new("CATEGORÍA", 132.0, CellAlign::Left).min_width(88.0),
+    TableColumn::new("TAMAÑO", 92.0, CellAlign::Right).min_width(68.0),
     TableColumn::new("RUTA ORIGINAL", 260.0, CellAlign::Left).min_width(130.0),
 ];
 
@@ -520,7 +520,7 @@ impl StorageViewState {
                     self.onedrive_selected = vec![true; items.len()];
                     let total: u64 = items.iter().map(|i| i.size_bytes).sum();
                     self.status_banner = format!(
-                        "OneDrive Local: {} raiz(ces), {} archivos hidratados ({}).",
+                        "OneDrive Local: {} raíz(ces), {} archivos hidratados ({}).",
                         self.onedrive_roots.len(),
                         items.len(),
                         format_bytes(total)
@@ -690,7 +690,7 @@ impl StorageViewState {
         let plan = self.autoclean_plan(scope);
         if plan.is_empty() {
             self.status_banner =
-                "No hay copias que se puedan mover sin riesgo en esa seleccion.".to_string();
+                "No hay copias que se puedan mover sin riesgo en esa selección.".to_string();
             return;
         }
         let groups = &self.dup_results.groups;
@@ -741,7 +741,7 @@ impl StorageViewState {
             StorageSubTab::MapaArbol => ("Analizar Espacio", IconId::Storage),
             StorageSubTab::Residuos => ("Detectar Residuos", IconId::Storage),
             StorageSubTab::OneDrive => ("Escanear OneDrive", IconId::Storage),
-            StorageSubTab::Cuarentena => ("Actualizar Boveda", IconId::Quarantine),
+            StorageSubTab::Cuarentena => ("Actualizar Bóveda", IconId::Quarantine),
         };
         // Cada herramienta espera a que termine su propio analisis o su propia limpieza.
         let primary_free = match self.sub_tab {
@@ -788,11 +788,11 @@ impl StorageViewState {
             ui,
             icons,
             pal,
-            "Que mejora esta vista (Almacenamiento y Cuarentena)",
+            "Qué mejora esta vista (Almacenamiento y Cuarentena)",
             &[
-                "Toda limpieza mueve primero a Cuarentena reversible (expira en 30 dias) con hashes SHA-256 verificados.",
+                "Toda limpieza mueve primero a Cuarentena reversible (expira en 30 días) con hashes SHA-256 verificados.",
                 "Duplicados BLAKE3 protege carpetas de programas/entornos y permite crear hardlinks NTFS en un clic.",
-                "OneDrive Local convierte archivos antiguos en 'Solo en linea' (+U -P) sin borrarlos de la nube.",
+                "OneDrive Local convierte archivos antiguos en 'Solo en línea' (+U -P) sin borrarlos de la nube.",
             ],
             &mut self.guide_expanded,
         );
@@ -949,7 +949,7 @@ impl StorageViewState {
             let running = entries.iter().any(|t| t.key == key && t.running);
             if self.tasks.cancel(&key) {
                 self.status_banner = if running {
-                    "Cancelando operacion de forma segura...".to_string()
+                    "Cancelando operación de forma segura...".to_string()
                 } else {
                     "Tarea quitada de la cola.".to_string()
                 };
@@ -1125,7 +1125,7 @@ impl StorageViewState {
                         )
                     }
                     Err(e) => (
-                        format!("No se pudo abrir la boveda de Cuarentena: {e}"),
+                        format!("No se pudo abrir la bóveda de Cuarentena: {e}"),
                         Vec::new(),
                     ),
                 };
@@ -1173,7 +1173,7 @@ impl StorageViewState {
                             quarantine_duplicates_plan(&plan, &vault, Some(&flag), Some(&cb));
                         let moved_ids = collect_new_quarantine_ids(&vault, &before_ids);
                         log_audit_action(
-                            "Depuracion",
+                            "Depuración",
                             "quarantine_duplicates",
                             &format!(
                                 "{} copias a Cuarentena ({})",
@@ -1255,7 +1255,7 @@ impl StorageViewState {
                         let r = quarantine_duplicates_plan(&plan_one, &vault, Some(&flag), None);
                         let moved_ids = collect_new_quarantine_ids(&vault, &before_ids);
                         log_audit_action(
-                            "Depuracion",
+                            "Depuración",
                             "quarantine_duplicates",
                             &format!(
                                 "{} copias a Cuarentena ({})",
@@ -1336,14 +1336,14 @@ impl StorageViewState {
                     (msg, ids, res.freed_bytes)
                 }
                 Err(e) => (
-                    format!("No se pudo abrir la Boveda de Cuarentena: {e}"),
+                    format!("No se pudo abrir la Bóveda de Cuarentena: {e}"),
                     Vec::new(),
                     0,
                 ),
             };
             if !moved_ids.is_empty() {
                 log_audit_action(
-                    "Depuracion",
+                    "Depuración",
                     "quarantine_instant",
                     &format!(
                         "{} elemento(s) a Cuarentena ({})",
@@ -1399,7 +1399,7 @@ impl StorageViewState {
                         let res = quarantine_orphans(&chosen, &vault, Some(&flag), Some(&cb));
                         let moved_ids = collect_new_quarantine_ids(&vault, &before_ids);
                         log_audit_action(
-                            "Depuracion",
+                            "Depuración",
                             "quarantine_orphans",
                             &format!(
                                 "{} residuos asegurados ({})",
@@ -1464,7 +1464,7 @@ impl StorageViewState {
                 );
                 let _ = tx.send(StorageBgMsg::OneDriveDehydrated {
                     msg: format!(
-                        "OneDrive Files On-Demand: {} convertidos a 'Solo en linea' ({}), {} omitidos.",
+                        "OneDrive Files On-Demand: {} convertidos a 'Solo en línea' ({}), {} omitidos.",
                         rep.dehydrated,
                         format_bytes(rep.freed_bytes),
                         rep.skipped
@@ -1511,7 +1511,7 @@ impl StorageViewState {
                         }
                         msg
                     }
-                    Err(e) => format!("No se pudo abrir la Boveda de Cuarentena: {e}"),
+                    Err(e) => format!("No se pudo abrir la Bóveda de Cuarentena: {e}"),
                 };
                 let _ = tx.send(StorageBgMsg::VaultChanged { msg });
             },
@@ -1553,7 +1553,7 @@ impl StorageViewState {
                         }
                         msg
                     }
-                    Err(e) => format!("No se pudo abrir la Boveda de Cuarentena: {e}"),
+                    Err(e) => format!("No se pudo abrir la Bóveda de Cuarentena: {e}"),
                 };
                 let _ = tx.send(StorageBgMsg::VaultChanged { msg });
             },
@@ -1563,7 +1563,7 @@ impl StorageViewState {
     fn spawn_vault_empty(&mut self) {
         self.start_task(
             "boveda-vaciar",
-            "Vaciando la Boveda de Cuarentena...",
+            "Vaciando la Bóveda de Cuarentena...",
             VAULT_LANE,
             false,
             |_ctrl, tx| {
@@ -1571,11 +1571,11 @@ impl StorageViewState {
                     Ok(vault) => {
                         let (cnt, freed) = vault.empty_vault();
                         format!(
-                            "Boveda vaciada: {cnt} elementos eliminados ({}).",
+                            "Bóveda vaciada: {cnt} elementos eliminados ({}).",
                             format_bytes(freed)
                         )
                     }
-                    Err(e) => format!("No se pudo abrir la Boveda de Cuarentena: {e}"),
+                    Err(e) => format!("No se pudo abrir la Bóveda de Cuarentena: {e}"),
                 };
                 let _ = tx.send(StorageBgMsg::VaultChanged { msg });
             },
@@ -1585,7 +1585,7 @@ impl StorageViewState {
     fn spawn_vault_purge(&mut self) {
         self.start_task(
             "boveda-purgar",
-            "Purgando lotes de Basura con mas de 30 dias...",
+            "Purgando lotes de Basura con más de 30 días...",
             VAULT_LANE,
             false,
             |_ctrl, tx| {
@@ -1597,7 +1597,7 @@ impl StorageViewState {
                             format_bytes(freed)
                         )
                     }
-                    Err(e) => format!("No se pudo abrir la Boveda de Cuarentena: {e}"),
+                    Err(e) => format!("No se pudo abrir la Bóveda de Cuarentena: {e}"),
                 };
                 let _ = tx.send(StorageBgMsg::VaultChanged { msg });
             },
@@ -1866,7 +1866,7 @@ impl StorageViewState {
                 ActionRole::Move,
                 !dup_scan && plan_len > 0,
             )
-            .on_hover_text("Muestra un resumen y pide confirmacion antes de mover nada.")
+            .on_hover_text("Muestra un resumen y pide confirmación antes de mover nada.")
             .clicked()
             {
                 autoclean_scope = Some(scope.clone());
@@ -1927,7 +1927,7 @@ impl StorageViewState {
                 &mut self.dup_table,
                 240.0,
                 None,
-                "Pulsa 'Buscar Duplicados' para escanear copias identicas con BLAKE3.",
+                "Pulsa 'Buscar Duplicados' para escanear copias idénticas con BLAKE3.",
                 |menu_ui, row_id, sel: &[usize]| {
                     if sel.len() > 1 {
                         if menu_ui
@@ -2129,7 +2129,7 @@ impl StorageViewState {
 
         let Some(rep) = self.tree_report.take() else {
             ui.label(
-                egui::RichText::new("Pulsa 'Analizar Espacio' para inspeccionar carpetas, formatos y los 100 archivos mas pesados.")
+                egui::RichText::new("Pulsa 'Analizar Espacio' para inspeccionar carpetas, formatos y los 100 archivos más pesados.")
                     .color(pal.text_muted),
             );
             return;
@@ -2340,7 +2340,7 @@ impl StorageViewState {
                                     ActionRole::Move,
                                     true,
                                 )
-                                .on_hover_text("Tambien con la tecla Supr.")
+                                .on_hover_text("También con la tecla Supr.")
                                 .clicked()
                                 {
                                     quick.extend(sel_ids.iter().filter_map(heavy));
@@ -2417,7 +2417,7 @@ impl StorageViewState {
                     self.orphan_custom_root = Some(p);
                 }
             }
-            ui.label("Inactivos dias:");
+            ui.label("Inactivos días:");
             ui.add(egui::DragValue::new(&mut self.orphan_stale_days).range(7..=365));
         });
         ui.add_space(6.0);
@@ -2464,7 +2464,7 @@ impl StorageViewState {
                 &mut self.orphan_table,
                 240.0,
                 None,
-                "Sin residuos detectados todavia.",
+                "Sin residuos detectados todavía.",
                 |menu_ui, row_id, sel: &[usize]| {
                     if sel.len() > 1 {
                         // Lo que esta en uso nunca se marca ni se mueve.
@@ -2580,7 +2580,7 @@ impl StorageViewState {
             }
             ui.label("Min MB:");
             ui.add(egui::DragValue::new(&mut self.onedrive_min_mb).range(1.0..=50_000.0));
-            ui.label("Dias sin uso:");
+            ui.label("Días sin uso:");
             ui.add(egui::DragValue::new(&mut self.onedrive_days).range(1..=365));
             ui.checkbox(&mut self.onedrive_protect_git, "Proteger .git / .venv");
         });
@@ -2743,7 +2743,7 @@ impl StorageViewState {
                 ui,
                 icons,
                 pal,
-                "Vaciar Boveda",
+                "Vaciar Bóveda",
                 Some(IconId::Close),
                 ActionRole::Risk,
                 !vault_busy && !self.quarantine_items.is_empty(),
@@ -2762,7 +2762,7 @@ impl StorageViewState {
             );
             ui.label(
                 egui::RichText::new(format!(
-                    "{} elementos | {} en boveda",
+                    "{} elementos | {} en bóveda",
                     self.quarantine_items.len(),
                     format_bytes(total_bytes)
                 ))
@@ -2798,7 +2798,7 @@ impl StorageViewState {
                 &mut self.quarantine_table,
                 240.0,
                 None,
-                "Boveda de Cuarentena vacia.",
+                "Bóveda de Cuarentena vacía.",
                 |menu_ui, row_id, sel: &[usize]| {
                     if sel.len() > 1 {
                         if menu_ui
@@ -2879,14 +2879,14 @@ impl StorageViewState {
                 first_name,
                 total_bytes,
             } => (
-                "Confirmar eliminacion definitiva",
+                "Confirmar eliminación definitiva",
                 if ids.len() == 1 {
                     format!(
-                        "Se eliminara de forma permanente el respaldo en Cuarentena:\n{first_name}\nEsta accion no se puede deshacer."
+                        "Se eliminará de forma permanente el respaldo en Cuarentena:\n{first_name}\nEsta acción no se puede deshacer."
                     )
                 } else {
                     format!(
-                        "Se eliminaran de forma permanente {} respaldos de Cuarentena ({}), entre ellos:\n{first_name}\nEsta accion no se puede deshacer.",
+                        "Se eliminarán de forma permanente {} respaldos de Cuarentena ({}), entre ellos:\n{first_name}\nEsta acción no se puede deshacer.",
                         ids.len(),
                         format_bytes(*total_bytes)
                     )
@@ -2895,9 +2895,9 @@ impl StorageViewState {
                 true,
             ),
             ConfirmAction::EmptyQuarantineVault { count, total_bytes } => (
-                "Confirmar eliminacion definitiva",
+                "Confirmar eliminación definitiva",
                 format!(
-                    "Se eliminaran definitivamente los {count} elementos de Cuarentena ({}). Esta accion no se puede deshacer.",
+                    "Se eliminarán definitivamente los {count} elementos de Cuarentena ({}). Esta acción no se puede deshacer.",
                     format_bytes(*total_bytes)
                 ),
                 "Eliminar definitivamente",
@@ -2912,7 +2912,7 @@ impl StorageViewState {
             } => (
                 "Confirmar Autolimpiar duplicados",
                 format!(
-                    "Se moveran a Cuarentena {copies} copia(s) ({}) de {folders} carpeta(s). De cada archivo se conserva siempre al menos una copia, y todo se puede restaurar durante 30 dias.\nGrupos protegidos que no se tocan: {protected}.",
+                    "Se moverán a Cuarentena {copies} copia(s) ({}) de {folders} carpeta(s). De cada archivo se conserva siempre al menos una copia, y todo se puede restaurar durante 30 días.\nGrupos protegidos que no se tocan: {protected}.",
                     format_bytes(*bytes)
                 ),
                 "Mover a Cuarentena",

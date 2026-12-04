@@ -97,7 +97,7 @@ use crate::widgets::{
 const AUDIT_COLUMNS: &[TableColumn] = &[
     TableColumn::new("HORA", 118.0, CellAlign::Left).min_width(88.0),
     TableColumn::new("ORIGEN", 112.0, CellAlign::Left).min_width(78.0),
-    TableColumn::new("ACCION", 180.0, CellAlign::Left).min_width(110.0),
+    TableColumn::new("ACCIÓN", 180.0, CellAlign::Left).min_width(110.0),
     TableColumn::new("RESULTADO", 470.0, CellAlign::Left).min_width(180.0),
 ];
 
@@ -690,7 +690,7 @@ impl WinOptiRustApp {
                 if let Ok(mut nc) = NotificationCenter::new(None, 80) {
                     let _ = nc.add(
                         "COMPLETADO",
-                        "Guardia SRE: Alivio automatico RAM",
+                        "Guardia SRE: Alivio automático RAM",
                         &detail,
                         Some(2),
                     );
@@ -865,7 +865,7 @@ impl eframe::App for WinOptiRustApp {
                 if let Some(ref tray) = self.tray {
                     tray.show_balloon(
                         "WinOptiAI sigue activo",
-                        "La app quedo en segundo plano junto al reloj. Widget HUD y menu listos.",
+                        "La app quedó en segundo plano junto al reloj. Widget HUD y menú listos.",
                     );
                 }
             }
@@ -1187,7 +1187,7 @@ impl eframe::App for WinOptiRustApp {
                                 if self.is_admin {
                                     draw_status_tag(ui, "ADMIN UAC", TagTone::Ok, &pal);
                                 } else {
-                                    draw_status_tag(ui, "MODO ESTANDAR", TagTone::Neutral, &pal);
+                                    draw_status_tag(ui, "MODO ESTÁNDAR", TagTone::Neutral, &pal);
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         let elev_btn = egui::Button::new(
                                             egui::RichText::new("Elevar")
@@ -1593,7 +1593,7 @@ impl WinOptiRustApp {
             ui,
             pal,
             "Resumen del Sistema",
-            "Telemetria en vivo · semaforo de salud · guardrails TRODAI SRE.",
+            "Telemetría en vivo · semáforo de salud · guardrails TRODAI SRE.",
             |ui| {
                 if trodai_button(
                     ui,
@@ -1682,11 +1682,11 @@ impl WinOptiRustApp {
                 ui,
                 &mut self.icons,
                 pal,
-                "Que mejora esta vista (Resumen del Sistema)",
+                "Qué mejora esta vista (Resumen del Sistema)",
                 &[
                     "AI Boost reduce el footprint de RAM de apps en segundo plano y aplica EcoQoS sin cerrar ventanas abiertas.",
-                    "Modo Enfoque prioriza la tarea actual aplicando EcoQoS + KeepAwake + perfil IA Maxima (reversible).",
-                    "Enfriar activa el perfil termico Frio y modo eficiencia para bajar calor y ruido del ventilador en un clic.",
+                    "Modo Enfoque prioriza la tarea actual aplicando EcoQoS + KeepAwake + perfil IA Máxima (reversible).",
+                    "Enfriar activa el perfil térmico Frío y modo eficiencia para bajar calor y ruido del ventilador en un clic.",
                 ],
                 &mut self.overview_guide_expanded,
             );
@@ -1703,7 +1703,7 @@ impl WinOptiRustApp {
             TagTone::Ok
         };
         let ram_tag = match ram_tone {
-            TagTone::Risk => "CRITICO",
+            TagTone::Risk => "CRÍTICO",
             TagTone::Warn => "AJUSTADA",
             _ => "OK",
         };
@@ -1820,7 +1820,7 @@ impl WinOptiRustApp {
 
         // Franja SEMAFORO de salud clicable (exacta a v061_dark_1200x760_history.png)
         let therm_lbl = match self.thermal_bios.active_profile_key() {
-            "cool" => "Frio",
+            "cool" => "Frío",
             "ai_local" => "IA Max",
             _ => "Equil.",
         };
@@ -1829,7 +1829,7 @@ impl WinOptiRustApp {
             if u > 0 {
                 (format!("Apps: {u} act."), TagTone::Warn)
             } else {
-                ("Apps: Al dia".to_string(), TagTone::Ok)
+                ("Apps: Al día".to_string(), TagTone::Ok)
             }
         } else {
             ("Apps: --".to_string(), TagTone::Neutral)
@@ -1853,7 +1853,7 @@ impl WinOptiRustApp {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        egui::RichText::new("SEMAFORO")
+                        egui::RichText::new("SEMÁFORO")
                             .font(FontId::monospace(10.0))
                             .strong()
                             .color(pal.text_secondary),
@@ -1866,7 +1866,7 @@ impl WinOptiRustApp {
                             NavTab::Almacenamiento,
                         ),
                         (
-                            format!("Termica: {therm_lbl}"),
+                            format!("Térmica: {therm_lbl}"),
                             cpu_tone,
                             NavTab::TermicaBios,
                         ),
@@ -1939,7 +1939,7 @@ impl WinOptiRustApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (sub, lbl) in [
-                        (MonitorSubTab::Historial, "Historial y Graficas"),
+                        (MonitorSubTab::Historial, "Historial y Gráficas"),
                         (MonitorSubTab::EspacioLiberado, "Espacio liberado"),
                         (MonitorSubTab::Registro, "Registro"),
                     ] {
@@ -2114,11 +2114,11 @@ impl WinOptiRustApp {
                                 pal.tag_ok
                             };
                             let health_lbl = if worst_col == pal.tag_risk {
-                                "CRITICO"
+                                "CRÍTICO"
                             } else if worst_col == pal.tag_warn {
-                                "ATENCION"
+                                "ATENCIÓN"
                             } else {
-                                "OPTIMO"
+                                "ÓPTIMO"
                             };
                             let gauges = [
                                 GaugeItem {

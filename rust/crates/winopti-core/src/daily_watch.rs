@@ -91,14 +91,14 @@ pub fn build_digest(findings: &WatchFindings, junk_min_bytes: u64) -> Vec<Digest
         };
         items.push(DigestItem {
             key: "updates",
-            title: format!("{n_upd} aplicacion(es) con actualizacion"),
+            title: format!("{n_upd} aplicación(es) con actualización"),
             detail: format!("{sample}. Abre Aplicaciones y usa 'Actualizar seguras'.{extra}"),
             action_tab: TAB_APPS,
         });
     } else if findings.manual_updates > 0 {
         items.push(DigestItem {
             key: "updates",
-            title: format!("{} actualizacion(es) para revisar", findings.manual_updates),
+            title: format!("{} actualización(es) para revisar", findings.manual_updates),
             detail: "Son entornos de desarrollo o versiones mayores: revisalas en Aplicaciones."
                 .to_string(),
             action_tab: TAB_APPS,
@@ -110,7 +110,7 @@ pub fn build_digest(findings: &WatchFindings, junk_min_bytes: u64) -> Vec<Digest
             key: "junk",
             title: format!("{} en archivos temporales", fmt_size(findings.junk_bytes)),
             detail: format!(
-                "{} archivos temporales seguros se pueden depurar. Abre Almacenamiento > Temporales para revisarlos (van a Cuarentena).",
+                "{} archivos temporales seguros se pueden depurar. Abre Almacenamiento, pestaña Temporales, para revisarlos (van a Cuarentena).",
                 findings.junk_files
             ),
             action_tab: TAB_STORAGE,

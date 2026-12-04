@@ -208,11 +208,11 @@ struct VerifiedHklmImport {
 /// `.reg` para que la persona apruebe, sin saberlo, cambios de administrador en otras claves.
 fn verify_hklm_import(backup_dir: &Path, files: &[PathBuf]) -> Result<VerifiedHklmImport, String> {
     let root = fs::canonicalize(backups_root())
-        .map_err(|_| "no se encontro la carpeta de respaldos".to_string())?;
+        .map_err(|_| "no se encontró la carpeta de respaldos".to_string())?;
     let dir = fs::canonicalize(backup_dir)
-        .map_err(|_| "no se encontro la carpeta del respaldo".to_string())?;
+        .map_err(|_| "no se encontró la carpeta del respaldo".to_string())?;
     if dir.parent() != Some(root.as_path()) {
-        return Err("el respaldo no esta en la carpeta de respaldos de WinOptiAI".to_string());
+        return Err("el respaldo no está en la carpeta de respaldos de WinOptiAI".to_string());
     }
     let raw = fs::read_to_string(dir.join("manifest.json"))
         .map_err(|_| "el respaldo no tiene manifiesto".to_string())?;
@@ -220,7 +220,7 @@ fn verify_hklm_import(backup_dir: &Path, files: &[PathBuf]) -> Result<VerifiedHk
         serde_json::from_str(&raw).map_err(|_| "manifiesto del respaldo ilegible".to_string())?;
     if meta.reg_sha256.len() != meta.reg_files.len() || meta.keys.is_empty() {
         return Err(
-            "es un respaldo de una version anterior, sin huella de seguridad: abre su .reg con doble clic si quieres restaurarlo"
+            "es un respaldo de una versión anterior, sin huella de seguridad: abre su .reg con doble clic si quieres restaurarlo"
                 .to_string(),
         );
     }
@@ -229,7 +229,7 @@ fn verify_hklm_import(backup_dir: &Path, files: &[PathBuf]) -> Result<VerifiedHk
     for file in files {
         let canon = fs::canonicalize(file).map_err(|_| "falta un archivo .reg".to_string())?;
         if canon.parent() != Some(dir.as_path()) {
-            return Err("un .reg no esta dentro de la carpeta del respaldo".to_string());
+            return Err("un .reg no está dentro de la carpeta del respaldo".to_string());
         }
         let name = canon
             .file_name()
@@ -259,9 +259,9 @@ fn verify_hklm_import(backup_dir: &Path, files: &[PathBuf]) -> Result<VerifiedHk
             .read_to_end(&mut bytes)
             .map_err(|_| format!("no se pudo leer {name}"))?;
         if !sha256_hex(&bytes).eq_ignore_ascii_case(&meta.reg_sha256[idx]) {
-            return Err(format!("{name} cambio despues de crear el respaldo"));
+            return Err(format!("{name} cambió después de crear el respaldo"));
         }
-        let text = decode_reg_text(&bytes).ok_or_else(|| format!("{name} no es texto valido"))?;
+        let text = decode_reg_text(&bytes).ok_or_else(|| format!("{name} no es texto válido"))?;
         validate_hklm_reg_import(&text, &meta.keys).map_err(|e| format!("{name}: {e}"))?;
         locks.push(handle);
         paths.push(plain);
@@ -507,7 +507,7 @@ fn scan_run_hive(hive: RegHive, key_path: &str, out: &mut Vec<BrokenEntry>) {
                     key_path: key_path.to_string(),
                     value_name: val.name.clone(),
                     value_data: p.clone(),
-                    category: "Inicio automatico roto".to_string(),
+                    category: "Inicio automático roto".to_string(),
                     reason: format!("{}: falta {p}", val.name),
                     is_hklm: hive == RegHive::HKLM,
                 });
@@ -639,7 +639,7 @@ pub fn backup_entries(entries: &[BrokenEntry]) -> Result<PathBuf, String> {
         let meta =
             fs::metadata(&reg_path).map_err(|e| format!("No se pudo verificar .reg {idx}: {e}"))?;
         if meta.len() == 0 {
-            return Err(format!("Archivo .reg vacio para {fk}: abortando limpieza."));
+            return Err(format!("Archivo .reg vacío para {fk}: abortando limpieza."));
         }
         let bytes =
             fs::read(&reg_path).map_err(|e| format!("No se pudo leer el .reg {idx}: {e}"))?;
@@ -720,7 +720,7 @@ pub fn clean_entries(
             "USER",
             "REGISTRY_CLEAN",
             &format!(
-                "Eliminadas {deleted} entradas HKCU huerfanas (respaldo: {})",
+                "Eliminadas {deleted} entradas HKCU huérfanas (respaldo: {})",
                 backup_dir.file_name().unwrap_or_default().to_string_lossy()
             ),
             0.0,
@@ -812,7 +812,7 @@ pub fn clean_hklm_entries_elevated(
         format!("HKLM: {deleted} entrada(s) eliminadas con permisos de administrador (respaldo .reg guardado).")
     } else {
         format!(
-            "HKLM: {deleted} eliminadas; {} siguen en el Registro porque Windows no permitio borrarlas.",
+            "HKLM: {deleted} eliminadas; {} siguen en el Registro porque Windows no permitió borrarlas.",
             remaining.len()
         )
     };
@@ -917,7 +917,7 @@ pub fn restore_backup(backup_dir: &Path) -> (bool, String) {
                     ElevatedRun::Exited(0) => restored += hklm_files.len(),
                     ElevatedRun::NotStarted => {
                         uac_note = format!(
-                            " {} archivo(s) de HKLM sin restaurar: se cancelo el UAC.",
+                            " {} archivo(s) de HKLM sin restaurar: se canceló el UAC.",
                             hklm_files.len()
                         );
                     }

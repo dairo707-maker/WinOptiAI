@@ -46,12 +46,12 @@ enum StartupBgMsg {
 const STARTUP_LANE: Option<&str> = Some("inicio");
 
 const STARTUP_COLUMNS: &[TableColumn] = &[
-    TableColumn::new("SEMAFORO", 112.0, CellAlign::Center).min_width(86.0),
-    TableColumn::new("APLICACION", 215.0, CellAlign::Left).min_width(120.0),
+    TableColumn::new("SEMÁFORO", 112.0, CellAlign::Center).min_width(86.0),
+    TableColumn::new("APLICACIÓN", 215.0, CellAlign::Left).min_width(120.0),
     TableColumn::new("ESTADO", 96.0, CellAlign::Center).min_width(74.0),
     TableColumn::new("ORIGEN", 115.0, CellAlign::Left).min_width(78.0),
     TableColumn::new("RAM EST.", 88.0, CellAlign::Right).min_width(66.0),
-    TableColumn::new("ULTIMO USO", 118.0, CellAlign::Left).min_width(84.0),
+    TableColumn::new("ÚLTIMO USO", 118.0, CellAlign::Left).min_width(84.0),
     TableColumn::new("MOTIVO INTELIGENTE", 320.0, CellAlign::Left).min_width(140.0),
 ];
 
@@ -78,7 +78,7 @@ impl Default for StartupViewState {
             items: Vec::new(),
             table_state: DataTableState::default(),
             boot: BootSummary::default(),
-            status_banner: "Desactiva o pausa apps de arranque segun uso real (100% reversible)."
+            status_banner: "Desactiva o pausa apps de arranque según uso real (100% reversible)."
                 .to_string(),
             tasks: ViewTasks::new("Inicio de Windows"),
             audit_dirty: false,
@@ -259,7 +259,7 @@ impl StartupViewState {
             .collect();
         if candidates.is_empty() {
             self.status_banner =
-                "No hay entradas activas con recomendacion segura DESACTIVAR.".to_string();
+                "No hay entradas activas con recomendación segura DESACTIVAR.".to_string();
             return;
         }
         let label = format!(
@@ -321,7 +321,7 @@ impl StartupViewState {
             ui,
             pal,
             "Inicio de Windows Inteligente",
-            "Desactiva o pausa apps de arranque segun uso real (100% reversible).",
+            "Desactiva o pausa apps de arranque según uso real (100% reversible).",
             |ui| {
                 if trodai_button(
                     ui,
@@ -343,10 +343,10 @@ impl StartupViewState {
             ui,
             icons,
             pal,
-            "Que mejora esta vista (Inicio Inteligente de Windows)",
+            "Qué mejora esta vista (Inicio Inteligente de Windows)",
             &[
                 "Cruza Run/StartupApproved, Tareas programadas y Servicios de terceros con tu uso real y antivirus protegido.",
-                "Semaforo automatico: DESACTIVAR (sin uso reciente), PAUSAR (uso ocasional), MANTENER (uso diario o proteccion), LISTO (ya no arranca con Windows) y REACTIVAR (algo esencial quedo desactivado).",
+                "Semáforo automático: DESACTIVAR (sin uso reciente), PAUSAR (uso ocasional), MANTENER (uso diario o protección), LISTO (ya no arranca con Windows) y REACTIVAR (algo esencial quedó desactivado).",
                 "Todas las desactivaciones respaldan el estado previo y pueden reactivarse en un clic.",
             ],
             &mut self.guide_expanded,

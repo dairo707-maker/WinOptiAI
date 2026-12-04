@@ -68,9 +68,9 @@ pub fn diagnose_bottleneck(
             return BottleneckDiagnosis {
                 code: BottleneckCode::Thermal,
                 tone: BottleneckTone::Risk,
-                label: "Termica Critica",
+                label: "Térmica Crítica",
                 detail: format!(
-                    "CPU a {temp:.0} C (riesgo de estrangulamiento). Activa perfil Frio en Termica."
+                    "CPU a {temp:.0} C (riesgo de estrangulamiento). Activa perfil Frío en Térmica."
                 ),
                 action_tab: 3,
             };
@@ -98,7 +98,7 @@ pub fn diagnose_bottleneck(
         return BottleneckDiagnosis {
             code: BottleneckCode::MemoryCommit,
             tone,
-            label: "Presion Memoria",
+            label: "Presión Memoria",
             detail: format!(
                 "RAM libre {free_ram_gb:.2} GB | Commit {:.0}% | Pag. disco {:.0}/s. Sugerencia: AI Boost.",
                 live.commit_pct, live.page_reads_per_sec

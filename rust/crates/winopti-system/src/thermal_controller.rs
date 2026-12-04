@@ -31,14 +31,14 @@ pub struct ThermalProfileSpec {
 const PROFILES: [ThermalProfileSpec; 3] = [
     ThermalProfileSpec {
         key: "cool",
-        label: "Frio / Silencioso",
+        label: "Frío / Silencioso",
         boost_ac: 3, // Enabled Efficient
         boost_dc: 0, // Disabled on battery
         epp_ac: 65,
         epp_dc: 80,
         max_freq_pct_ac: 99,
         max_freq_pct_dc: 85,
-        description: "Evita picos termicos al compilar o navegar. Reduce temperatura ~10-18 C.",
+        description: "Evita picos térmicos al compilar o navegar. Reduce temperatura ~10-18 C.",
     },
     ThermalProfileSpec {
         key: "balanced",
@@ -49,11 +49,11 @@ const PROFILES: [ThermalProfileSpec; 3] = [
         epp_dc: 60,
         max_freq_pct_ac: 100,
         max_freq_pct_dc: 95,
-        description: "Balance ideal entre fluidez de escritorio, bateria y acustica.",
+        description: "Balance ideal entre fluidez de escritorio, batería y acústica.",
     },
     ThermalProfileSpec {
         key: "ai_local",
-        label: "IA Local / Maximo",
+        label: "IA Local / Máximo",
         boost_ac: 2, // Aggressive
         boost_dc: 3,
         epp_ac: 15,
@@ -223,13 +223,13 @@ pub fn get_active_power_status() -> ActivePowerStatus {
 
 pub fn apply_thermal_profile(profile_key: &str, engine: &mut SREPolicyEngine) -> (bool, String) {
     let Some(spec) = get_profile_spec(profile_key) else {
-        return (false, format!("Perfil termico desconocido: {profile_key}"));
+        return (false, format!("Perfil térmico desconocido: {profile_key}"));
     };
     let status = get_active_power_status();
     if status.active_scheme_guid.is_empty() {
         return (
             false,
-            "No se pudo obtener el plan de energia activo.".to_string(),
+            "No se pudo obtener el plan de energía activo.".to_string(),
         );
     }
     let guid = &status.active_scheme_guid;
@@ -269,7 +269,7 @@ pub fn apply_thermal_profile(profile_key: &str, engine: &mut SREPolicyEngine) ->
         return (
             false,
             format!(
-                "Windows no conservo todos los valores del perfil '{}' ({}). Puede que una directiva de la organizacion los bloquee.",
+                "Windows no conservó todos los valores del perfil '{}' ({}). Puede que una directiva de la organización los bloquee.",
                 spec.label,
                 mismatches.join(", ")
             ),
@@ -304,11 +304,11 @@ pub fn verify_profile_applied(
 ) -> Vec<String> {
     let checks = [
         ("impulso CA", status.boost_ac, spec.boost_ac),
-        ("impulso bateria", status.boost_dc, spec.boost_dc),
+        ("impulso batería", status.boost_dc, spec.boost_dc),
         ("EPP CA", status.epp_ac, spec.epp_ac),
-        ("EPP bateria", status.epp_dc, spec.epp_dc),
+        ("EPP batería", status.epp_dc, spec.epp_dc),
         ("CPU max. CA", status.max_ac, spec.max_freq_pct_ac),
-        ("CPU max. bateria", status.max_dc, spec.max_freq_pct_dc),
+        ("CPU máx. batería", status.max_dc, spec.max_freq_pct_dc),
     ];
     checks
         .iter()
@@ -328,19 +328,19 @@ pub fn restore_windows_power_defaults(engine: &mut SREPolicyEngine) -> (bool, St
             let _ = engine.record_audit_event(
                 "USER",
                 "THERMAL_RESTORE_DEFAULTS",
-                "Esquemas de energia de Windows restaurados a valores de fabrica",
+                "Esquemas de energía de Windows restaurados a valores de fábrica",
                 0.0,
             );
             (
                 true,
-                "Esquemas de energia restaurados a los valores predeterminados de Windows."
+                "Esquemas de energía restaurados a los valores predeterminados de Windows."
                     .to_string(),
             )
         }
         Err(err) => (
             false,
             if err.is_empty() {
-                "No se pudieron restaurar los esquemas de energia.".to_string()
+                "No se pudieron restaurar los esquemas de energía.".to_string()
             } else {
                 err
             },

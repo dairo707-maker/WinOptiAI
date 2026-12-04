@@ -73,9 +73,9 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "nav_processes") => "Processes & AI",
         (Lang::Pt, "nav_processes") => "Processos e IA",
 
-        (Lang::Es, "nav_thermal") => "Termica / BIOS",
+        (Lang::Es, "nav_thermal") => "Térmica / BIOS",
         (Lang::En, "nav_thermal") => "Thermal / BIOS",
-        (Lang::Pt, "nav_thermal") => "Termica / BIOS",
+        (Lang::Pt, "nav_thermal") => "Térmica / BIOS",
 
         (Lang::Es, "nav_apps") => "Aplicaciones",
         (Lang::En, "nav_apps") => "Applications",
@@ -83,11 +83,11 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
 
         (Lang::Es, "nav_startup") => "Inicio",
         (Lang::En, "nav_startup") => "Startup",
-        (Lang::Pt, "nav_startup") => "Inicio",
+        (Lang::Pt, "nav_startup") => "Início",
 
         (Lang::Es, "nav_maintenance") => "Mantenimiento",
         (Lang::En, "nav_maintenance") => "Maintenance",
-        (Lang::Pt, "nav_maintenance") => "Manutencao",
+        (Lang::Pt, "nav_maintenance") => "Manutenção",
 
         // Barra superior y utilidades
         (Lang::Es, "btn_notifications") => "Avisos",
@@ -121,7 +121,7 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
 
         (Lang::Es, "about_check_updates") => "Buscar Actualizaciones",
         (Lang::En, "about_check_updates") => "Check for Updates",
-        (Lang::Pt, "about_check_updates") => "Verificar Atualizacoes",
+        (Lang::Pt, "about_check_updates") => "Verificar Atualizações",
 
         (Lang::Es, "about_install_update") => "Descargar e Instalar",
         (Lang::En, "about_install_update") => "Download & Install",

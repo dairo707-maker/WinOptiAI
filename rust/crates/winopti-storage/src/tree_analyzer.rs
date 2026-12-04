@@ -26,12 +26,12 @@ pub fn categorize_extension(ext: &str) -> &'static str {
             "Documentos"
         }
         ".csv" | ".json" | ".parquet" | ".sqlite" | ".db" | ".dta" | ".sav" | ".rds" | ".shp"
-        | ".gpkg" => "Datos y Codigo",
+        | ".gpkg" => "Datos y Código",
         ".png" | ".jpg" | ".jpeg" | ".webp" | ".psd" | ".gif" | ".heic" | ".tif" | ".tiff"
-        | ".bmp" | ".ico" => "Imagenes",
+        | ".bmp" | ".ico" => "Imágenes",
         ".wav" | ".mp3" | ".flac" | ".m4a" => "Audio",
         ".pst" | ".ost" => "Correo (Outlook)",
-        ".vhdx" | ".vmdk" => "Maquinas virtuales",
+        ".vhdx" | ".vmdk" => "Máquinas virtuales",
         ".log" | ".tmp" | ".dmp" => "Registros y temporales",
         _ => "Otros",
     }

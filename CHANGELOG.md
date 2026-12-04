@@ -39,6 +39,7 @@ WinOptiAI pasa a ser una aplicación nativa escrita en Rust: un solo ejecutable,
 - **La ventana se abre centrada sobre la barra de tareas:** en pantallas de 1366 × 768 la parte de abajo ya no queda escondida detrás de ella.
 - **Inicio no repite sugerencias:** lo que ya no arranca con Windows aparece como LISTO (antes seguía diciendo DESACTIVAR) y pasa al final de la lista; si algo esencial, como el antivirus, quedó desactivado, sugiere REACTIVAR. Al activar o desactivar un elemento, su sugerencia se actualiza al instante.
 - **Menú Inicio sin accesos repetidos:** el instalador quita la guía antigua (apuntaba a un archivo que ya no existe) y el segundo acceso para desinstalar; el que queda lleva su nombre en español.
+- **Tildes en toda la interfaz:** títulos de columna (TAMAÑO, ÚLTIMO USO, ACCIÓN, VERSIÓN), pestañas (Térmica / BIOS, Bóveda), etiquetas (MODO ESTÁNDAR, AL DÍA, CRÍTICO), confirmaciones y mensajes de error se escriben con sus tildes, en español y en portugués. Lo que la app lee de Windows y de winget se sigue reconociendo con o sin tildes.
 
 ### Seguridad
 - **Restaurar copias del Registro con permisos de administrador** solo importa archivos que la propia app respaldó: comprueba su huella (SHA-256) y que escriban únicamente en las claves que limpia esta vista (programas desinstalados, App Paths y Run). Una copia hecha con una versión anterior se restaura con doble clic en su archivo .reg.

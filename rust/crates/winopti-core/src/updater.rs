@@ -71,7 +71,7 @@ pub fn resolve_expected_sha256(
         (Some(a), _) => Ok(a),
         (None, Some(b)) => Ok(b),
         (None, None) => Err(
-            "El release no publica la huella SHA-256 del instalador: por seguridad no se instala. Descargalo desde la pagina oficial de GitHub."
+            "El release no publica la huella SHA-256 del instalador: por seguridad no se instala. Descárgalo desde la página oficial de GitHub."
                 .to_string(),
         ),
     }
@@ -116,7 +116,7 @@ pub fn is_newer_version(remote: &str, current: &str) -> bool {
 
 pub fn parse_github_release_json(raw: &str, current_version: &str) -> Result<ReleaseInfo, String> {
     let parsed: GhRelease =
-        serde_json::from_str(raw).map_err(|e| format!("JSON invalido de GitHub: {e}"))?;
+        serde_json::from_str(raw).map_err(|e| format!("JSON inválido de GitHub: {e}"))?;
     let remote_ver = parsed
         .tag_name
         .trim()
@@ -135,7 +135,7 @@ pub fn parse_github_release_json(raw: &str, current_version: &str) -> Result<Rel
         }
     }
     let notes = if parsed.body.trim().is_empty() {
-        "Sin notas de version.".to_string()
+        "Sin notas de versión.".to_string()
     } else {
         parsed.body.trim().to_string()
     };
@@ -290,7 +290,7 @@ pub fn check_for_updates(current_version: &str) -> (bool, Option<ReleaseInfo>, S
                 return (
                     false,
                     None,
-                    "No hay releases publicados en GitHub todavia.".to_string(),
+                    "No hay releases publicados en GitHub todavía.".to_string(),
                 );
             }
             return (
@@ -303,10 +303,10 @@ pub fn check_for_updates(current_version: &str) -> (bool, Option<ReleaseInfo>, S
     match parse_github_release_json(&raw, current_version) {
         Ok(info) => {
             let msg = if info.update_available {
-                format!("Nueva actualizacion disponible: {}", info.tag)
+                format!("Nueva actualización disponible: {}", info.tag)
             } else {
                 format!(
-                    "No hay actualizacion disponible: ya tienes la version mas reciente (v{current_version})."
+                    "No hay actualización disponible: ya tienes la versión más reciente (v{current_version})."
                 )
             };
             (true, Some(info), msg)
@@ -361,7 +361,7 @@ where
             &format!("Descargando el instalador oficial... {pct} %"),
         );
     }) {
-        return (false, format!("Error descargando actualizacion: {err}"));
+        return (false, format!("Error descargando actualización: {err}"));
     }
 
     // 3) Verificacion obligatoria.
@@ -372,7 +372,7 @@ where
             let _ = fs::remove_file(&setup_path);
             return (
                 false,
-                "Error de integridad SHA-256: el instalador descargado no coincide con el publicado. Se borro y no se instalo."
+                "Error de integridad SHA-256: el instalador descargado no coincide con el publicado. Se borró y no se instaló."
                     .to_string(),
             );
         }
@@ -384,7 +384,7 @@ where
 
     progress_cb(
         95,
-        "Abriendo instalador oficial (cierre y relanzamiento automatico)...",
+        "Abriendo instalador oficial (cierre y relanzamiento automático)...",
     );
     let install_dir = detect_installed_dir();
     let args = build_setup_arguments(&install_dir, &log_path);
@@ -398,7 +398,7 @@ where
     (
         true,
         format!(
-            "Instalador de {} iniciado. WinOptiAI se cerrara y volvera a abrir actualizado.",
+            "Instalador de {} iniciado. WinOptiAI se cerrará y volverá a abrir actualizado.",
             info.tag
         ),
     )

@@ -160,7 +160,7 @@ pub fn draw_time_series_chart(ui: &mut egui::Ui, rect: Rect, args: TimeSeriesCha
         pal.text_muted,
     );
     let sec_title = if secondary_io {
-        "Disco activo % (ambar) / Commit % (azul)"
+        "Disco activo % (ámbar) / Commit % (azul)"
     } else {
         "CPU %"
     };
@@ -295,7 +295,7 @@ pub fn draw_time_series_chart(ui: &mut egui::Ui, rect: Rect, args: TimeSeriesCha
         painter.text(
             ram_band.center(),
             Align2::CENTER_CENTER,
-            "Sin muestras aun en este rango de tiempo.",
+            "Sin muestras aún en este rango de tiempo.",
             FontId::proportional(11.5),
             pal.text_muted,
         );
@@ -482,7 +482,7 @@ pub fn draw_freed_space_chart(
         painter.text(
             plot.center(),
             Align2::CENTER_CENTER,
-            "Sin eventos de liberacion de espacio registrados en el periodo.",
+            "Sin eventos de liberación de espacio registrados en el período.",
             FontId::proportional(12.0),
             pal.text_muted,
         );

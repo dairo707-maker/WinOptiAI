@@ -78,9 +78,9 @@ enum ThermalBgMsg {
 const REC_COLUMNS: &[TableColumn] = &[
     TableColumn::new("SUBSISTEMA", 125.0, CellAlign::Left).min_width(88.0),
     TableColumn::new("ESTADO", 104.0, CellAlign::Center).min_width(78.0),
-    TableColumn::new("RECOMENDACION", 240.0, CellAlign::Left).min_width(120.0),
-    TableColumn::new("DIAGNOSTICO", 340.0, CellAlign::Left).min_width(150.0),
-    TableColumn::new("ACCION", 175.0, CellAlign::Center).min_width(100.0),
+    TableColumn::new("RECOMENDACIÓN", 240.0, CellAlign::Left).min_width(120.0),
+    TableColumn::new("DIAGNÓSTICO", 340.0, CellAlign::Left).min_width(150.0),
+    TableColumn::new("ACCIÓN", 175.0, CellAlign::Center).min_width(100.0),
 ];
 
 const DRIVER_COLUMNS: &[TableColumn] = &[
@@ -89,7 +89,7 @@ const DRIVER_COLUMNS: &[TableColumn] = &[
     TableColumn::new("FABRICANTE", 170.0, CellAlign::Left).min_width(95.0),
     TableColumn::new("CLASE", 130.0, CellAlign::Left).min_width(82.0),
     TableColumn::new("FECHA", 96.0, CellAlign::Center).min_width(72.0),
-    TableColumn::new("TAMANO", 92.0, CellAlign::Right).min_width(68.0),
+    TableColumn::new("TAMAÑO", 92.0, CellAlign::Right).min_width(68.0),
 ];
 
 pub struct ThermalBiosViewState {
@@ -128,9 +128,9 @@ impl Default for ThermalBiosViewState {
             rec_table: DataTableState::default(),
             driver_table: DataTableState::default(),
             status_banner:
-                "Perfiles termicos powercfg.exe, auditoria WMI/BIOS y controladores WUA listos."
+                "Perfiles térmicos powercfg.exe, auditoría WMI/BIOS y controladores WUA listos."
                     .to_string(),
-            tasks: ViewTasks::new("Termica y BIOS"),
+            tasks: ViewTasks::new("Térmica y BIOS"),
             confirm_uefi_modal: false,
             audit_dirty: false,
         }
@@ -184,11 +184,11 @@ impl ThermalBiosViewState {
                 ThermalBgMsg::AuditDone(rep) => {
                     self.status_banner = if rep.raw_error.is_empty() {
                         format!(
-                            "Auditoria completada: {} recomendaciones generadas.",
+                            "Auditoría completada: {} recomendaciones generadas.",
                             rep.recommendations.len()
                         )
                     } else {
-                        format!("Auditoria con advertencia: {}", rep.raw_error)
+                        format!("Auditoría con advertencia: {}", rep.raw_error)
                     };
                     self.audit_report = Some(*rep);
                 }
@@ -248,7 +248,7 @@ impl ThermalBiosViewState {
     fn spawn_restore_defaults(&mut self) {
         self.tasks.spawn(
             "restaurar",
-            "Restaurando planes de energia de Windows...",
+            "Restaurando planes de energía de Windows...",
             POWER_LANE,
             false,
             |tx| {
@@ -281,7 +281,7 @@ impl ThermalBiosViewState {
 
     fn spawn_audit_action(&mut self, action_id: String) {
         let key = format!("accion:{action_id}");
-        let label = format!("Ejecutando accion {action_id}...");
+        let label = format!("Ejecutando acción {action_id}...");
         let lane = action_lane(&action_id);
         self.tasks.spawn(key, label, lane, false, move |tx| {
             let (ok, msg) = match SREPolicyEngine::new(None) {
@@ -327,8 +327,8 @@ impl ThermalBiosViewState {
         draw_view_header(
             ui,
             pal,
-            "Control Termico, BIOS y Hardware",
-            "Perfiles powercfg reversibles, auditoria SMBIOS/TPM/S.M.A.R.T. y drivers oficiales WUA.",
+            "Control Térmico, BIOS y Hardware",
+            "Perfiles powercfg reversibles, auditoría SMBIOS/TPM/S.M.A.R.T. y drivers oficiales WUA.",
             |ui| {
                 let (primary_lbl, primary_free) = match self.sub_tab {
                     ThermalSubTab::PerfilesAuditoria => {
@@ -361,9 +361,9 @@ impl ThermalBiosViewState {
             ui,
             icons,
             pal,
-            "Que mejora esta vista (Control Termico y BIOS)",
+            "Qué mejora esta vista (Control Térmico y BIOS)",
             &[
-                "Cambia perfiles EPP/Boost/Frecuencia maxima con respaldo previo y boton Restaurar fabrica.",
+                "Cambia perfiles EPP/Boost/Frecuencia máxima con respaldo previo y botón Restaurar fábrica.",
                 "Audita antiguedad de BIOS, TPM 2.0, BitLocker, HVCI, discos S.M.A.R.T. y errores WHEA/BSOD 14d.",
                 "Consulta drivers y firmware pendientes directo en Windows Update Agent sin instaladores de terceros.",
             ],
@@ -374,7 +374,7 @@ impl ThermalBiosViewState {
             for (tab, label) in [
                 (
                     ThermalSubTab::PerfilesAuditoria,
-                    "Perfiles Termicos y Auditoria BIOS",
+                    "Perfiles Térmicos y Auditoría BIOS",
                 ),
                 (
                     ThermalSubTab::DriversOpcionales,
@@ -434,7 +434,7 @@ impl ThermalBiosViewState {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("PERFILES DE ENERGIA Y TEMPERATURA (POWERCFG)")
+                        egui::RichText::new("PERFILES DE ENERGÍA Y TEMPERATURA (POWERCFG)")
                             .font(FontId::monospace(10.5))
                             .strong()
                             .color(pal.text_secondary),
@@ -444,7 +444,7 @@ impl ThermalBiosViewState {
                             ui,
                             icons,
                             pal,
-                            "Restaurar Fabrica",
+                            "Restaurar Fábrica",
                             Some(IconId::Refresh),
                             ActionRole::Restore,
                             !restore_pending,
@@ -469,7 +469,7 @@ impl ThermalBiosViewState {
                     });
                 });
                 let scheme_txt = if self.power_status.active_scheme_name.is_empty() {
-                    "Leyendo plan de energia...".to_string()
+                    "Leyendo plan de energía...".to_string()
                 } else {
                     format!(
                         "Plan activo: {} | EPP CA: {}% | Boost CA: {} | Max CPU CA: {}%",
@@ -592,7 +592,7 @@ impl ThermalBiosViewState {
                 self.draw_kv_box(
                     &mut cols[1],
                     pal,
-                    "Seguridad y Telemetria 14d",
+                    "Seguridad y Telemetría 14d",
                     &format!(
                         "TPM: {} | BitLocker: {} | HVCI: {} | Disco: {}\nWHEA 14d: {} | DiskErr 14d: {} | BSOD 14d: {}",
                         tpm_label(&rep),
@@ -646,7 +646,7 @@ impl ThermalBiosViewState {
                         ActionRole::Move,
                         n > 0,
                     )
-                    .on_hover_text("Cada accion entra en la cola de tareas (hasta 3 a la vez).")
+                    .on_hover_text("Cada acción entra en la cola de tareas (hasta 3 a la vez).")
                     .clicked()
                     {
                         actions_to_run = sel_runnable.clone();
@@ -691,8 +691,8 @@ impl ThermalBiosViewState {
                 .enumerate()
                 .map(|(idx, rec)| {
                     let (sev_lbl, sev_col) = match rec.severity.as_str() {
-                        "critical" => ("CRITICO", pal.tag_risk),
-                        "warning" => ("REVISION", pal.tag_warn),
+                        "critical" => ("CRÍTICO", pal.tag_risk),
+                        "warning" => ("REVISIÓN", pal.tag_warn),
                         "ok" => ("OK", pal.tag_ok),
                         _ => ("INFO", pal.text_secondary),
                     };
@@ -729,7 +729,7 @@ impl ThermalBiosViewState {
                 &mut self.rec_table,
                 190.0,
                 None,
-                "Sin hallazgos en esta auditoria.",
+                "Sin hallazgos en esta auditoría.",
                 |menu_ui, row_id, sel: &[usize]| {
                     if sel.len() > 1 {
                         let runnable = runnable_for(sel);
@@ -742,7 +742,7 @@ impl ThermalBiosViewState {
                             menu_ui.close_menu();
                         }
                         if menu_ui
-                            .button(format!("Copiar diagnosticos ({})", sel.len()))
+                            .button(format!("Copiar diagnósticos ({})", sel.len()))
                             .clicked()
                         {
                             let txt: Vec<String> = sel
@@ -761,7 +761,7 @@ impl ThermalBiosViewState {
                             actions_to_run = vec![rec.action_id.clone()];
                             menu_ui.close_menu();
                         }
-                        if menu_ui.button("Copiar diagnostico").clicked() {
+                        if menu_ui.button("Copiar diagnóstico").clicked() {
                             menu_ui.ctx().copy_text(format!(
                                 "[{}] {}: {}",
                                 rec.category, rec.title, rec.detail
@@ -822,7 +822,7 @@ impl ThermalBiosViewState {
             {
                 let ok = open_optional_updates_settings();
                 self.status_banner = if ok {
-                    "Abriendo Windows Update -> Actualizaciones opcionales.".to_string()
+                    "Abriendo Windows Update, en Actualizaciones opcionales.".to_string()
                 } else {
                     "No se pudo abrir ms-settings:windowsupdate-optionalupdates.".to_string()
                 };
@@ -939,7 +939,7 @@ impl ThermalBiosViewState {
             .show(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(
-                        "Esto programara un reinicio de Windows directo al firmware UEFI/BIOS en 5 segundos (requiere UAC). Guarda tu trabajo antes de continuar.",
+                        "Esto programará un reinicio de Windows directo al firmware UEFI/BIOS en 5 segundos (requiere UAC). Guarda tu trabajo antes de continuar.",
                     )
                     .size(12.0)
                     .color(pal.text_primary),

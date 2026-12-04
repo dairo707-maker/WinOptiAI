@@ -99,11 +99,11 @@ const WINGET_LANE: Option<&str> = Some("winget");
 
 const APPS_COLUMNS: &[TableColumn] = &[
     TableColumn::new("ESTADO", 118.0, CellAlign::Center).min_width(88.0),
-    TableColumn::new("APLICACION", 285.0, CellAlign::Left).min_width(140.0),
-    TableColumn::new("VERSION", 125.0, CellAlign::Left).min_width(76.0),
-    TableColumn::new("NUEVA VERSION", 132.0, CellAlign::Left).min_width(86.0),
-    TableColumn::new("TAMANO", 94.0, CellAlign::Right).min_width(68.0),
-    TableColumn::new("ULTIMO USO", 136.0, CellAlign::Left).min_width(88.0),
+    TableColumn::new("APLICACIÓN", 285.0, CellAlign::Left).min_width(140.0),
+    TableColumn::new("VERSIÓN", 125.0, CellAlign::Left).min_width(76.0),
+    TableColumn::new("NUEVA VERSIÓN", 132.0, CellAlign::Left).min_width(86.0),
+    TableColumn::new("TAMAÑO", 94.0, CellAlign::Right).min_width(68.0),
+    TableColumn::new("ÚLTIMO USO", 136.0, CellAlign::Left).min_width(88.0),
     TableColumn::new("EDITOR", 210.0, CellAlign::Left).min_width(100.0),
 ];
 
@@ -121,7 +121,7 @@ fn short_list<S: AsRef<str>>(items: &[S], max: usize) -> String {
     let shown: Vec<&str> = items.iter().take(max).map(|s| s.as_ref()).collect();
     let more = items.len().saturating_sub(max);
     if more > 0 {
-        format!("{} y {more} mas", shown.join(", "))
+        format!("{} y {more} más", shown.join(", "))
     } else {
         shown.join(", ")
     }
@@ -198,7 +198,7 @@ impl Default for AppsViewState {
             table_state: DataTableState::default(),
             app_icons: HashMap::new(),
             icon_rx: None,
-            status_banner: "Desinstala apps con seguridad y busca nuevas versiones via winget."
+            status_banner: "Desinstala apps con seguridad y busca nuevas versiones vía winget."
                 .to_string(),
             tasks: ViewTasks::new("Aplicaciones"),
             batch_cancel: None,
@@ -634,7 +634,7 @@ impl AppsViewState {
             ui,
             pal,
             "Administrador de Aplicaciones",
-            "Desinstala apps con seguridad y busca nuevas versiones via winget.",
+            "Desinstala apps con seguridad y busca nuevas versiones vía winget.",
             |ui| {
                 if trodai_button(
                     ui,
@@ -656,10 +656,10 @@ impl AppsViewState {
             ui,
             icons,
             pal,
-            "Que mejora esta vista (Administrador de Aplicaciones)",
+            "Qué mejora esta vista (Administrador de Aplicaciones)",
             &[
-                "Muestra todas tus aplicaciones reales con su icono, peso, editor y ultimo uso sin lecturas destructivas.",
-                "Detecta actualizaciones via winget (descarga WinINet con reintentos, sin detener entornos dev).",
+                "Muestra todas tus aplicaciones reales con su icono, peso, editor y último uso sin lecturas destructivas.",
+                "Detecta actualizaciones vía winget (descarga WinINet con reintentos, sin detener entornos dev).",
                 "Clic derecho sobre cualquier fila abre acciones directas: Actualizar, UAC, Info, Abrir carpeta o Desinstalar.",
             ],
             &mut self.guide_expanded,
@@ -785,7 +785,7 @@ impl AppsViewState {
 
             for (flt, label) in [
                 (AppsFilter::All, "Todas"),
-                (AppsFilter::WithUpdates, "Con actualizacion"),
+                (AppsFilter::WithUpdates, "Con actualización"),
                 (AppsFilter::UnusedRecent, "Sin uso >30d"),
                 (AppsFilter::Protected, "Protegidas"),
             ] {
@@ -933,7 +933,7 @@ impl AppsViewState {
                 } else if can_upgrade(app) {
                     ("ACTUALIZAR", pal.tag_warn)
                 } else {
-                    ("AL DIA", pal.tag_ok)
+                    ("AL DÍA", pal.tag_ok)
                 };
 
                 let new_ver = if app.available_version.is_empty() {
@@ -1057,7 +1057,7 @@ impl AppsViewState {
                     pending_interactive = Some(row_id);
                     menu_ui.close_menu();
                 }
-                if !app.winget_id.is_empty() && menu_ui.button("Informacion del paquete").clicked()
+                if !app.winget_id.is_empty() && menu_ui.button("Información del paquete").clicked()
                 {
                     pending_info = Some(app.clone());
                     menu_ui.close_menu();
@@ -1213,7 +1213,7 @@ impl AppsViewState {
                 let title = if batch {
                     "Actualizar apps seguras"
                 } else {
-                    "Confirmar actualizacion"
+                    "Confirmar actualización"
                 };
                 egui::Window::new(title)
                     .collapsible(false)
@@ -1239,7 +1239,7 @@ impl AppsViewState {
                             line(
                                 ui,
                                 format!(
-                                    "Se actualizaran {n} aplicaciones con winget, una por una: {}.",
+                                    "Se actualizarán {n} aplicaciones con winget, una por una: {}.",
                                     short_list(&names, 8)
                                 ),
                                 pal.text_primary,
@@ -1255,7 +1255,7 @@ impl AppsViewState {
                             line(
                                 ui,
                                 format!(
-                                    "Se omiten {} para revisar a mano (entornos de desarrollo o version mayor): {}.",
+                                    "Se omiten {} para revisar a mano (entornos de desarrollo o versión mayor): {}.",
                                     skipped.len(),
                                     short_list(skipped, 6)
                                 ),
@@ -1270,7 +1270,7 @@ impl AppsViewState {
                             }
                             line(
                                 ui,
-                                "Si un proyecto depende de esa version, podria dejar de funcionar."
+                                "Si un proyecto depende de esa versión, podría dejar de funcionar."
                                     .to_string(),
                                 pal.text_secondary,
                             );
@@ -1291,7 +1291,7 @@ impl AppsViewState {
                             line(
                                 ui,
                                 format!(
-                                    "Estan abiertas ({}): su instalador podria fallar o quedarse esperando. Guarda tu trabajo y cierralas antes de continuar.",
+                                    "Están abiertas ({}): su instalador podría fallar o quedarse esperando. Guarda tu trabajo y ciérralas antes de continuar.",
                                     short_list(procs, 6)
                                 ),
                                 pal.tag_warn,
@@ -1346,7 +1346,7 @@ impl AppsViewState {
             Some(AppsModal::ConfirmUninstall { ref app }) => {
                 let mut action: Option<bool> = None;
                 let app_clone = (**app).clone();
-                egui::Window::new("Confirmar desinstalacion")
+                egui::Window::new("Confirmar desinstalación")
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1359,7 +1359,7 @@ impl AppsViewState {
                     .show(ctx, |ui| {
                         ui.label(
                             egui::RichText::new(format!(
-                                "Desinstalar '{}' ({})? Luego de desinstalar se buscaran restos seguros en AppData.",
+                                "¿Desinstalar '{}' ({})? Luego de desinstalar se buscarán restos seguros en AppData.",
                                 app_clone.name, app_clone.version
                             ))
                             .size(12.0)
@@ -1415,7 +1415,7 @@ impl AppsViewState {
                     .show(ctx, |ui| {
                         ui.label(
                             egui::RichText::new(format!(
-                                "Carpetas residuales asociadas a '{name_clone}' (se moveran a Cuarentena reversible):"
+                                "Carpetas residuales asociadas a '{name_clone}' (se moverán a Cuarentena reversible):"
                             ))
                             .size(12.0)
                             .color(pal.text_primary),
@@ -1557,7 +1557,7 @@ mod tests {
     #[test]
     fn short_list_counts_the_rest() {
         let items = ["a", "b", "c", "d"];
-        assert_eq!(short_list(&items, 2), "a, b y 2 mas");
+        assert_eq!(short_list(&items, 2), "a, b y 2 más");
         assert_eq!(short_list(&items, 8), "a, b, c, d");
     }
 }

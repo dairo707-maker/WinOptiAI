@@ -96,14 +96,14 @@ pub fn program_dir_reason(
             return Some(format!("carpeta de programa/sistema ({seg})"));
         }
         if seg.starts_with('.') && seg.len() > 1 {
-            return Some(format!("carpeta de configuracion ({seg})"));
+            return Some(format!("carpeta de configuración ({seg})"));
         }
     }
     if let Some(names) = entry_names {
         let lower_names: HashSet<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
         for marker in INSTALL_MARKERS {
             if lower_names.contains(*marker) {
-                return Some(format!("instalacion ({marker})"));
+                return Some(format!("instalación ({marker})"));
             }
         }
         let has_exe = lower_names.iter().any(|n| n.ends_with(".exe"));
