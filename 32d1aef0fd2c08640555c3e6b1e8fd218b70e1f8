@@ -1,0 +1,11 @@
+Verificacion (04/12/2026, Claude Code):
+- cargo fmt --all -- --check: sin cambios.
+- cargo test --workspace --offline -j 2 --no-fail-fast: 135 pasaron, 0 fallaron,
+  1 ignorada (la consulta real a GitHub, se corre a mano). Incluye
+  installer_waits_for_the_app_to_close_itself_when_updating.
+- cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings: limpio.
+- Origen: instalacion real de la 1.0.0 con la app abierta; el log de Inno mostro el
+  aviso de AppMutex 48 s antes de seguir.
+- Pendiente al hacer este commit: recompilar el Setup y repetir la prueba con un
+  mutex de prueba que se suelta a los 4 s (modo silencioso, argumentos del
+  actualizador).
