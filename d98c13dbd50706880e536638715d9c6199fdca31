@@ -1,0 +1,6 @@
+Verificacion (04/12/2026, Claude Code)
+- cargo fmt --all; cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings: 0 avisos.
+- cargo test --workspace --offline -j 2: 98 aprobadas, 0 fallidas (4 nuevas de vista previa).
+- svg_never_loads_linked_files demuestra la diferencia: con usvg::Options::default() el SVG enlazado
+  en disco se dibuja (alfa 255); con las opciones de la vista previa queda transparente (alfa 0).
+- Pendiente: verlo en pantalla (Almacenamiento > Top 100 con un .svg y un .csv).
