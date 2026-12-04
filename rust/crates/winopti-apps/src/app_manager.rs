@@ -1263,10 +1263,33 @@ where
     }
 }
 
+/// ID de winget que se puede pasar a una consola con permisos de administrador: solo letras,
+/// digitos y `._+-`. Sin comillas, barras ni espacios no hay forma de colar otros argumentos
+/// (por ejemplo `--override`) en el `winget upgrade` elevado.
+pub fn is_safe_winget_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('-')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+}
+
 pub fn upgrade_app_winget_elevated(app: &mut InstalledApp) -> (bool, String) {
     let block = upgrade_block_reason(app);
     if !block.is_empty() {
         return (false, format!("{}: {block}", app.name));
+    }
+    // Con UAC solo va un ID de winget validado. El nombre sale del Registro, donde cualquier
+    // programa de la cuenta puede escribir, y podria colar argumentos en la consola elevada.
+    if !is_safe_winget_id(&app.winget_id) {
+        return (
+            false,
+            format!(
+                "{}: sin un ID de winget valido no se actualiza con permisos de administrador. Usa Actualizar o el instalador interactivo.",
+                app.name
+            ),
+        );
     }
     if !is_winget_available() {
         return (
@@ -1274,13 +1297,9 @@ pub fn upgrade_app_winget_elevated(app: &mut InstalledApp) -> (bool, String) {
             "winget no esta disponible en este equipo.".to_string(),
         );
     }
-    let target_arg = if !app.winget_id.is_empty() {
-        format!(r#"--id "{}" --exact"#, app.winget_id)
-    } else {
-        format!(r#"--name "{}" --exact"#, app.name)
-    };
     let args = format!(
-        "upgrade {target_arg} --silent --accept-source-agreements --accept-package-agreements --disable-interactivity"
+        r#"upgrade --id "{}" --exact --silent --accept-source-agreements --accept-package-agreements --disable-interactivity"#,
+        app.winget_id
     );
     // Se espera el resultado real (codigo de salida de winget): nunca se da por hecho.
     let outcome = run_elevated_command_wait(

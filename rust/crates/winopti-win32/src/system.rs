@@ -3,7 +3,7 @@ use std::mem::size_of;
 use std::path::Path;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
@@ -15,7 +15,8 @@ use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, OpenProcessToken};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, IsWindowVisible, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
+    EnumThreadWindows, GetWindowRect, IsWindowVisible, SetWindowPos, SystemParametersInfoW,
+    SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
@@ -254,6 +255,42 @@ pub fn primary_work_area() -> Option<(i32, i32, i32, i32)> {
     }
 }
 
+/// Origen `(x, y)` que centra un rectangulo de `size` (ancho, alto) dentro de `work`
+/// `(left, top, right, bottom)`. Si no cabe, queda pegado al borde superior izquierdo.
+pub fn centered_origin(work: (i32, i32, i32, i32), size: (i32, i32)) -> (i32, i32) {
+    let (left, top, right, bottom) = work;
+    let x = left + ((right - left) - size.0).max(0) / 2;
+    let y = top + ((bottom - top) - size.1).max(0) / 2;
+    (x, y)
+}
+
+/// Centra una ventana en el area de trabajo del monitor principal (sin la barra de tareas).
+/// Todo va en pixeles fisicos (rectangulo de la ventana y area de trabajo), asi que vale para
+/// cualquier escala de pantalla. Devuelve `false` si Windows no dio los datos.
+pub fn center_window_in_primary_work_area(hwnd_val: isize) -> bool {
+    let Some(work) = primary_work_area() else {
+        return false;
+    };
+    let hwnd = HWND(hwnd_val as *mut c_void);
+    let mut rc = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
+        return false;
+    }
+    let (x, y) = centered_origin(work, (rc.right - rc.left, rc.bottom - rc.top));
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            HWND::default(),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .is_ok()
+}
+
 /// Aplica modo oscuro/claro y esquinas rectas a las ventanas visibles del hilo actual.
 pub fn apply_window_theme_for_current_thread(dark: bool) {
     let tid = unsafe { GetCurrentThreadId() };
@@ -266,6 +303,19 @@ pub fn apply_window_theme_for_current_thread(dark: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La ventana inicial (1156x689 con marco) cabe entera sobre la barra de tareas en 1366x768.
+    #[test]
+    fn centered_origin_keeps_the_window_inside_the_work_area() {
+        // Pantalla de 1366x768 con barra de tareas de 48 px: el pie queda en 704 (antes 767).
+        assert_eq!(centered_origin((0, 0, 1366, 720), (1156, 689)), (105, 15));
+        // Barra de tareas arriba o a la izquierda: se respeta el origen del area de trabajo.
+        assert_eq!(centered_origin((0, 48, 1366, 768), (1156, 689)), (105, 63));
+        assert_eq!(centered_origin((60, 0, 1366, 768), (1156, 689)), (135, 39));
+        // Si no cabe, se pega arriba a la izquierda (nunca coordenadas negativas).
+        assert_eq!(centered_origin((0, 0, 1280, 672), (1156, 689)), (62, 0));
+        assert_eq!(centered_origin((0, 0, 1000, 600), (1156, 689)), (0, 0));
+    }
 
     #[test]
     fn reads_real_memory_and_system_drive() {

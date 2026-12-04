@@ -34,6 +34,12 @@ WinOptiAI pasa a ser una aplicación nativa escrita en Rust: un solo ejecutable,
 - **Actualizar apps vuelve a pedir confirmación:** «Actualizar Seguras» muestra antes qué apps se actualizarán, cuáles se omiten y cuáles están abiertas; al elegir apps a mano avisa de los saltos de versión mayor y de los componentes compartidos (Visual C++, .NET).
 - **Textos sin recortes con la ventana pequeña:** los subtítulos, la tira GUÍA, los títulos de las tarjetas de Resumen y los avisos pasan a otra línea en lugar de quedar tapados por los botones. El tamaño mínimo de la ventana vuelve a ser 980 × 650.
 - **Nunca dos versiones abiertas a la vez:** si la versión anterior (0.6) sigue abierta en la bandeja, WinOptiAI 1.0 pide cerrarla antes de abrirse. Así no repiten acciones automáticas, como los AI Boost duplicados del 16 de noviembre.
+- **La ventana se abre centrada sobre la barra de tareas:** en pantallas de 1366 × 768 la parte de abajo ya no queda escondida detrás de ella.
+- **Menú Inicio sin accesos repetidos:** el instalador quita la guía antigua (apuntaba a un archivo que ya no existe) y el segundo acceso para desinstalar; el que queda lleva su nombre en español.
+
+### Seguridad
+- **Restaurar copias del Registro con permisos de administrador** solo importa archivos que la propia app respaldó: comprueba su huella (SHA-256) y que escriban únicamente en las claves que limpia esta vista (programas desinstalados, App Paths y Run). Una copia hecha con una versión anterior se restaura con doble clic en su archivo .reg.
+- **Actualizar como administrador** solo se usa con apps que tienen un identificador de winget válido; ya no recurre al nombre que figura en el Registro.
 
 ## [0.6.10] - 2026-11-30
 

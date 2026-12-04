@@ -17,6 +17,8 @@ winopti-apps = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
 resvg = { workspace = true }
+# Solo para leer el HWND de la ventana al crearla (ya lo trae eframe; misma version del lock).
+raw-window-handle = "0.6"
 chrono = { workspace = true }
 serde_json = { workspace = true }
 

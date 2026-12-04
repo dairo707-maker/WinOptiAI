@@ -57,10 +57,11 @@ use winopti_process::telemetry::{
 };
 use winopti_storage::junk_scanner::scan_junk_targets;
 use winopti_win32::{
-    apply_window_theme_for_current_thread, disk_usage_gb, get_memory_snapshot, is_user_admin,
-    legacy_python_mutex_name, named_mutex_exists, notify_existing_instance, primary_work_area,
-    run_elevated_command, set_app_user_model_id, show_info_message, MemorySnapshot,
-    SingleInstanceGuard, SystemTrayHandle, TrayCommand, TrayMenuState,
+    apply_window_theme_for_current_thread, center_window_in_primary_work_area, disk_usage_gb,
+    get_memory_snapshot, is_user_admin, legacy_python_mutex_name, named_mutex_exists,
+    notify_existing_instance, primary_work_area, run_elevated_command, set_app_user_model_id,
+    show_info_message, MemorySnapshot, SingleInstanceGuard, SystemTrayHandle, TrayCommand,
+    TrayMenuState,
 };
 
 use crate::about_updater_dialog::AboutUpdaterDialogState;
@@ -237,6 +238,7 @@ struct WinOptiRustApp {
 
 impl WinOptiRustApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        center_root_window(cc);
         install_embedded_fonts(&cc.egui_ctx);
         let policy_ro = SREPolicyEngine::open_readonly(None);
         let sre_guard =
@@ -2228,6 +2230,21 @@ fn load_viewport_icon() -> Option<egui::IconData> {
     })
 }
 
+/// Centra la ventana principal en el area de trabajo del monitor principal.
+///
+/// Windows la colocaba en cascada (y = 78 en una pantalla de 1366x768) y los ultimos 47 px
+/// quedaban detras de la barra de tareas. Se hace al crear la app: eframe aun no la muestra
+/// (la hace visible tras el primer cuadro), asi que no hay saltos.
+fn center_root_window(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = cc.window_handle() else {
+        return;
+    };
+    if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+        let _ = center_window_in_primary_work_area(win32.hwnd.get());
+    }
+}
+
 /// Idioma de los avisos previos a la ventana (la misma regla que `WinOptiRustApp::new`).
 fn startup_language() -> Lang {
     let config = SREPolicyEngine::open_readonly(None).config;
@@ -2265,7 +2282,8 @@ fn main() -> eframe::Result<()> {
     }
 
     let mut viewport = egui::ViewportBuilder::default()
-        // Alto inicial = alto minimo: cabe en pantallas de 1366x768 con la barra de tareas.
+        // Alto inicial = alto minimo: cabe en pantallas de 1366x768 con la barra de tareas
+        // (center_root_window la centra en el area de trabajo al crearla).
         .with_inner_size([1140.0, 650.0])
         // Minimo validado (igual que la version Python): todas las vistas caben sin recortes.
         .with_min_inner_size([980.0, 650.0])

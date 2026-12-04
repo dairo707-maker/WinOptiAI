@@ -13,6 +13,8 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,6 +22,7 @@ use std::time::Duration;
 
 use chrono::Local;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use winopti_core::safety_guard::{atomic_write_text, default_app_data_dir};
 use winopti_core::sre_policy::SREPolicyEngine;
 use winopti_win32::{
@@ -76,6 +79,197 @@ pub struct BackupMeta {
     pub created_at: String,
     pub entry_count: usize,
     pub reg_files: Vec<String>,
+    /// Claves exportadas (`HKLM\...`), en el mismo orden que `reg_files`.
+    #[serde(default)]
+    pub keys: Vec<String>,
+    /// SHA-256 de cada `.reg` al exportarlo, en el mismo orden que `reg_files`.
+    #[serde(default)]
+    pub reg_sha256: Vec<String>,
+}
+
+/// Unicas claves de HKLM que la limpieza puede respaldar (y por tanto restaurar con UAC).
+const HKLM_RESTORE_ROOTS: &[&str] = &[
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\",
+    r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\",
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\",
+];
+/// Claves Run de HKLM: se respaldan enteras (las entradas son valores de la propia clave).
+const HKLM_RESTORE_EXACT: &[&str] = &[
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+    r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+];
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// `true` si `key` (forma corta `HKLM\...`) es una de las claves que la limpieza respalda.
+fn is_restorable_hklm_key(key: &str) -> bool {
+    let up = key.to_ascii_uppercase();
+    HKLM_RESTORE_EXACT
+        .iter()
+        .any(|k| up == k.to_ascii_uppercase())
+        || HKLM_RESTORE_ROOTS.iter().any(|root| {
+            let r = root.to_ascii_uppercase();
+            up.len() > r.len() && up.starts_with(&r)
+        })
+}
+
+/// Texto de un `.reg` exportado por `reg.exe` (UTF-16 LE con BOM) o escrito en UTF-8.
+fn decode_reg_text(bytes: &[u8]) -> Option<String> {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        if rest.len() % 2 != 0 {
+            return None;
+        }
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        return String::from_utf16(&units).ok();
+    }
+    let text = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8(text.to_vec()).ok()
+}
+
+/// Revisa un `.reg` de HKLM antes de importarlo con permisos de administrador: solo puede
+/// escribir dentro de las claves que se respaldaron (`allowed`, de su manifiesto) y esas claves
+/// deben ser de las que limpia esta vista. Nada de borrar claves (`[-...]`) ni valores (`=-`).
+pub fn validate_hklm_reg_import(text: &str, allowed: &[String]) -> Result<(), String> {
+    let allowed_up: Vec<String> = allowed
+        .iter()
+        .filter(|k| is_restorable_hklm_key(k))
+        .map(|k| k.to_ascii_uppercase())
+        .collect();
+    if allowed_up.is_empty() {
+        return Err("el respaldo no indica claves del sistema restaurables".to_string());
+    }
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    if lines.next() != Some("Windows Registry Editor Version 5.00") {
+        return Err("no es un archivo .reg exportado por Windows".to_string());
+    }
+    let mut keys = 0usize;
+    let mut prev_continues = false;
+    for line in lines {
+        let continuation = prev_continues;
+        prev_continues = line.ends_with('\\');
+        if continuation {
+            continue;
+        }
+        if let Some(inner) = line.strip_prefix('[') {
+            let Some(key) = inner.strip_suffix(']') else {
+                return Err(format!("clave mal formada: {line}"));
+            };
+            if key.starts_with('-') {
+                return Err("el archivo intenta borrar claves".to_string());
+            }
+            let upper = key.to_ascii_uppercase();
+            let Some(rest) = upper.strip_prefix("HKEY_LOCAL_MACHINE\\") else {
+                return Err(format!("clave fuera de HKLM: {key}"));
+            };
+            let short = format!("HKLM\\{rest}");
+            let inside = allowed_up
+                .iter()
+                .any(|a| short == *a || short.starts_with(&format!("{a}\\")));
+            if !inside {
+                return Err(format!("clave que no estaba en el respaldo: {key}"));
+            }
+            keys += 1;
+        } else if line.ends_with("=-") {
+            return Err("el archivo intenta borrar valores".to_string());
+        }
+    }
+    if keys == 0 {
+        return Err("el archivo no contiene claves".to_string());
+    }
+    Ok(())
+}
+
+/// Quita el prefijo `\\?\` que agrega `fs::canonicalize` (para reg.exe y cmd.exe).
+fn plain_path(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}
+
+/// `.reg` de HKLM listos para importarse con UAC, cada uno abierto sin permitir que otro
+/// programa lo cambie o lo reemplace hasta que termine la importacion.
+struct VerifiedHklmImport {
+    _locks: Vec<fs::File>,
+    paths: Vec<String>,
+}
+
+/// Comprueba que los `.reg` de HKLM sean del respaldo propio y no hayan cambiado: la carpeta
+/// esta dentro de `registry_backups`, el SHA-256 coincide con el del manifiesto y el contenido
+/// solo escribe en las claves respaldadas. Un programa de la misma cuenta podria editar el
+/// `.reg` para que la persona apruebe, sin saberlo, cambios de administrador en otras claves.
+fn verify_hklm_import(backup_dir: &Path, files: &[PathBuf]) -> Result<VerifiedHklmImport, String> {
+    let root = fs::canonicalize(backups_root())
+        .map_err(|_| "no se encontro la carpeta de respaldos".to_string())?;
+    let dir = fs::canonicalize(backup_dir)
+        .map_err(|_| "no se encontro la carpeta del respaldo".to_string())?;
+    if dir.parent() != Some(root.as_path()) {
+        return Err("el respaldo no esta en la carpeta de respaldos de WinOptiAI".to_string());
+    }
+    let raw = fs::read_to_string(dir.join("manifest.json"))
+        .map_err(|_| "el respaldo no tiene manifiesto".to_string())?;
+    let meta: BackupMeta =
+        serde_json::from_str(&raw).map_err(|_| "manifiesto del respaldo ilegible".to_string())?;
+    if meta.reg_sha256.len() != meta.reg_files.len() || meta.keys.is_empty() {
+        return Err(
+            "es un respaldo de una version anterior, sin huella de seguridad: abre su .reg con doble clic si quieres restaurarlo"
+                .to_string(),
+        );
+    }
+    let mut locks = Vec::new();
+    let mut paths = Vec::new();
+    for file in files {
+        let canon = fs::canonicalize(file).map_err(|_| "falta un archivo .reg".to_string())?;
+        if canon.parent() != Some(dir.as_path()) {
+            return Err("un .reg no esta dentro de la carpeta del respaldo".to_string());
+        }
+        let name = canon
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let Some(idx) = meta
+            .reg_files
+            .iter()
+            .position(|f| f.eq_ignore_ascii_case(&name))
+        else {
+            return Err(format!("{name} no figura en el manifiesto"));
+        };
+        let plain = plain_path(&canon);
+        // Dentro de comillas, cmd.exe solo interpreta `%` (variables) y `"`.
+        if plain.contains('%') || plain.contains('"') {
+            return Err("la ruta del respaldo tiene caracteres no permitidos".to_string());
+        }
+        // FILE_SHARE_READ: reg.exe puede leerlo, pero nadie puede escribirlo, renombrarlo ni
+        // borrarlo mientras este abierto (sin carrera entre la revision y la importacion).
+        let mut handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x0000_0001)
+            .open(&canon)
+            .map_err(|_| format!("no se pudo abrir {name} en exclusiva"))?;
+        let mut bytes = Vec::new();
+        handle
+            .read_to_end(&mut bytes)
+            .map_err(|_| format!("no se pudo leer {name}"))?;
+        if !sha256_hex(&bytes).eq_ignore_ascii_case(&meta.reg_sha256[idx]) {
+            return Err(format!("{name} cambio despues de crear el respaldo"));
+        }
+        let text = decode_reg_text(&bytes).ok_or_else(|| format!("{name} no es texto valido"))?;
+        validate_hklm_reg_import(&text, &meta.keys).map_err(|e| format!("{name}: {e}"))?;
+        locks.push(handle);
+        paths.push(plain);
+    }
+    Ok(VerifiedHklmImport {
+        _locks: locks,
+        paths,
+    })
 }
 
 fn expand_env_vars(raw: &str) -> String {
@@ -431,6 +625,7 @@ pub fn backup_entries(entries: &[BrokenEntry]) -> Result<PathBuf, String> {
     }
 
     let mut exported_files = Vec::new();
+    let mut exported_hashes = Vec::new();
     for (idx, fk) in unique_keys.iter().enumerate() {
         let reg_path = dir.join(format!("key_{idx:03}.reg"));
         let status = Command::new("reg.exe")
@@ -446,6 +641,9 @@ pub fn backup_entries(entries: &[BrokenEntry]) -> Result<PathBuf, String> {
         if meta.len() == 0 {
             return Err(format!("Archivo .reg vacio para {fk}: abortando limpieza."));
         }
+        let bytes =
+            fs::read(&reg_path).map_err(|e| format!("No se pudo leer el .reg {idx}: {e}"))?;
+        exported_hashes.push(sha256_hex(&bytes));
         exported_files.push(
             reg_path
                 .file_name()
@@ -465,6 +663,8 @@ pub fn backup_entries(entries: &[BrokenEntry]) -> Result<PathBuf, String> {
         created_at: Local::now().to_rfc3339(),
         entry_count: entries.len(),
         reg_files: exported_files,
+        keys: unique_keys.clone(),
+        reg_sha256: exported_hashes,
     };
     let json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| format!("Error serializando manifest: {e}"))?;
@@ -696,23 +896,38 @@ pub fn restore_backup(backup_dir: &Path) -> (bool, String) {
     }
     let mut uac_note = String::new();
     if !hklm_files.is_empty() {
-        let cmds: Vec<String> = hklm_files
-            .iter()
-            .map(|p| format!(r#"reg.exe import "{}""#, p.to_string_lossy()))
-            .collect();
-        match run_elevated_command_wait(
-            "cmd.exe",
-            &cmd_shell_line(&cmds.join(" && ")),
-            ELEVATED_REG_WAIT,
-        ) {
-            ElevatedRun::Exited(0) => restored += hklm_files.len(),
-            ElevatedRun::NotStarted => {
+        match verify_hklm_import(backup_dir, &hklm_files) {
+            Err(why) => {
                 uac_note = format!(
-                    " {} archivo(s) de HKLM sin restaurar: se cancelo el UAC.",
+                    " {} archivo(s) de HKLM sin restaurar: {why}.",
                     hklm_files.len()
                 );
             }
-            ElevatedRun::Exited(_) | ElevatedRun::StillRunning => failed += hklm_files.len(),
+            Ok(verified) => {
+                let cmds: Vec<String> = verified
+                    .paths
+                    .iter()
+                    .map(|p| format!(r#"reg.exe import "{p}""#))
+                    .collect();
+                match run_elevated_command_wait(
+                    "cmd.exe",
+                    &cmd_shell_line(&cmds.join(" && ")),
+                    ELEVATED_REG_WAIT,
+                ) {
+                    ElevatedRun::Exited(0) => restored += hklm_files.len(),
+                    ElevatedRun::NotStarted => {
+                        uac_note = format!(
+                            " {} archivo(s) de HKLM sin restaurar: se cancelo el UAC.",
+                            hklm_files.len()
+                        );
+                    }
+                    ElevatedRun::Exited(_) | ElevatedRun::StillRunning => {
+                        failed += hklm_files.len()
+                    }
+                }
+                // Los .reg siguen bloqueados hasta aqui: la importacion elevada ya termino.
+                drop(verified);
+            }
         }
     }
     let ok = failed == 0 && uac_note.is_empty() && restored > 0;

@@ -289,3 +289,53 @@ fn fast_startup_and_uefi_verdicts_follow_what_windows_confirms() {
     let (ok, msg) = uefi_restart_result(ElevatedRun::Exited(1));
     assert!(!ok && msg.contains("codigo 1"));
 }
+
+/// Un .reg de HKLM solo se importa con UAC si escribe dentro de las claves que se respaldaron.
+#[test]
+fn hklm_restore_only_writes_inside_the_backed_up_keys() {
+    use winopti_system::registry_cleaner::validate_hklm_reg_import;
+    let allowed =
+        vec![r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AppVieja".to_string()];
+    let ok = "Windows Registry Editor Version 5.00\r\n\r\n\
+[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AppVieja]\r\n\
+\"DisplayName\"=\"App Vieja\"\r\n\
+\"Blob\"=hex:01,02,\\\r\n  5b,03\r\n\r\n\
+[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AppVieja\\Sub]\r\n\
+@=\"x\"\r\n";
+    assert!(validate_hklm_reg_import(ok, &allowed).is_ok());
+
+    // Otra clave del sistema (por ejemplo un servicio): se rechaza aunque el resto sea valido.
+    let other = format!(
+        "{ok}\r\n[HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Malo]\r\n\"ImagePath\"=\"c:\\\\malo.exe\"\r\n"
+    );
+    assert!(validate_hklm_reg_import(&other, &allowed).is_err());
+
+    // Un manifiesto editado que "permite" otra rama del Registro no sirve: solo cuentan las
+    // claves que la limpieza respalda (Uninstall, App Paths y Run).
+    let ifeo = vec![
+        r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\x.exe"
+            .to_string(),
+    ];
+    let ifeo_reg = "Windows Registry Editor Version 5.00\r\n\
+[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\x.exe]\r\n\
+\"Debugger\"=\"malo.exe\"\r\n";
+    assert!(validate_hklm_reg_import(ifeo_reg, &ifeo).is_err());
+
+    // Borrar claves o valores, claves de HKCU o un archivo que no es .reg: rechazados.
+    let delete_key = "Windows Registry Editor Version 5.00\r\n\
+[-HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AppVieja]\r\n";
+    assert!(validate_hklm_reg_import(delete_key, &allowed).is_err());
+    let delete_value = format!("{ok}\"DisplayName\"=-\r\n");
+    assert!(validate_hklm_reg_import(&delete_value, &allowed).is_err());
+    let hkcu = "Windows Registry Editor Version 5.00\r\n\
+[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AppVieja]\r\n";
+    assert!(validate_hklm_reg_import(hkcu, &allowed).is_err());
+    assert!(validate_hklm_reg_import("cualquier cosa", &allowed).is_err());
+
+    // La clave Run se respalda entera (sus entradas son valores).
+    let run = vec![r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run".to_string()];
+    let run_reg = "Windows Registry Editor Version 5.00\r\n\
+[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run]\r\n\
+\"AppVieja\"=\"c:\\\\app\\\\vieja.exe\"\r\n";
+    assert!(validate_hklm_reg_import(run_reg, &run).is_ok());
+}

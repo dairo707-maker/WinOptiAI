@@ -233,3 +233,40 @@ fn uninstall_and_service_commands_are_safe_and_verdicts_honest() {
         ["config", "Spooler", "start=", "demand"]
     );
 }
+
+/// "Actualizar (Admin UAC)" solo pasa a winget un ID sin comillas, barras ni espacios.
+#[test]
+fn elevated_upgrade_only_accepts_plain_winget_ids() {
+    use winopti_apps::app_manager::{is_safe_winget_id, upgrade_app_winget_elevated};
+    for ok in [
+        "Git.Git",
+        "Notepad++.Notepad++",
+        "Microsoft.VCRedist.2015+.x64",
+        "Python.Python.3.13",
+        "9NBLGGH4NNS1",
+    ] {
+        assert!(is_safe_winget_id(ok), "{ok} deberia aceptarse");
+    }
+    for bad in [
+        "",
+        r#"Foo" --override "/quiet TRANSFORMS=c:\malo.mst"#,
+        r"ARP\User\X64\Foo",
+        "Foo Bar",
+        "--manifest",
+        "Foo\u{0}Bar",
+    ] {
+        assert!(!is_safe_winget_id(bad), "{bad:?} deberia rechazarse");
+    }
+
+    // Sin un ID valido no se abre ninguna consola elevada (ni se cae al nombre del Registro).
+    let mut app = InstalledApp {
+        name: r#"App" --override "malo"#.to_string(),
+        version: "1.0".to_string(),
+        available_version: "1.1".to_string(),
+        winget_id: String::new(),
+        ..Default::default()
+    };
+    let (ok, msg) = upgrade_app_winget_elevated(&mut app);
+    assert!(!ok);
+    assert!(msg.contains("ID de winget"), "{msg}");
+}

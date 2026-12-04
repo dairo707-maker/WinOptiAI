@@ -52,10 +52,10 @@ Name: "pt"; MessagesFile: "compiler:Languages\Portuguese.isl"
 [CustomMessages]
 es.DesktopIcon=Crear un acceso directo en el Escritorio
 en.DesktopIcon=Create a Desktop shortcut
-pt_br.DesktopIcon=Criar um atalho na Area de Trabalho
+pt_br.DesktopIcon=Criar um atalho na Área de Trabalho
 pt.DesktopIcon=Criar um atalho no Ambiente de Trabalho
 
-es.StartMenuIcon=Crear acceso directo en el Menu Inicio
+es.StartMenuIcon=Crear acceso directo en el Menú Inicio
 en.StartMenuIcon=Create Start Menu shortcut
 pt_br.StartMenuIcon=Criar atalho no Menu Iniciar
 pt.StartMenuIcon=Criar atalho no Menu Iniciar
@@ -70,10 +70,10 @@ en.AutoStartTask=Start WinOptiAI minimized to system tray on Windows startup
 pt_br.AutoStartTask=Iniciar WinOptiAI minimizado na bandeja ao iniciar o Windows
 pt.AutoStartTask=Iniciar WinOptiAI minimizado na bandeja ao arrancar o Windows
 
-es.SreGroup=Automatizacion SRE:
+es.SreGroup=Automatización SRE:
 en.SreGroup=SRE Automation:
-pt_br.SreGroup=Automacao SRE:
-pt.SreGroup=Automacao SRE:
+pt_br.SreGroup=Automação SRE:
+pt.SreGroup=Automação SRE:
 
 es.WhatsNewShortcut=Novedades de WinOptiAI
 en.WhatsNewShortcut=What's new in WinOptiAI
@@ -103,6 +103,12 @@ Type: files; Name: "{app}\CHANGELOG.md"
 Type: files; Name: "{app}\docs\INSTALL_GUIDE.md"
 Type: files; Name: "{app}\docs\BIOS_AND_THERMAL_GUIDE_LENOVO_82FE.md"
 Type: files; Name: "{group}\INSTALL_GUIDE.lnk"
+; Accesos que dejaron versiones anteriores (0.5.x y 0.6.x): la guia apuntaba al .md borrado arriba
+; y habia dos de desinstalar. El de desinstalar se vuelve a crear con su nombre traducido.
+Type: files; Name: "{group}\Guia de Instalacion.lnk"
+Type: files; Name: "{group}\Uninstall {#MyAppName}.lnk"
+Type: files; Name: "{group}\Desinstalar {#MyAppName}.lnk"
+Type: files; Name: "{group}\Desinstalar o {#MyAppName}.lnk"
 
 [Files]
 Source: "{#RustReleaseExe}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
@@ -116,7 +122,7 @@ Source: "..\dist_rust\docs\Guia-termica-BIOS-Lenovo-82FE.html"; DestDir: "{app}\
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "TRODAI.WinOptiAI"
 Name: "{group}\{cm:WhatsNewShortcut}"; Filename: "{app}\docs\Novedades.html"
 Name: "{group}\{cm:InstallGuideShortcut}"; Filename: "{app}\docs\Guia-de-instalacion.html"
-Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "TRODAI.WinOptiAI"; Tasks: desktopicon
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "TRODAI.WinOptiAI"; Tasks: startmenuicon
 
