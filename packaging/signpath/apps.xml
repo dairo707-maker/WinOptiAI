@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Configuracion de artefacto de SignPath: "apps" (firma 1 del workflow release.yml).
+  Copiar este contenido en SignPath: proyecto WinOptiAI, Artifact configurations, New (slug: apps).
+  El ZIP que sube actions/upload-artifact tiene la raiz en dist_rust/:
+    app/WinOptiAI.exe        (el ejecutable que empaqueta el instalador)
+    WinOptiAI-Portable.exe   (el mismo programa en un solo archivo, para usar sin instalar)
+  SignPath exige que nombre y version del producto coincidan con el proyecto: se verifican con el
+  recurso de version que pone rust/crates/winopti-app/build.rs (ProductName WinOptiAI,
+  ProductVersion = version de rust/Cargo.toml + ".0", por ejemplo 1.0.0.0).
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="app/WinOptiAI.exe" product-name="WinOptiAI" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="WinOptiAI-Portable.exe" product-name="WinOptiAI" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
