@@ -1,0 +1,10 @@
+Verificacion (04/12/2026, Claude Code), worktree C:\Users\datg2\dev\WinOptiAI-firma con la carpeta target de rust-v1:
+- Origen: revision automatica de seguridad (CI/CD trust, firma desde una rama sin restringir).
+- cargo test -p winopti-core --test signing_pipeline --test security_and_parity: 5/5 y 8/8.
+- cargo clippy -p winopti-core --all-targets -- -D warnings: sin advertencias. cargo fmt: sin cambios.
+- release.yml validado con PyYAML: unico disparador workflow_dispatch, environment firma-signpath.
+- No probado en GitHub (sin push). Antes de la primera firma hay que crear y proteger el
+  entorno firma-signpath como indica el paso 10 de docs/FIRMA_DE_CODIGO.md; hasta entonces
+  GitHub lo crea vacio en la primera ejecucion y el workflow compila sin firma.
+- Desde una rama distinta de main, con el entorno ya protegido, el job no arranca; los builds
+  sin firma de otras ramas salen de build-release.yml.
