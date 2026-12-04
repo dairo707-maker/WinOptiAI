@@ -1,0 +1,11 @@
+Verificacion (04/12/2026, Claude Code), en el worktree C:\Users\datg2\dev\WinOptiAI-firma con la carpeta target de rust-v1:
+- Base: rust-v1 en b168fcd (incluye e353207, sin las fuentes por defecto de egui). Antes estaba
+  sobre 79ae9b2 como 70efa41; se paso a la nueva base sin conflictos.
+- cargo test -p winopti-core --test signing_pipeline --test security_and_parity
+  --test release_packaging: 4/4, 8/8 y 5/5. (La primera version de signing_pipeline fallo 2
+  porque buscaba "-Stage apps" y encontraba el comentario del encabezado; ahora busca el paso real.)
+- cargo clippy -p winopti-core --all-targets -- -D warnings: sin advertencias. cargo fmt: sin cambios.
+- Licencias contadas con cargo tree -e normal -p winopti-app -f "{p}|{l}": 201 bibliotecas, todas
+  con una opcion aprobada por la OSI.
+- La rama ci/firma-signpath (PR #3, Python) queda intacta.
+- El workflow no se ha corrido en GitHub (sin push). Sin push.
