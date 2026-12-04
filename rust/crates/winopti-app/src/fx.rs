@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use egui::{Align2, Area, Color32, Context, Order, Rounding, Stroke, Vec2};
 
+use crate::help::WithHelp;
 use crate::icons::{IconAtlas, IconId};
 use crate::theme::TrodaiPalette;
 use crate::widgets::{trodai_button, ActionRole};
@@ -273,6 +274,7 @@ impl UndoToastState {
                                 ActionRole::Ghost,
                                 true,
                             )
+                            .help("Cerrar aviso")
                             .clicked()
                             {
                                 close_clicked = true;

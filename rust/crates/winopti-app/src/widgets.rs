@@ -187,90 +187,41 @@ pub fn trodai_button(
     let hovered = enabled && resp.hovered();
     let down = enabled && resp.is_pointer_button_down_on();
 
-    let (bg, bd_col, left_bar) = if !enabled {
-        (Color32::TRANSPARENT, pal.border_hairline, None)
+    // Botones flotantes sin borde (decision del propietario, v1.0.0): el principal va relleno y
+    // el resto queda transparente hasta que pasa el mouse; el color del texto indica el efecto.
+    let bg = if !enabled {
+        match role {
+            ActionRole::Primary => pal.bg_active,
+            _ => Color32::TRANSPARENT,
+        }
     } else {
         match role {
-            ActionRole::Primary => (
+            ActionRole::Primary => {
                 if hovered || down {
                     pal.primary_hover
                 } else {
                     pal.primary_bg
-                },
-                Color32::TRANSPARENT,
-                None,
-            ),
-            ActionRole::Ghost => (
+                }
+            }
+            ActionRole::Ghost | ActionRole::ModeTab { selected: false } => {
                 if down {
                     pal.bg_active
                 } else if hovered {
                     pal.bg_hover
                 } else {
-                    pal.bg_glass
-                },
-                if hovered {
-                    pal.border_strong
-                } else {
-                    pal.border_hairline
-                },
-                None,
-            ),
-            ActionRole::GhostSelected => (pal.bg_active, pal.border_selected, None),
-            ActionRole::Restore => (
-                if hovered {
-                    pal.restore_hover
-                } else {
-                    pal.tag_ok_bg
-                },
-                pal.tag_ok_bd,
-                Some(pal.tag_ok),
-            ),
-            ActionRole::Move => (
-                if hovered {
-                    pal.move_hover
-                } else {
-                    pal.tag_warn_bg
-                },
-                pal.tag_warn_bd,
-                Some(pal.tag_warn),
-            ),
-            ActionRole::Risk => (
-                if hovered {
-                    pal.risk_hover
-                } else {
-                    pal.tag_risk_bg
-                },
-                pal.tag_risk_bd,
-                Some(pal.tag_risk),
-            ),
-            ActionRole::ModeTab { selected } => (
-                if selected {
-                    pal.bg_active
-                } else if hovered {
-                    pal.bg_hover
-                } else {
                     Color32::TRANSPARENT
-                },
-                if selected {
-                    pal.border_hairline
-                } else {
-                    Color32::TRANSPARENT
-                },
-                None,
-            ),
+                }
+            }
+            ActionRole::GhostSelected | ActionRole::ModeTab { selected: true } => pal.bg_active,
+            ActionRole::Restore => tinted(hovered, down, pal.tag_ok_bg, pal.restore_hover),
+            ActionRole::Move => tinted(hovered, down, pal.tag_warn_bg, pal.move_hover),
+            ActionRole::Risk => tinted(hovered, down, pal.tag_risk_bg, pal.risk_hover),
         }
     };
 
     let painter = ui.painter();
     if bg != Color32::TRANSPARENT {
         painter.rect_filled(rect, Rounding::ZERO, bg);
-    }
-    if bd_col != Color32::TRANSPARENT {
-        painter.rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, bd_col));
-    }
-    if let Some(bar_col) = left_bar {
-        let bar_rect = Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height()));
-        painter.rect_filled(bar_rect, Rounding::ZERO, bar_col);
     }
     if let ActionRole::ModeTab { selected: true } = role {
         let bottom_y = rect.bottom() - 1.0;
@@ -320,7 +271,26 @@ pub fn trodai_button(
     } else {
         painter.galley(text_pos, galley, text_col);
     }
-    resp
+    crate::help::attach(resp, label)
+}
+
+/// Fondo de los botones con efecto (restaurar, mover, riesgo): transparente en reposo, tono suave
+/// al pasar el mouse y mas marcado al pulsar.
+fn tinted(hovered: bool, down: bool, soft: Color32, strong: Color32) -> Color32 {
+    if down {
+        strong
+    } else if hovered {
+        soft
+    } else {
+        Color32::TRANSPARENT
+    }
+}
+
+/// `ui.button(texto)` con la ayuda al pasar el mouse que corresponde a ese texto.
+pub fn button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    let text = text.into();
+    let label = text.text().to_string();
+    crate::help::attach(ui.button(text), &label)
 }
 
 /// Cabecera estandar de cada seccion: titulo 19px + subtitulo + accion(es) a la derecha.
@@ -469,7 +439,7 @@ pub fn draw_kpi_card_v2(
     tag_text: &str,
     tone: TagTone,
 ) {
-    egui::Frame::none()
+    let card = egui::Frame::none()
         .fill(pal.bg_glass)
         .stroke(Stroke::new(1.0_f32, pal.border_hairline))
         .inner_margin(egui::Margin::same(10.0))
@@ -518,6 +488,7 @@ pub fn draw_kpi_card_v2(
             ui.painter()
                 .rect_filled(fill_rect, Rounding::ZERO, tone.colors(pal).2);
         });
+    crate::help::attach(card.response, title);
 }
 
 /// Dibuja texto truncado centrado verticalmente si excede ancho.

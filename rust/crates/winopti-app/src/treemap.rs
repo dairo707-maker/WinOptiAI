@@ -6,6 +6,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use winopti_storage::tree_analyzer::FolderNode;
 use winopti_win32::reveal_in_explorer;
 
+use crate::help::WithHelp;
 use crate::theme::TrodaiPalette;
 
 const MAX_TILES: usize = 60;
@@ -206,10 +207,8 @@ impl TreemapState {
         ui.horizontal_wrapped(|ui| {
             let can_up = !self.breadcrumbs.is_empty();
             if ui
-                .add_enabled(
-                    can_up,
-                    egui::Button::new("Subir").stroke(Stroke::new(1.0_f32, pal.border_hairline)),
-                )
+                .add_enabled(can_up, egui::Button::new("Subir"))
+                .help("Subir")
                 .clicked()
             {
                 self.breadcrumbs.pop();
@@ -225,15 +224,12 @@ impl TreemapState {
                     pal.text_secondary
                 });
                 if ui
-                    .add(
-                        egui::Button::new(txt)
-                            .fill(if is_cur {
-                                pal.bg_active
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .stroke(Stroke::new(1.0_f32, pal.border_hairline)),
-                    )
+                    .add(egui::Button::new(txt).fill(if is_cur {
+                        pal.bg_active
+                    } else {
+                        Color32::TRANSPARENT
+                    }))
+                    .help("Volver a esta carpeta")
                     .clicked()
                     && !is_cur
                 {

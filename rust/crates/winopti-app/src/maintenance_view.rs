@@ -14,6 +14,7 @@ use winopti_system::registry_cleaner::{
 };
 use winopti_win32::reveal_in_explorer;
 
+use crate::help::WithHelp;
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
 use crate::task_queue::ViewTasks;
@@ -575,7 +576,7 @@ impl MaintenanceViewState {
                         .filter(|id| !self.reg_checked.get(**id).copied().unwrap_or(true))
                         .count();
                     let marked = sel.len() - unmarked;
-                    if unmarked > 0 && menu_ui.button(format!("Marcar ({unmarked})")).clicked() {
+                    if unmarked > 0 && crate::widgets::button(menu_ui, format!("Marcar ({unmarked})")).clicked() {
                         for id in sel {
                             if let Some(slot) = self.reg_checked.get_mut(*id) {
                                 *slot = true;
@@ -583,7 +584,7 @@ impl MaintenanceViewState {
                         }
                         menu_ui.close_menu();
                     }
-                    if marked > 0 && menu_ui.button(format!("Desmarcar ({marked})")).clicked() {
+                    if marked > 0 && crate::widgets::button(menu_ui, format!("Desmarcar ({marked})")).clicked() {
                         for id in sel {
                             if let Some(slot) = self.reg_checked.get_mut(*id) {
                                 *slot = false;
@@ -591,8 +592,7 @@ impl MaintenanceViewState {
                         }
                         menu_ui.close_menu();
                     }
-                    if menu_ui
-                        .button(format!("Copiar claves ({})", sel.len()))
+                    if crate::widgets::button(menu_ui, format!("Copiar claves ({})", sel.len()))
                         .clicked()
                     {
                         let keys: Vec<String> = sel
@@ -608,13 +608,13 @@ impl MaintenanceViewState {
                 if let Some(entry) = self.reg_entries.get(row_id) {
                     let checked = self.reg_checked.get(row_id).copied().unwrap_or(false);
                     let toggle_lbl = if checked { "Desmarcar" } else { "Marcar" };
-                    if menu_ui.button(toggle_lbl).clicked() {
+                    if crate::widgets::button(menu_ui, toggle_lbl).clicked() {
                         if let Some(slot) = self.reg_checked.get_mut(row_id) {
                             *slot = !*slot;
                         }
                         menu_ui.close_menu();
                     }
-                    if menu_ui.button("Copiar clave").clicked() {
+                    if crate::widgets::button(menu_ui, "Copiar clave").clicked() {
                         menu_ui.ctx().copy_text(entry.full_key());
                         menu_ui.close_menu();
                     }
@@ -718,9 +718,11 @@ impl MaintenanceViewState {
             "Pulsa 'Revisar Unidades' para consultar volúmenes fijos y S.M.A.R.T.",
             |menu_ui, row_id, sel: &[usize]| {
                 if sel.len() > 1 {
-                    if menu_ui
-                        .button(format!("Optimizar seleccionadas ({})", sel.len()))
-                        .clicked()
+                    if crate::widgets::button(
+                        menu_ui,
+                        format!("Optimizar seleccionadas ({})", sel.len()),
+                    )
+                    .clicked()
                     {
                         optimize_targets = sel
                             .iter()
@@ -731,7 +733,7 @@ impl MaintenanceViewState {
                     return;
                 }
                 if let Some(v) = self.volumes.get(row_id).cloned() {
-                    if menu_ui.button("Optimizar (UAC)").clicked() {
+                    if crate::widgets::button(menu_ui, "Optimizar (UAC)").clicked() {
                         optimize_targets = vec![v];
                         menu_ui.close_menu();
                     }
@@ -838,9 +840,11 @@ impl MaintenanceViewState {
                         .map(|s| s.id.clone())
                         .collect();
                     if !ids.is_empty()
-                        && menu_ui
-                            .button(format!("Ejecutar acciones ({})", ids.len()))
-                            .clicked()
+                        && crate::widgets::button(
+                            menu_ui,
+                            format!("Ejecutar acciones ({})", ids.len()),
+                        )
+                        .clicked()
                     {
                         run_ids = ids;
                         menu_ui.close_menu();
@@ -848,7 +852,9 @@ impl MaintenanceViewState {
                     return;
                 }
                 if let Some(it) = self.space_items.get(row_id) {
-                    if it.action_supported && menu_ui.button(&it.action_label).clicked() {
+                    if it.action_supported
+                        && crate::widgets::button(menu_ui, &it.action_label).clicked()
+                    {
                         run_ids = vec![it.id.clone()];
                         menu_ui.close_menu();
                     }
@@ -944,9 +950,11 @@ impl MaintenanceViewState {
             "Aún no hay respaldos .reg en %LOCALAPPDATA%\\WinOptiAI\\registry_backups.",
             |menu_ui, row_id, sel: &[usize]| {
                 if sel.len() > 1 {
-                    if menu_ui
-                        .button(format!("Restaurar seleccionados ({}) (UAC)", sel.len()))
-                        .clicked()
+                    if crate::widgets::button(
+                        menu_ui,
+                        format!("Restaurar seleccionados ({}) (UAC)", sel.len()),
+                    )
+                    .clicked()
                     {
                         restore_paths = sel
                             .iter()
@@ -958,11 +966,11 @@ impl MaintenanceViewState {
                     return;
                 }
                 if let Some(b) = self.backups.get(row_id) {
-                    if menu_ui.button("Restaurar .reg (UAC)").clicked() {
+                    if crate::widgets::button(menu_ui, "Restaurar .reg (UAC)").clicked() {
                         restore_paths = vec![PathBuf::from(&b.path)];
                         menu_ui.close_menu();
                     }
-                    if menu_ui.button("Ver en Explorador").clicked() {
+                    if crate::widgets::button(menu_ui, "Ver en Explorador").clicked() {
                         let _ = reveal_in_explorer(&PathBuf::from(&b.path));
                         menu_ui.close_menu();
                     }
@@ -1018,6 +1026,7 @@ impl MaintenanceViewState {
                             .fill(pal.primary_bg)
                             .rounding(Rounding::ZERO),
                         )
+                        .help("Respaldar y Limpiar")
                         .clicked()
                     {
                         self.confirm_clean_modal = false;
@@ -1025,6 +1034,7 @@ impl MaintenanceViewState {
                     }
                     if ui
                         .add(egui::Button::new("Cancelar").rounding(Rounding::ZERO))
+                        .help("Cancelar")
                         .clicked()
                     {
                         self.confirm_clean_modal = false;

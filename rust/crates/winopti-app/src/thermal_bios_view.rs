@@ -13,6 +13,7 @@ use winopti_system::thermal_controller::{
     ActivePowerStatus,
 };
 
+use crate::help::WithHelp;
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
 use crate::task_queue::ViewTasks;
@@ -734,16 +735,20 @@ impl ThermalBiosViewState {
                     if sel.len() > 1 {
                         let runnable = runnable_for(sel);
                         if !runnable.is_empty()
-                            && menu_ui
-                                .button(format!("Ejecutar acciones ({})", runnable.len()))
-                                .clicked()
+                            && crate::widgets::button(
+                                menu_ui,
+                                format!("Ejecutar acciones ({})", runnable.len()),
+                            )
+                            .clicked()
                         {
                             actions_to_run = runnable;
                             menu_ui.close_menu();
                         }
-                        if menu_ui
-                            .button(format!("Copiar diagnósticos ({})", sel.len()))
-                            .clicked()
+                        if crate::widgets::button(
+                            menu_ui,
+                            format!("Copiar diagnósticos ({})", sel.len()),
+                        )
+                        .clicked()
                         {
                             let txt: Vec<String> = sel
                                 .iter()
@@ -756,12 +761,13 @@ impl ThermalBiosViewState {
                         return;
                     }
                     if let Some(rec) = rep.recommendations.get(row_id) {
-                        if !rec.action_id.is_empty() && menu_ui.button(&rec.action_label).clicked()
+                        if !rec.action_id.is_empty()
+                            && crate::widgets::button(menu_ui, &rec.action_label).clicked()
                         {
                             actions_to_run = vec![rec.action_id.clone()];
                             menu_ui.close_menu();
                         }
-                        if menu_ui.button("Copiar diagnóstico").clicked() {
+                        if crate::widgets::button(menu_ui, "Copiar diagnóstico").clicked() {
                             menu_ui.ctx().copy_text(format!(
                                 "[{}] {}: {}",
                                 rec.category, rec.title, rec.detail
@@ -880,8 +886,7 @@ impl ThermalBiosViewState {
             empty,
             |menu_ui, row_id, sel: &[usize]| {
                 if sel.len() > 1 {
-                    if menu_ui
-                        .button(format!("Copiar nombres ({})", sel.len()))
+                    if crate::widgets::button(menu_ui, format!("Copiar nombres ({})", sel.len()))
                         .clicked()
                     {
                         let names: Vec<&str> = sel
@@ -895,7 +900,7 @@ impl ThermalBiosViewState {
                     return;
                 }
                 if let Some(it) = items.get(row_id) {
-                    if menu_ui.button("Copiar nombre del driver").clicked() {
+                    if crate::widgets::button(menu_ui, "Copiar nombre del driver").clicked() {
                         menu_ui.ctx().copy_text(it.title.clone());
                         menu_ui.close_menu();
                     }
@@ -953,9 +958,9 @@ impl ThermalBiosViewState {
                                     .color(pal.tag_risk),
                             )
                             .fill(pal.tag_risk_bg)
-                            .stroke(Stroke::new(1.0_f32, pal.tag_risk_bd))
                             .rounding(Rounding::ZERO),
                         )
+                        .help("Confirmar reinicio UEFI")
                         .clicked()
                     {
                         self.confirm_uefi_modal = false;
@@ -963,6 +968,7 @@ impl ThermalBiosViewState {
                     }
                     if ui
                         .add(egui::Button::new("Cancelar").rounding(Rounding::ZERO))
+                        .help("Cancelar")
                         .clicked()
                     {
                         self.confirm_uefi_modal = false;

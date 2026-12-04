@@ -10,6 +10,7 @@ use winopti_core::markdown::{
 use winopti_core::updater::{APP_VERSION, REPO_WEB_URL};
 use winopti_win32::open_uri_or_tool;
 
+use crate::help::WithHelp;
 use crate::markdown_view::show_blocks;
 use crate::theme::TrodaiPalette;
 use crate::widgets::RaiseRequest;
@@ -192,6 +193,7 @@ impl WhatsNewState {
                                         self.selected.is_none(),
                                         tr(lang, "whats_new_since"),
                                     )
+                                    .help("Desde tu versión anterior")
                                     .clicked()
                             {
                                 pick = Some(None);
@@ -202,12 +204,15 @@ impl WhatsNewState {
                                         self.selected == Some(idx),
                                         Self::version_label(entry, lang),
                                     )
+                                    .help("Notas de esta versión")
                                     .clicked()
                                 {
                                     pick = Some(Some(idx));
                                 }
                             }
-                        });
+                        })
+                        .response
+                        .help("Versión de las notas");
                     if !self.since_from.is_empty() && self.selected.is_none() {
                         ui.label(
                             egui::RichText::new(format!(
@@ -250,9 +255,9 @@ impl WhatsNewState {
                                 egui::RichText::new(tr(lang, "close")).color(pal.text_primary),
                             )
                             .fill(pal.bg_active)
-                            .stroke(Stroke::new(1.0_f32, pal.border_selected))
                             .rounding(Rounding::ZERO),
                         )
+                        .help("Cerrar")
                         .clicked()
                     {
                         close_clicked = true;
@@ -262,7 +267,7 @@ impl WhatsNewState {
                             egui::Button::new(tr(lang, "whats_new_github"))
                                 .rounding(Rounding::ZERO),
                         )
-                        .on_hover_text(format!("{REPO_WEB_URL}/releases"))
+                        .help("Ver todas en GitHub")
                         .clicked()
                     {
                         let _ = open_uri_or_tool(&format!("{REPO_WEB_URL}/releases"));

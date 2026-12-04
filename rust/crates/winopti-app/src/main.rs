@@ -7,6 +7,7 @@ mod apps_view;
 mod charts;
 mod floating_hud;
 mod fx;
+mod help;
 mod icons;
 mod maintenance_view;
 mod markdown_view;
@@ -73,6 +74,7 @@ use crate::charts::{
 };
 use crate::floating_hud::{draw_floating_hud, HudAction, HudRingHistory, HudSnapshot};
 use crate::fx::{SidebarPillState, UndoToastState, ViewTransitionState};
+use crate::help::WithHelp;
 use crate::icons::{IconAtlas, IconId, IconTint};
 use crate::maintenance_view::MaintenanceViewState;
 use crate::motion::{draw_polygonal_mesh, MotionPerformanceGuard};
@@ -1065,7 +1067,6 @@ impl eframe::App for WinOptiRustApp {
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let pill_bg_slot = ui.painter().add(Shape::Noop);
-                    let pill_border_slot = ui.painter().add(Shape::Noop);
                     let pill_bar_slot = ui.painter().add(Shape::Noop);
                     let mut active_rect = Rect::from_min_size(
                         Pos2::new(sb_rect.left(), ui.cursor().top()),
@@ -1075,6 +1076,7 @@ impl eframe::App for WinOptiRustApp {
                     for (idx, &tab) in NavTab::ALL.iter().enumerate() {
                         let (rect, resp) = ui
                             .allocate_exact_size(Vec2::new(sb_rect.width(), row_h), Sense::click());
+                        let resp = resp.on_hover_text(help::NAV_HELP[idx]);
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
@@ -1129,14 +1131,6 @@ impl eframe::App for WinOptiRustApp {
                     ui.painter().set(
                         pill_bg_slot,
                         Shape::rect_filled(pill_rect, Rounding::ZERO, pal.bg_active),
-                    );
-                    ui.painter().set(
-                        pill_border_slot,
-                        Shape::rect_stroke(
-                            pill_rect,
-                            Rounding::ZERO,
-                            Stroke::new(1.0_f32, pal.border_strong),
-                        ),
                     );
                     ui.painter().set(
                         pill_bar_slot,
@@ -1196,9 +1190,8 @@ impl eframe::App for WinOptiRustApp {
                                         )
                                         .min_size(Vec2::new(54.0, 22.0))
                                         .fill(pal.bg_glass_elevated)
-                                        .stroke(Stroke::new(1.0_f32, pal.border_strong))
                                         .rounding(Rounding::ZERO);
-                                        if ui.add(elev_btn).clicked() {
+                                        if ui.add(elev_btn).help("Elevar").clicked() {
                                             self.request_admin_relaunch(ctx);
                                         }
                                     });
@@ -1223,10 +1216,8 @@ impl eframe::App for WinOptiRustApp {
                             egui::Button::new(tr(self.lang, "btn_tour"))
                         }
                         .min_size(Vec2::new(btn_w, 26.0))
-                        .fill(pal.bg_glass)
-                        .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                         .rounding(Rounding::ZERO);
-                        if ui.add(tour_btn).clicked() {
+                        if ui.add(tour_btn).help("Tour").clicked() {
                             self.tour.show_from_start();
                         }
 
@@ -1244,10 +1235,8 @@ impl eframe::App for WinOptiRustApp {
                             egui::Button::new(tr(self.lang, "btn_about"))
                         }
                         .min_size(Vec2::new(btn_w, 26.0))
-                        .fill(pal.bg_glass)
-                        .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                         .rounding(Rounding::ZERO);
-                        if ui.add(about_btn).clicked() {
+                        if ui.add(about_btn).help("Acerca de").clicked() {
                             self.about_updater.show();
                         }
                     });
@@ -1329,9 +1318,8 @@ impl eframe::App for WinOptiRustApp {
                     } else {
                         pal.bg_glass
                     })
-                    .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                     .rounding(Rounding::same(6.0));
-                    if ui.add(pill_btn).clicked() {
+                    if ui.add(pill_btn).help("Tareas en segundo plano").clicked() {
                         self.notifications.open = !self.notifications.open;
                     }
 
@@ -1349,10 +1337,8 @@ impl eframe::App for WinOptiRustApp {
                         } else {
                             egui::Button::new(format!("Avisos {unread}"))
                         }
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                         .rounding(Rounding::same(6.0));
-                        if ui.add(bell_btn).clicked() {
+                        if ui.add(bell_btn).help("Avisos").clicked() {
                             self.notifications.open = !self.notifications.open;
                         }
 
@@ -1365,10 +1351,9 @@ impl eframe::App for WinOptiRustApp {
                                         .color(pal.text_primary),
                                 )
                                 .min_size(Vec2::new(44.0, 26.0))
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                                 .rounding(Rounding::same(6.0)),
                             )
+                            .help("Idioma")
                             .clicked()
                         {
                             self.lang = self.lang.next();
@@ -1393,10 +1378,8 @@ impl eframe::App for WinOptiRustApp {
                             egui::Button::new("Tema")
                         }
                         .min_size(Vec2::new(28.0, 26.0))
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::new(1.0_f32, Color32::TRANSPARENT))
                         .rounding(Rounding::same(6.0));
-                        if ui.add(t_btn).clicked() {
+                        if ui.add(t_btn).help("Tema").clicked() {
                             self.toggle_theme();
                         }
                     });
@@ -1661,7 +1644,10 @@ impl WinOptiRustApp {
                 } else {
                     ActionRole::Ghost
                 };
-                if trodai_button(ui, &mut self.icons, pal, "?", None, q_role, true).clicked() {
+                if trodai_button(ui, &mut self.icons, pal, "?", None, q_role, true)
+                    .help("guia de la vista")
+                    .clicked()
+                {
                     self.overview_guide_expanded = !self.overview_guide_expanded;
                 }
             },
@@ -2206,7 +2192,7 @@ impl WinOptiRustApp {
                             "Sin registros recientes en audit.jsonl.",
                             |menu_ui, row_id, _sel: &[usize]| {
                                 if let Some(rec) = audit_copy.get(row_id) {
-                                    if menu_ui.button("Copiar fila").clicked() {
+                                    if crate::widgets::button(menu_ui, "Copiar fila").clicked() {
                                         menu_ui.ctx().copy_text(format!(
                                             "{} | {} | {} | {}",
                                             rec.timestamp, rec.actor, rec.action, rec.detail

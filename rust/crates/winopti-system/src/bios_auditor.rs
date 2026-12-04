@@ -557,7 +557,7 @@ fn build_recommendations(report: &mut HardwareAuditReport, power: &ActivePowerSt
                 id: "bios_old".to_string(),
                 severity: "info".to_string(),
                 category: "BIOS".to_string(),
-                title: format!("BIOS/UEFI con {:.1} anios ({})", age, report.bios_version),
+                title: format!("BIOS/UEFI con {:.1} años ({})", age, report.bios_version),
                 detail: format!(
                     "Fecha BIOS: {}. Verifica parches AGESA/Microcode y seguridad del fabricante.",
                     report.bios_release_date

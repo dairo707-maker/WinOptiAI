@@ -11,6 +11,7 @@ use winopti_core::updater::{
 };
 use winopti_win32::open_uri_or_tool;
 
+use crate::help::WithHelp;
 use crate::markdown_view::show_blocks;
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
 use crate::widgets::RaiseRequest;
@@ -236,9 +237,9 @@ impl AboutUpdaterDialogState {
                                     .color(pal.text_primary),
                             )
                             .fill(pal.bg_active)
-                            .stroke(Stroke::new(1.0_f32, pal.border_selected))
                             .rounding(Rounding::ZERO),
                         )
+                        .help("Buscar actualizaciones de WinOptiAI")
                         .clicked()
                     {
                         self.spawn_check();
@@ -252,6 +253,7 @@ impl AboutUpdaterDialogState {
                                     egui::Button::new(tr(lang, "about_install_update"))
                                         .rounding(Rounding::ZERO),
                                 )
+                                .help("Descargar e instalar")
                                 .clicked()
                         {
                             download_req = Some(rel.clone());
@@ -259,19 +261,21 @@ impl AboutUpdaterDialogState {
                     }
                     if ui
                         .add(egui::Button::new(tr(lang, "whats_new_btn")).rounding(Rounding::ZERO))
-                        .on_hover_text(tr(lang, "whats_new_title"))
+                        .help("Novedades")
                         .clicked()
                     {
                         self.request_whats_new = true;
                     }
                     if ui
                         .add(egui::Button::new("GitHub").rounding(Rounding::ZERO))
+                        .help("GitHub")
                         .clicked()
                     {
                         let _ = open_uri_or_tool(REPO_WEB_URL);
                     }
                     if ui
                         .add(egui::Button::new(tr(lang, "close")).rounding(Rounding::ZERO))
+                        .help("Cerrar")
                         .clicked()
                     {
                         self.open = false;

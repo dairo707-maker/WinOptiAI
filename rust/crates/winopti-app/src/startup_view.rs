@@ -591,23 +591,26 @@ impl StartupViewState {
                         .map(|it| (*it).clone())
                         .collect();
                     if !dis.is_empty()
-                        && menu_ui
-                            .button(format!("Desactivar seleccionadas ({})", dis.len()))
-                            .clicked()
+                        && crate::widgets::button(
+                            menu_ui,
+                            format!("Desactivar seleccionadas ({})", dis.len()),
+                        )
+                        .clicked()
                     {
                         toggle_req = Some((dis, false));
                         menu_ui.close_menu();
                     }
                     if !ena.is_empty()
-                        && menu_ui
-                            .button(format!("Reactivar seleccionadas ({})", ena.len()))
-                            .clicked()
+                        && crate::widgets::button(
+                            menu_ui,
+                            format!("Reactivar seleccionadas ({})", ena.len()),
+                        )
+                        .clicked()
                     {
                         toggle_req = Some((ena, true));
                         menu_ui.close_menu();
                     }
-                    if menu_ui
-                        .button(format!("Copiar {} filas", items.len()))
+                    if crate::widgets::button(menu_ui, format!("Copiar {} filas", items.len()))
                         .clicked()
                     {
                         let text = items
@@ -628,19 +631,22 @@ impl StartupViewState {
                 let Some(it) = self.items.get(row_id).cloned() else {
                     return;
                 };
-                if it.enabled && !it.protected && menu_ui.button("Desactivar inicio").clicked() {
+                if it.enabled
+                    && !it.protected
+                    && crate::widgets::button(menu_ui, "Desactivar inicio").clicked()
+                {
                     toggle_req = Some((vec![it.clone()], false));
                     menu_ui.close_menu();
                 }
-                if !it.enabled && menu_ui.button("Reactivar inicio").clicked() {
+                if !it.enabled && crate::widgets::button(menu_ui, "Reactivar inicio").clicked() {
                     toggle_req = Some((vec![it.clone()], true));
                     menu_ui.close_menu();
                 }
-                if menu_ui.button("Copiar comando").clicked() {
+                if crate::widgets::button(menu_ui, "Copiar comando").clicked() {
                     menu_ui.ctx().copy_text(it.command.clone());
                     menu_ui.close_menu();
                 }
-                if menu_ui.button("Copiar fila").clicked() {
+                if crate::widgets::button(menu_ui, "Copiar fila").clicked() {
                     menu_ui.ctx().copy_text(format!(
                         "{} | {} | {} | {}",
                         it.recommendation, it.name, it.scope, it.reason

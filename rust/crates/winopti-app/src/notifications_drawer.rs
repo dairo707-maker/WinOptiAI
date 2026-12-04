@@ -6,6 +6,7 @@ use egui::{Align, Align2, FontId, Layout, Rounding, Stroke, Vec2};
 use winopti_core::i18n::{tr, Lang};
 use winopti_core::notifications::{NotificationCenter, NotificationItem};
 
+use crate::help::WithHelp;
 use crate::task_queue::{self, format_elapsed};
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
 
@@ -67,6 +68,7 @@ impl NotificationsDrawerState {
                             self.unread > 0,
                             egui::Button::new("Marcar leídos").rounding(Rounding::ZERO),
                         )
+                        .help("Marcar leídos")
                         .clicked()
                     {
                         mark_read = true;
@@ -76,6 +78,7 @@ impl NotificationsDrawerState {
                             !self.items.is_empty(),
                             egui::Button::new("Limpiar").rounding(Rounding::ZERO),
                         )
+                        .help("Limpiar")
                         .clicked()
                     {
                         clear_all = true;
@@ -83,6 +86,7 @@ impl NotificationsDrawerState {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(egui::Button::new(tr(lang, "close")).rounding(Rounding::ZERO))
+                            .help("Cerrar")
                             .clicked()
                         {
                             self.open = false;
@@ -150,6 +154,11 @@ impl NotificationsDrawerState {
                                                 .add(
                                                     egui::Button::new(lbl).rounding(Rounding::ZERO),
                                                 )
+                                                .help(if t.running {
+                                                    "Cancelar tarea"
+                                                } else {
+                                                    "Quitar de la cola"
+                                                })
                                                 .clicked()
                                         {
                                             cancel_task = Some(t.id);
@@ -202,6 +211,7 @@ impl NotificationsDrawerState {
                                                         egui::Button::new("X")
                                                             .rounding(Rounding::ZERO),
                                                     )
+                                                    .help("Quitar aviso")
                                                     .clicked()
                                                 {
                                                     remove_id = Some(it.notif_id.clone());
@@ -212,6 +222,7 @@ impl NotificationsDrawerState {
                                                             egui::Button::new("Abrir")
                                                                 .rounding(Rounding::ZERO),
                                                         )
+                                                        .help("Abrir aviso")
                                                         .clicked()
                                                     {
                                                         jump_tab = Some(tab);

@@ -7,6 +7,7 @@ use std::time::Duration;
 use egui::{Align2, FontId, Rounding, Stroke, Vec2};
 use winopti_core::i18n::{tr, Lang};
 
+use crate::help::WithHelp;
 use crate::quick_check::{run_new_pc_quick_check, CheckStatus, QuickCheckItem, QuickCheckReport};
 use crate::task_queue::ViewTasks;
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
@@ -427,6 +428,7 @@ impl TourDialogState {
                             step > 0,
                             egui::Button::new(tr(lang, "tour_prev")).rounding(Rounding::ZERO),
                         )
+                        .help("Paso anterior")
                         .clicked()
                     {
                         self.step = step - 1;
@@ -435,15 +437,22 @@ impl TourDialogState {
                     let primary = |text: &str| {
                         egui::Button::new(egui::RichText::new(text).color(pal.text_primary))
                             .fill(pal.bg_active)
-                            .stroke(Stroke::new(1.0_f32, pal.border_selected))
                             .rounding(Rounding::ZERO)
                     };
                     if !on_check {
-                        if ui.add(primary(tr(lang, "tour_next"))).clicked() {
+                        if ui
+                            .add(primary(tr(lang, "tour_next")))
+                            .help("Paso siguiente")
+                            .clicked()
+                        {
                             self.step = step + 1;
                             jump_tab = Some(TOUR_STEPS[self.step].tab_idx);
                         }
-                    } else if ui.add(primary(tr(lang, "tour_finish"))).clicked() {
+                    } else if ui
+                        .add(primary(tr(lang, "tour_finish")))
+                        .help("Finalizar recorrido")
+                        .clicked()
+                    {
                         self.open = false;
                         completed = true;
                     }
@@ -457,6 +466,7 @@ impl TourDialogState {
                             !(on_check && running),
                             egui::Button::new(check_label).rounding(Rounding::ZERO),
                         )
+                        .help("Prueba rápida")
                         .clicked()
                     {
                         if on_check {
@@ -467,6 +477,7 @@ impl TourDialogState {
                     }
                     if ui
                         .add(egui::Button::new(tr(lang, "close")).rounding(Rounding::ZERO))
+                        .help("Cerrar")
                         .clicked()
                     {
                         // Cerrarlo tambien cuenta como visto: no vuelve a abrirse en cada inicio

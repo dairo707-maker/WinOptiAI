@@ -1,6 +1,6 @@
 //! Vista nativa M3 homologada: Procesos y Optimizacion IA con tablas estructuradas y Modo Enfoque sincronizado.
 
-use egui::{Color32, Rounding, Stroke, Vec2};
+use egui::{Rounding, Stroke, Vec2};
 use winopti_core::sre_policy::SREPolicyEngine;
 use winopti_process::background_apps::{
     close_background_app, list_closable_background_apps, BackgroundApp, MIN_BG_CPU_PCT,
@@ -12,6 +12,7 @@ use winopti_process::process_manager::{
 };
 use winopti_win32::purge_standby_memory_list;
 
+use crate::help::WithHelp;
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
 use crate::task_queue::ViewTasks;
@@ -593,24 +594,30 @@ impl ProcessesViewState {
                         .map(|p| (p.clone(), false))
                         .collect();
                     if !without.is_empty()
-                        && menu_ui
-                            .button(format!("Activar EcoQoS ({})", without.len()))
-                            .clicked()
+                        && crate::widgets::button(
+                            menu_ui,
+                            format!("Activar EcoQoS ({})", without.len()),
+                        )
+                        .clicked()
                     {
                         ecoqos_targets = without;
                         menu_ui.close_menu();
                     }
                     if !with.is_empty()
-                        && menu_ui
-                            .button(format!("Quitar EcoQoS ({})", with.len()))
-                            .clicked()
+                        && crate::widgets::button(
+                            menu_ui,
+                            format!("Quitar EcoQoS ({})", with.len()),
+                        )
+                        .clicked()
                     {
                         ecoqos_targets = with;
                         menu_ui.close_menu();
                     }
-                    if menu_ui
-                        .button(format!("Copiar {} PID y nombres", picked.len()))
-                        .clicked()
+                    if crate::widgets::button(
+                        menu_ui,
+                        format!("Copiar {} PID y nombres", picked.len()),
+                    )
+                    .clicked()
                     {
                         let text = picked
                             .iter()
@@ -635,12 +642,12 @@ impl ProcessesViewState {
                 } else {
                     "Activar EcoQoS (Eficiencia)"
                 };
-                if menu_ui.button(lbl).clicked() {
+                if crate::widgets::button(menu_ui, lbl).clicked() {
                     let enable = !p.ecoqos_active;
                     ecoqos_targets = vec![(p.clone(), enable)];
                     menu_ui.close_menu();
                 }
-                if menu_ui.button("Copiar PID y nombre").clicked() {
+                if crate::widgets::button(menu_ui, "Copiar PID y nombre").clicked() {
                     menu_ui
                         .ctx()
                         .copy_text(format!("{} (PID {})", p.name, p.pid));
@@ -835,7 +842,7 @@ impl ProcessesViewState {
                                     1 => "Cerrar app...".to_string(),
                                     n => format!("Cerrar {n} apps..."),
                                 };
-                                if menu_ui.button(lbl).clicked() {
+                                if crate::widgets::button(menu_ui, lbl).clicked() {
                                     ctx_bg = picked;
                                     menu_ui.close_menu();
                                 }
@@ -887,7 +894,7 @@ impl ProcessesViewState {
                                     1 => "Finalizar worker...".to_string(),
                                     n => format!("Finalizar {n} workers..."),
                                 };
-                                if menu_ui.button(lbl).clicked() {
+                                if crate::widgets::button(menu_ui, lbl).clicked() {
                                     ctx_z = picked;
                                     menu_ui.close_menu();
                                 }
@@ -956,9 +963,9 @@ impl ProcessesViewState {
                                 egui::RichText::new("Confirmar cierre").color(pal.tag_risk),
                             )
                             .fill(pal.tag_risk_bg)
-                            .stroke(Stroke::new(1.0_f32, pal.tag_risk_bd))
                             .rounding(Rounding::ZERO),
                         )
+                        .help("Confirmar cierre")
                         .clicked()
                     {
                         match &target {
@@ -972,12 +979,8 @@ impl ProcessesViewState {
                         close = true;
                     }
                     if ui
-                        .add(
-                            egui::Button::new("Cancelar")
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-                                .rounding(Rounding::ZERO),
-                        )
+                        .add(egui::Button::new("Cancelar").rounding(Rounding::ZERO))
+                        .help("Cancelar")
                         .clicked()
                     {
                         close = true;

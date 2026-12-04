@@ -22,6 +22,7 @@ use winopti_win32::{
     render_pdf_page, reveal_in_explorer, RenderedImage, WinRtThread,
 };
 
+use crate::help::WithHelp;
 use crate::theme::TrodaiPalette;
 use crate::treemap::format_bytes;
 use crate::widgets::RaiseRequest;
@@ -364,17 +365,16 @@ fn text_viewer_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Boton principal: relleno, sin borde.
 fn primary_button(text: &str, pal: &TrodaiPalette) -> egui::Button<'static> {
     egui::Button::new(egui::RichText::new(text.to_string()).color(pal.text_primary))
         .fill(pal.bg_active)
-        .stroke(Stroke::new(1.0_f32, pal.border_selected))
         .rounding(Rounding::ZERO)
 }
 
-fn ghost_button(text: &str, pal: &TrodaiPalette) -> egui::Button<'static> {
-    egui::Button::new(text.to_string())
-        .stroke(Stroke::new(1.0_f32, pal.border_hairline))
-        .rounding(Rounding::ZERO)
+/// Boton secundario: transparente; el tema lo ilumina al pasar el mouse.
+fn ghost_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(text.to_string()).rounding(Rounding::ZERO)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -615,22 +615,23 @@ impl FilePreviewState {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     if let Some(label) = viewer_label {
-                        if ui
-                            .add(primary_button(label, pal))
-                            .on_hover_text("Verlo completo dentro de WinOptiAI")
-                            .clicked()
-                        {
+                        if ui.add(primary_button(label, pal)).help(label).clicked() {
                             open_viewer = true;
                         }
                     }
                     if !path.is_dir()
                         && ui
-                            .add(ghost_button("Abrir con app predeterminada", pal))
+                            .add(ghost_button("Abrir con app predeterminada"))
+                            .help("Abrir con app predeterminada")
                             .clicked()
                     {
                         let _ = open_with_default_app(path);
                     }
-                    if ui.add(ghost_button("Mostrar en Explorador", pal)).clicked() {
+                    if ui
+                        .add(ghost_button("Mostrar en Explorador"))
+                        .help("Mostrar en Explorador")
+                        .clicked()
+                    {
                         let _ = reveal_in_explorer(path);
                     }
                 });
@@ -855,10 +856,8 @@ impl DocViewer {
                 if self.format == DocFormat::Pdf {
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(
-                                self.page > 0 && !self.loading,
-                                ghost_button("Anterior", pal),
-                            )
+                            .add_enabled(self.page > 0 && !self.loading, ghost_button("Anterior"))
+                            .help("Anterior")
                             .clicked()
                         {
                             want_page = Some(self.page - 1);
@@ -875,8 +874,9 @@ impl DocViewer {
                         if ui
                             .add_enabled(
                                 self.page + 1 < self.page_count && !self.loading,
-                                ghost_button("Siguiente", pal),
+                                ghost_button("Siguiente"),
                             )
+                            .help("Siguiente")
                             .clicked()
                         {
                             want_page = Some(self.page + 1);
@@ -938,17 +938,26 @@ impl DocViewer {
                 ui.separator();
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
-                    if ui.add(primary_button("Cerrar", pal)).clicked() {
+                    if ui
+                        .add(primary_button("Cerrar", pal))
+                        .help("Cerrar")
+                        .clicked()
+                    {
                         close_clicked = true;
                     }
                     if let Some(path) = &self.path {
                         if ui
-                            .add(ghost_button("Abrir con app predeterminada", pal))
+                            .add(ghost_button("Abrir con app predeterminada"))
+                            .help("Abrir con app predeterminada")
                             .clicked()
                         {
                             let _ = open_with_default_app(path);
                         }
-                        if ui.add(ghost_button("Mostrar en Explorador", pal)).clicked() {
+                        if ui
+                            .add(ghost_button("Mostrar en Explorador"))
+                            .help("Mostrar en Explorador")
+                            .clicked()
+                        {
                             let _ = reveal_in_explorer(path);
                         }
                     }
@@ -1084,17 +1093,17 @@ impl TextViewer {
                 ui.separator();
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
-                    if ui.add(primary_button("Cerrar", pal)).clicked() {
+                    if ui.add(primary_button("Cerrar", pal)).help("Cerrar").clicked() {
                         close_clicked = true;
                     }
                     if let Some(path) = &self.path {
                         if ui
-                            .add(ghost_button("Abrir con app predeterminada", pal))
+                            .add(ghost_button("Abrir con app predeterminada")).help("Abrir con app predeterminada")
                             .clicked()
                         {
                             let _ = open_with_default_app(path);
                         }
-                        if ui.add(ghost_button("Mostrar en Explorador", pal)).clicked() {
+                        if ui.add(ghost_button("Mostrar en Explorador")).help("Mostrar en Explorador").clicked() {
                             let _ = reveal_in_explorer(path);
                         }
                     }

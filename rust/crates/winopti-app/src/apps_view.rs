@@ -19,6 +19,7 @@ use winopti_core::sre_policy::SREPolicyEngine;
 use winopti_core::task_control::TaskControl;
 use winopti_win32::{extract_file_icon_rgba, open_uri_or_tool, reveal_in_explorer};
 
+use crate::help::WithHelp;
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
 use crate::task_queue::ViewTasks;
@@ -1015,16 +1016,20 @@ impl AppsViewState {
                         .map(|a| (*a).clone())
                         .collect();
                     if !upgradable.is_empty()
-                        && menu_ui
-                            .button(format!("Actualizar seleccionadas ({})", upgradable.len()))
-                            .clicked()
+                        && crate::widgets::button(
+                            menu_ui,
+                            format!("Actualizar seleccionadas ({})", upgradable.len()),
+                        )
+                        .clicked()
                     {
                         pending_upgrade = upgradable;
                         menu_ui.close_menu();
                     }
-                    if menu_ui
-                        .button(format!("Copiar nombres e ID ({})", picked.len()))
-                        .clicked()
+                    if crate::widgets::button(
+                        menu_ui,
+                        format!("Copiar nombres e ID ({})", picked.len()),
+                    )
+                    .clicked()
                     {
                         let text = picked
                             .iter()
@@ -1039,12 +1044,14 @@ impl AppsViewState {
                 let Some(app) = self.apps.get(row_id).cloned() else {
                     return;
                 };
-                if can_upgrade(&app) && menu_ui.button("Actualizar ahora").clicked() {
+                if can_upgrade(&app)
+                    && crate::widgets::button(menu_ui, "Actualizar ahora").clicked()
+                {
                     pending_upgrade = vec![app.clone()];
                     menu_ui.close_menu();
                 }
                 if app.upgrade_status == "needs_admin"
-                    && menu_ui.button("Actualizar (Admin UAC)").clicked()
+                    && crate::widgets::button(menu_ui, "Actualizar (Admin UAC)").clicked()
                 {
                     pending_elevated = Some(row_id);
                     menu_ui.close_menu();
@@ -1052,33 +1059,38 @@ impl AppsViewState {
                 if matches!(
                     app.upgrade_status.as_str(),
                     "needs_interactive" | "uninstall_failed"
-                ) && menu_ui.button("Actualizar modo interactivo").clicked()
+                ) && crate::widgets::button(menu_ui, "Actualizar modo interactivo").clicked()
                 {
                     pending_interactive = Some(row_id);
                     menu_ui.close_menu();
                 }
-                if !app.winget_id.is_empty() && menu_ui.button("Información del paquete").clicked()
+                if !app.winget_id.is_empty()
+                    && crate::widgets::button(menu_ui, "Información del paquete").clicked()
                 {
                     pending_info = Some(app.clone());
                     menu_ui.close_menu();
                 }
-                if !app.upgrade_url.is_empty() && menu_ui.button("Abrir sitio oficial").clicked() {
+                if !app.upgrade_url.is_empty()
+                    && crate::widgets::button(menu_ui, "Abrir sitio oficial").clicked()
+                {
                     let _ = open_uri_or_tool(&app.upgrade_url);
                     menu_ui.close_menu();
                 }
                 if !app.install_location.is_empty()
-                    && menu_ui.button("Ver carpeta en Explorador").clicked()
+                    && crate::widgets::button(menu_ui, "Ver carpeta en Explorador").clicked()
                 {
                     let _ = reveal_in_explorer(&PathBuf::from(&app.install_location));
                     menu_ui.close_menu();
                 }
-                if menu_ui.button("Copiar nombre e ID").clicked() {
+                if crate::widgets::button(menu_ui, "Copiar nombre e ID").clicked() {
                     menu_ui
                         .ctx()
                         .copy_text(format!("{} | {}", app.name, app.winget_id));
                     menu_ui.close_menu();
                 }
-                if app.protected_reason.is_empty() && menu_ui.button("Desinstalar...").clicked() {
+                if app.protected_reason.is_empty()
+                    && crate::widgets::button(menu_ui, "Desinstalar...").clicked()
+                {
                     pending_uninstall = Some(app);
                     menu_ui.close_menu();
                 }
@@ -1179,16 +1191,18 @@ impl AppsViewState {
                                         egui::Button::new("Abrir sitio oficial")
                                             .rounding(Rounding::ZERO),
                                     )
+                                    .help("Abrir sitio oficial")
                                     .clicked()
                             {
                                 let _ = open_uri_or_tool(&inf.homepage);
                             }
                         } else {
-                            ui.label("Sin metadatos adicionales en el catalogo winget.");
+                            ui.label("Sin metadatos adicionales en el catálogo de winget.");
                         }
                         ui.add_space(8.0);
                         if ui
                             .add(egui::Button::new("Cerrar").rounding(Rounding::ZERO))
+                            .help("Cerrar")
                             .clicked()
                         {
                             close = true;
@@ -1318,12 +1332,14 @@ impl AppsViewState {
                                     .fill(pal.primary_bg)
                                     .rounding(Rounding::ZERO),
                                 )
+                                .help("Confirmar actualización")
                                 .clicked()
                             {
                                 action = Some(true);
                             }
                             if ui
                                 .add(egui::Button::new("Cancelar").rounding(Rounding::ZERO))
+                                .help("Cancelar")
                                 .clicked()
                             {
                                 action = Some(false);
@@ -1373,15 +1389,16 @@ impl AppsViewState {
                                         egui::RichText::new("Desinstalar").color(pal.tag_risk),
                                     )
                                     .fill(pal.tag_risk_bg)
-                                    .stroke(Stroke::new(1.0_f32, pal.tag_risk_bd))
                                     .rounding(Rounding::ZERO),
                                 )
+                                .help("Confirmar desinstalación")
                                 .clicked()
                             {
                                 action = Some(true);
                             }
                             if ui
                                 .add(egui::Button::new("Cancelar").rounding(Rounding::ZERO))
+                                .help("Cancelar")
                                 .clicked()
                             {
                                 action = Some(false);
@@ -1429,6 +1446,7 @@ impl AppsViewState {
                                 );
                                 if ui
                                     .add(egui::Button::new("Ver").rounding(Rounding::ZERO))
+                                    .help("Ver restos")
                                     .clicked()
                                 {
                                     let _ = reveal_in_explorer(p);
@@ -1446,12 +1464,14 @@ impl AppsViewState {
                                     .fill(pal.primary_bg)
                                     .rounding(Rounding::ZERO),
                                 )
+                                .help("Mover a Cuarentena")
                                 .clicked()
                             {
                                 action = Some(true);
                             }
                             if ui
                                 .add(egui::Button::new("Conservar").rounding(Rounding::ZERO))
+                                .help("Conservar")
                                 .clicked()
                             {
                                 action = Some(false);

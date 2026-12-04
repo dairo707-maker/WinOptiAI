@@ -25,6 +25,7 @@ use winopti_storage::tree_analyzer::{
 use winopti_win32::{pick_folder_dialog, play_recycle_sound, reveal_in_explorer};
 
 use crate::fx::TabPulseState;
+use crate::help::WithHelp;
 use crate::icons::{IconAtlas, IconId, IconTint};
 use crate::preview::FilePreviewState;
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
@@ -766,7 +767,7 @@ impl StorageViewState {
             ui,
             pal,
             "Limpieza y Almacenamiento Inteligente",
-            "Temporales por lotes NTFS, duplicados BLAKE3, Treemap jerarquico, residuos, OneDrive y Cuarentena 30d.",
+            "Temporales por lotes NTFS, duplicados BLAKE3, Treemap jerárquico, residuos, OneDrive y Cuarentena 30d.",
             |ui| {
                 if trodai_button(
                     ui,
@@ -915,7 +916,7 @@ impl StorageViewState {
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let (lbl, role) = if t.running {
-                                ("Cancelar", ActionRole::Risk)
+                                ("Cancelar tarea", ActionRole::Risk)
                             } else {
                                 ("Quitar de la cola", ActionRole::Ghost)
                             };
@@ -1002,7 +1003,7 @@ impl StorageViewState {
         let root = self.tree_root.clone();
         self.start_task(
             "mapa-escaneo",
-            "Construyendo mapa jerarquico...",
+            "Construyendo mapa jerárquico...",
             None,
             true,
             move |ctrl, tx| {
@@ -1675,7 +1676,8 @@ impl StorageViewState {
             ui.checkbox(
                 &mut self.junk_use_quarantine,
                 "Respaldar en Cuarentena (30d)",
-            );
+            )
+            .help("Respaldar en Cuarentena (30d)");
         });
         if start_clean {
             self.spawn_clean_junk();
@@ -1731,7 +1733,9 @@ impl StorageViewState {
                         .filter(|id| !self.junk_selected.get(**id).copied().unwrap_or(true))
                         .count();
                     let marked = sel.len() - unmarked;
-                    if unmarked > 0 && menu_ui.button(format!("Marcar ({unmarked})")).clicked() {
+                    if unmarked > 0
+                        && crate::widgets::button(menu_ui, format!("Marcar ({unmarked})")).clicked()
+                    {
                         for id in sel {
                             if let Some(slot) = self.junk_selected.get_mut(*id) {
                                 *slot = true;
@@ -1739,7 +1743,10 @@ impl StorageViewState {
                         }
                         menu_ui.close_menu();
                     }
-                    if marked > 0 && menu_ui.button(format!("Desmarcar ({marked})")).clicked() {
+                    if marked > 0
+                        && crate::widgets::button(menu_ui, format!("Desmarcar ({marked})"))
+                            .clicked()
+                    {
                         for id in sel {
                             if let Some(slot) = self.junk_selected.get_mut(*id) {
                                 *slot = false;
@@ -1747,8 +1754,7 @@ impl StorageViewState {
                         }
                         menu_ui.close_menu();
                     }
-                    if menu_ui
-                        .button(format!("Copiar rutas ({})", sel.len()))
+                    if crate::widgets::button(menu_ui, format!("Copiar rutas ({})", sel.len()))
                         .clicked()
                     {
                         let txt: Vec<String> = sel
@@ -1762,11 +1768,11 @@ impl StorageViewState {
                     return;
                 }
                 if let Some(t) = self.junk_targets.get(row_id) {
-                    if menu_ui.button("Ver en Explorador").clicked() {
+                    if crate::widgets::button(menu_ui, "Ver en Explorador").clicked() {
                         let _ = reveal_in_explorer(&t.path);
                         menu_ui.close_menu();
                     }
-                    if menu_ui.button("Copiar ruta").clicked() {
+                    if crate::widgets::button(menu_ui, "Copiar ruta").clicked() {
                         menu_ui.ctx().copy_text(t.path.display().to_string());
                         menu_ui.close_menu();
                     }
@@ -1834,11 +1840,13 @@ impl StorageViewState {
         let mut autoclean_scope: Option<Vec<usize>> = None;
         ui.horizontal_wrapped(|ui| {
             ui.label("Min KB:");
-            ui.add(egui::DragValue::new(&mut self.dup_min_kb).range(1..=1_000_000));
+            ui.add(egui::DragValue::new(&mut self.dup_min_kb).range(1..=1_000_000))
+                .help("Tamaño mínimo KB");
             ui.checkbox(
                 &mut self.dup_protect_programs,
                 "Proteger programas y carpetas copiadas",
-            );
+            )
+            .help("Proteger programas y carpetas copiadas");
 
             egui::ComboBox::from_id_salt("dup_rule_combo")
                 .selected_text(self.dup_rule.label())
@@ -1849,9 +1857,12 @@ impl StorageViewState {
                         AutoCleanRule::KeepNewest,
                         AutoCleanRule::KeepShortestPath,
                     ] {
-                        ui.selectable_value(&mut self.dup_rule, r, r.label());
+                        ui.selectable_value(&mut self.dup_rule, r, r.label())
+                            .help(r.label());
                     }
-                });
+                })
+                .response
+                .help("Regla de Autolimpiar");
             let lbl = if scope.is_empty() {
                 format!("Autolimpiar ({plan_len} grupos)")
             } else {
@@ -1930,9 +1941,11 @@ impl StorageViewState {
                 "Pulsa 'Buscar Duplicados' para escanear copias idénticas con BLAKE3.",
                 |menu_ui, row_id, sel: &[usize]| {
                     if sel.len() > 1 {
-                        if menu_ui
-                            .button(format!("Autolimpiar seleccionados ({})", sel.len()))
-                            .clicked()
+                        if crate::widgets::button(
+                            menu_ui,
+                            format!("Autolimpiar seleccionados ({})", sel.len()),
+                        )
+                        .clicked()
                         {
                             menu_scope = Some(sel.to_vec());
                             menu_ui.close_menu();
@@ -1941,12 +1954,12 @@ impl StorageViewState {
                     }
                     if let Some(g) = self.dup_results.groups.get(row_id) {
                         if let Some(first) = g.paths.first() {
-                            if menu_ui.button("Ver en Explorador").clicked() {
+                            if crate::widgets::button(menu_ui, "Ver en Explorador").clicked() {
                                 let _ = reveal_in_explorer(first);
                                 menu_ui.close_menu();
                             }
                         }
-                        if menu_ui.button("Copiar rutas").clicked() {
+                        if crate::widgets::button(menu_ui, "Copiar rutas").clicked() {
                             let txt: Vec<String> =
                                 g.paths.iter().map(|p| p.display().to_string()).collect();
                             menu_ui.ctx().copy_text(txt.join("\n"));
@@ -2005,12 +2018,17 @@ impl StorageViewState {
                         for p in &group.paths {
                             let is_keep = keep.as_ref() == Some(p);
                             ui.horizontal(|ui| {
-                                if ui.radio(is_keep, "Conservar").clicked() {
+                                if ui
+                                    .radio(is_keep, "Conservar")
+                                    .help("Conservar esta copia")
+                                    .clicked()
+                                {
                                     self.dup_keep_path = Some(p.clone());
                                     self.preview.set_path(ctx, Some(p.clone()));
                                 }
                                 if ui
                                     .selectable_label(false, p.display().to_string())
+                                    .help("Vista previa")
                                     .clicked()
                                 {
                                     self.preview.set_path(ctx, Some(p.clone()));
@@ -2189,10 +2207,14 @@ impl StorageViewState {
                                     .show(ui, |ui| {
                                         for (p, sz) in &fg.top_files {
                                             ui.horizontal(|ui| {
-                                                if ui.button("Ver").clicked() {
+                                                if ui.button("Ver").help("Vista previa").clicked() {
                                                     self.preview.set_path(ctx, Some(p.clone()));
                                                 }
-                                                if ui.button("Cuarentena").clicked() {
+                                                if ui
+                                                    .button("Cuarentena")
+                                                    .help("Mover a Cuarentena")
+                                                    .clicked()
+                                                {
                                                     quick.push((
                                                         p.clone(),
                                                         "Mapa:Formato".to_string(),
@@ -2262,16 +2284,20 @@ impl StorageViewState {
                         "Sin archivos pesados registrados.",
                         |menu_ui, row_id, sel: &[usize]| {
                             if sel.len() > 1 {
-                                if menu_ui
-                                    .button(format!("Enviar a Cuarentena ({})", sel.len()))
-                                    .clicked()
+                                if crate::widgets::button(
+                                    menu_ui,
+                                    format!("Enviar a Cuarentena ({})", sel.len()),
+                                )
+                                .clicked()
                                 {
                                     quick.extend(sel.iter().filter_map(heavy));
                                     menu_ui.close_menu();
                                 }
-                                if menu_ui
-                                    .button(format!("Copiar rutas ({})", sel.len()))
-                                    .clicked()
+                                if crate::widgets::button(
+                                    menu_ui,
+                                    format!("Copiar rutas ({})", sel.len()),
+                                )
+                                .clicked()
                                 {
                                     let txt: Vec<String> = sel
                                         .iter()
@@ -2284,11 +2310,12 @@ impl StorageViewState {
                                 return;
                             }
                             if let Some(item) = rep.heaviest_files.get(row_id) {
-                                if menu_ui.button("Ver en Explorador").clicked() {
+                                if crate::widgets::button(menu_ui, "Ver en Explorador").clicked() {
                                     let _ = reveal_in_explorer(&item.path);
                                     menu_ui.close_menu();
                                 }
-                                if menu_ui.button("Enviar a Cuarentena").clicked() {
+                                if crate::widgets::button(menu_ui, "Enviar a Cuarentena").clicked()
+                                {
                                     quick.extend(heavy(&row_id));
                                     menu_ui.close_menu();
                                 }
@@ -2418,7 +2445,8 @@ impl StorageViewState {
                 }
             }
             ui.label("Inactivos días:");
-            ui.add(egui::DragValue::new(&mut self.orphan_stale_days).range(7..=365));
+            ui.add(egui::DragValue::new(&mut self.orphan_stale_days).range(7..=365))
+                .help("Inactivos días");
         });
         ui.add_space(6.0);
 
@@ -2482,7 +2510,9 @@ impl StorageViewState {
                             .filter(|id| !self.orphan_selected.get(**id).copied().unwrap_or(true))
                             .count();
                         let marked = movable.len() - unmarked;
-                        if unmarked > 0 && menu_ui.button(format!("Marcar ({unmarked})")).clicked()
+                        if unmarked > 0
+                            && crate::widgets::button(menu_ui, format!("Marcar ({unmarked})"))
+                                .clicked()
                         {
                             for id in &movable {
                                 if let Some(slot) = self.orphan_selected.get_mut(*id) {
@@ -2491,7 +2521,10 @@ impl StorageViewState {
                             }
                             menu_ui.close_menu();
                         }
-                        if marked > 0 && menu_ui.button(format!("Desmarcar ({marked})")).clicked() {
+                        if marked > 0
+                            && crate::widgets::button(menu_ui, format!("Desmarcar ({marked})"))
+                                .clicked()
+                        {
                             for id in &movable {
                                 if let Some(slot) = self.orphan_selected.get_mut(*id) {
                                     *slot = false;
@@ -2500,9 +2533,11 @@ impl StorageViewState {
                             menu_ui.close_menu();
                         }
                         if !movable.is_empty()
-                            && menu_ui
-                                .button(format!("Enviar a Cuarentena ({})", movable.len()))
-                                .clicked()
+                            && crate::widgets::button(
+                                menu_ui,
+                                format!("Enviar a Cuarentena ({})", movable.len()),
+                            )
+                            .clicked()
                         {
                             to_quarantine = movable
                                 .iter()
@@ -2513,12 +2548,12 @@ impl StorageViewState {
                         return;
                     }
                     if let Some(it) = self.orphans.get(row_id) {
-                        if menu_ui.button("Ver en Explorador").clicked() {
+                        if crate::widgets::button(menu_ui, "Ver en Explorador").clicked() {
                             let _ = reveal_in_explorer(&it.path);
                             menu_ui.close_menu();
                         }
                         if it.confidence != "EN_USO"
-                            && menu_ui.button("Enviar a Cuarentena").clicked()
+                            && crate::widgets::button(menu_ui, "Enviar a Cuarentena").clicked()
                         {
                             to_quarantine = vec![it.clone()];
                             menu_ui.close_menu();
@@ -2579,10 +2614,13 @@ impl StorageViewState {
                 start_dehydrate = true;
             }
             ui.label("Min MB:");
-            ui.add(egui::DragValue::new(&mut self.onedrive_min_mb).range(1.0..=50_000.0));
+            ui.add(egui::DragValue::new(&mut self.onedrive_min_mb).range(1.0..=50_000.0))
+                .help("Tamaño mínimo MB");
             ui.label("Días sin uso:");
-            ui.add(egui::DragValue::new(&mut self.onedrive_days).range(1..=365));
-            ui.checkbox(&mut self.onedrive_protect_git, "Proteger .git / .venv");
+            ui.add(egui::DragValue::new(&mut self.onedrive_days).range(1..=365))
+                .help("Días sin uso");
+            ui.checkbox(&mut self.onedrive_protect_git, "Proteger .git / .venv")
+                .help("Proteger .git / .venv");
         });
         if start_dehydrate {
             self.spawn_dehydrate();
@@ -2627,7 +2665,9 @@ impl StorageViewState {
                         .filter(|id| !self.onedrive_selected.get(**id).copied().unwrap_or(true))
                         .count();
                     let marked = sel.len() - unmarked;
-                    if unmarked > 0 && menu_ui.button(format!("Marcar ({unmarked})")).clicked() {
+                    if unmarked > 0
+                        && crate::widgets::button(menu_ui, format!("Marcar ({unmarked})")).clicked()
+                    {
                         for id in sel {
                             if let Some(slot) = self.onedrive_selected.get_mut(*id) {
                                 *slot = true;
@@ -2635,7 +2675,10 @@ impl StorageViewState {
                         }
                         menu_ui.close_menu();
                     }
-                    if marked > 0 && menu_ui.button(format!("Desmarcar ({marked})")).clicked() {
+                    if marked > 0
+                        && crate::widgets::button(menu_ui, format!("Desmarcar ({marked})"))
+                            .clicked()
+                    {
                         for id in sel {
                             if let Some(slot) = self.onedrive_selected.get_mut(*id) {
                                 *slot = false;
@@ -2643,8 +2686,7 @@ impl StorageViewState {
                         }
                         menu_ui.close_menu();
                     }
-                    if menu_ui
-                        .button(format!("Copiar rutas ({})", sel.len()))
+                    if crate::widgets::button(menu_ui, format!("Copiar rutas ({})", sel.len()))
                         .clicked()
                     {
                         let txt: Vec<String> = sel
@@ -2658,7 +2700,7 @@ impl StorageViewState {
                     return;
                 }
                 if let Some(it) = self.onedrive_items.get(row_id) {
-                    if menu_ui.button("Ver en Explorador").clicked() {
+                    if crate::widgets::button(menu_ui, "Ver en Explorador").clicked() {
                         let _ = reveal_in_explorer(&it.local_path);
                         menu_ui.close_menu();
                     }
@@ -2801,9 +2843,11 @@ impl StorageViewState {
                 "Bóveda de Cuarentena vacía.",
                 |menu_ui, row_id, sel: &[usize]| {
                     if sel.len() > 1 {
-                        if menu_ui
-                            .button(format!("Restaurar seleccionados ({})", sel.len()))
-                            .clicked()
+                        if crate::widgets::button(
+                            menu_ui,
+                            format!("Restaurar seleccionados ({})", sel.len()),
+                        )
+                        .clicked()
                         {
                             restore_ids = sel
                                 .iter()
@@ -2812,9 +2856,11 @@ impl StorageViewState {
                                 .collect();
                             menu_ui.close_menu();
                         }
-                        if menu_ui
-                            .button(format!("Eliminar definitivamente ({})...", sel.len()))
-                            .clicked()
+                        if crate::widgets::button(
+                            menu_ui,
+                            format!("Eliminar definitivamente ({})...", sel.len()),
+                        )
+                        .clicked()
                         {
                             delete_recs = sel
                                 .iter()
@@ -2825,11 +2871,12 @@ impl StorageViewState {
                         return;
                     }
                     if let Some(rec) = self.quarantine_items.get(row_id).cloned() {
-                        if menu_ui.button("Restaurar al origen").clicked() {
+                        if crate::widgets::button(menu_ui, "Restaurar al origen").clicked() {
                             restore_ids = vec![rec.item_id.clone()];
                             menu_ui.close_menu();
                         }
-                        if menu_ui.button("Eliminar definitivamente...").clicked() {
+                        if crate::widgets::button(menu_ui, "Eliminar definitivamente...").clicked()
+                        {
                             delete_recs = vec![rec];
                             menu_ui.close_menu();
                         }
@@ -2936,18 +2983,22 @@ impl StorageViewState {
                 ui.label(egui::RichText::new(desc).color(pal.text_primary));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    let (fg, bg, bd) = if risky {
-                        (pal.tag_risk, pal.tag_risk_bg, pal.tag_risk_bd)
+                    let (fg, bg) = if risky {
+                        (pal.tag_risk, pal.tag_risk_bg)
                     } else {
-                        (pal.tag_warn, pal.tag_warn_bg, pal.tag_warn_bd)
+                        (pal.tag_warn, pal.tag_warn_bg)
                     };
                     if ui
                         .add(
                             egui::Button::new(egui::RichText::new(confirm_lbl).color(fg))
                                 .fill(bg)
-                                .stroke(Stroke::new(1.0_f32, bd))
                                 .rounding(Rounding::ZERO),
                         )
+                        .help(if risky {
+                            "Confirmar borrado"
+                        } else {
+                            "Mover a Cuarentena"
+                        })
                         .clicked()
                     {
                         confirmed = true;
@@ -2955,6 +3006,7 @@ impl StorageViewState {
                     }
                     if ui
                         .add(egui::Button::new("Cancelar").rounding(Rounding::ZERO))
+                        .help("Cancelar")
                         .clicked()
                     {
                         close = true;

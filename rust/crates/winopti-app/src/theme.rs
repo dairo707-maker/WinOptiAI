@@ -211,20 +211,25 @@ pub fn apply_trodai_style(ctx: &Context, p: &TrodaiPalette) {
     v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.inactive.rounding = Rounding::ZERO;
 
+    // Botones flotantes sin borde (decision del propietario, v1.0.0): en reposo transparentes y al
+    // pasar el mouse o pulsar solo se ilumina el fondo. Las casillas conservan su fondo propio.
     v.widgets.hovered.bg_fill = p.bg_hover;
     v.widgets.hovered.weak_bg_fill = p.bg_hover;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border_selected);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::TRANSPARENT);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.hovered.rounding = Rounding::ZERO;
 
     v.widgets.active.bg_fill = p.bg_active;
     v.widgets.active.weak_bg_fill = p.bg_active;
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.border_selected);
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, Color32::TRANSPARENT);
     v.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.active.rounding = Rounding::ZERO;
 
     v.selection.bg_fill = p.bg_active;
     v.selection.stroke = Stroke::new(1.0_f32, p.border_selected);
+
+    // Ayudas al pasar el mouse: una o dos frases, en un recuadro angosto que se lee de un vistazo.
+    style.spacing.tooltip_width = 320.0;
 
     ctx.set_style(style);
 }

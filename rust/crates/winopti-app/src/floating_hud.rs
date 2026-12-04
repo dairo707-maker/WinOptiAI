@@ -7,6 +7,7 @@ use egui::{
     ViewportBuilder, ViewportCommand, ViewportId,
 };
 
+use crate::help::WithHelp;
 use crate::icons::IconAtlas;
 use crate::theme::TrodaiPalette;
 
@@ -257,16 +258,16 @@ pub fn draw_floating_hud(
                     action = HudAction::RestoreMain;
                 }
                 bg_resp.context_menu(|menu_ui| {
-                    if menu_ui.button("Abrir WinOptiAI").clicked() {
+                    if crate::widgets::button(menu_ui, "Abrir WinOptiAI").clicked() {
                         action = HudAction::RestoreMain;
                         menu_ui.close_menu();
                     }
-                    if menu_ui.button("Ocultar widget (solo reloj)").clicked() {
+                    if crate::widgets::button(menu_ui, "Ocultar widget (solo reloj)").clicked() {
                         action = HudAction::HideHud;
                         menu_ui.close_menu();
                     }
                     menu_ui.separator();
-                    if menu_ui.button("Salir de WinOptiAI").clicked() {
+                    if crate::widgets::button(menu_ui, "Salir de WinOptiAI").clicked() {
                         action = HudAction::QuitApp;
                         menu_ui.close_menu();
                     }
@@ -336,14 +337,8 @@ pub fn draw_floating_hud(
                                             .color(pal.tag_risk),
                                     )
                                     .min_size(Vec2::new(18.0, 16.0))
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                                     .rounding(Rounding::ZERO);
-                                    if ui
-                                        .add(quit_btn)
-                                        .on_hover_text("Salir completamente de WinOptiAI")
-                                        .clicked()
-                                    {
+                                    if ui.add(quit_btn).help("Salir de WinOptiAI").clicked() {
                                         action = HudAction::QuitApp;
                                     }
 
@@ -353,12 +348,10 @@ pub fn draw_floating_hud(
                                             .color(pal.text_secondary),
                                     )
                                     .min_size(Vec2::new(18.0, 16.0))
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                                     .rounding(Rounding::ZERO);
                                     if ui
                                         .add(hide_btn)
-                                        .on_hover_text("Ocultar widget (sigue en el reloj)")
+                                        .help("Ocultar widget (solo reloj)")
                                         .clicked()
                                     {
                                         action = HudAction::HideHud;
@@ -371,13 +364,8 @@ pub fn draw_floating_hud(
                                     )
                                     .min_size(Vec2::new(38.0, 16.0))
                                     .fill(pal.bg_glass)
-                                    .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                                     .rounding(Rounding::ZERO);
-                                    if ui
-                                        .add(open_btn)
-                                        .on_hover_text("Restaurar ventana principal")
-                                        .clicked()
-                                    {
+                                    if ui.add(open_btn).help("Abrir WinOptiAI").clicked() {
                                         action = HudAction::RestoreMain;
                                     }
                                 },
@@ -484,9 +472,8 @@ pub fn draw_floating_hud(
                                             )
                                             .min_size(Vec2::new(42.0, 16.0))
                                             .fill(pal.bg_active)
-                                            .stroke(Stroke::new(1.0_f32, pal.border_selected))
                                             .rounding(Rounding::ZERO);
-                                            if ui.add(boost_btn).clicked() {
+                                            if ui.add(boost_btn).help("Boost").clicked() {
                                                 action = HudAction::TriggerAiBoost;
                                             }
                                         },
