@@ -19,7 +19,7 @@ Only binaries built from this repository are signed. The application is a single
 
 All signed binaries are built by the GitHub Actions workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml). It runs on GitHub-hosted `windows-latest` runners, from the public source code of this repository, without build caches. Dependencies are pinned in [`rust/Cargo.lock`](../rust/Cargo.lock) (`cargo fetch --locked`, then offline builds). The build script is [`rust/scripts/build_rust_release.ps1`](../rust/scripts/build_rust_release.ps1) and the installer script is [`packaging/installer_rust.iss`](../packaging/installer_rust.iss).
 
-The workflow only runs when it is started by hand. Every signing request must be **manually approved** by an approver before a signature is applied.
+The workflow only runs when it is started by hand. Signing requests are only submitted from the `main` branch, by a job that runs in the protected GitHub environment `firma-signpath`: it accepts deployments from `main` only, requires the maintainer's approval, and is the only place where the SignPath API token is stored. Every signing request must also be **manually approved** by an approver in SignPath before a signature is applied.
 
 ## Team roles
 
@@ -27,7 +27,7 @@ The workflow only runs when it is started by hand. Every signing request must be
 |---|---|---|
 | Authors / committers | [Dairo (@dairo707-maker)](https://github.com/dairo707-maker) | Trusted to change the source code without additional review. |
 | Reviewers | [Dairo (@dairo707-maker)](https://github.com/dairo707-maker) | Review every contribution from people outside the team (pull requests), including build scripts and CI configuration. |
-| Approvers | [Dairo (@dairo707-maker)](https://github.com/dairo707-maker) | Approve each signing request in SignPath after checking that it comes from the expected commit and workflow. |
+| Approvers | [Dairo (@dairo707-maker)](https://github.com/dairo707-maker) | Approve the `firma-signpath` environment in GitHub and each signing request in SignPath, after checking that it comes from the `main` branch, the expected commit and the release workflow. |
 
 All team members use multi-factor authentication for GitHub and SignPath.
 

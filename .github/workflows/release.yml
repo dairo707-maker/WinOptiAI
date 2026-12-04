@@ -8,6 +8,11 @@
 #   dependencias exactas de rust/Cargo.lock.
 # - La firma queda apagada hasta que SignPath apruebe el proyecto. Para activarla ver
 #   docs/FIRMA_DE_CODIGO.md (variables SIGNPATH_* y secreto SIGNPATH_API_TOKEN).
+# - Solo se firma desde main. workflow_dispatch se puede lanzar desde cualquier rama, asi que
+#   SIGN_ENABLED exige github.ref == refs/heads/main, y el job corre en el entorno protegido
+#   firma-signpath: el secreto SIGNPATH_API_TOKEN vive solo ahi, el entorno acepta solo la rama
+#   main y pide la aprobacion del propietario. Ademas, en SignPath cada solicitud se aprueba a
+#   mano. Para compilar sin firma desde otra rama esta build-release.yml.
 #
 # Orden (la firma va por dentro y luego por fuera):
 #   1. formato, clippy y pruebas
@@ -39,8 +44,11 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 150
+    # Entorno protegido (ver docs/FIRMA_DE_CODIGO.md, paso 10): solo rama main, aprobacion del
+    # propietario y el secreto SIGNPATH_API_TOKEN guardado en el entorno, no en el repositorio.
+    environment: firma-signpath
     env:
-      SIGN_ENABLED: ${{ inputs.sign && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      SIGN_ENABLED: ${{ inputs.sign && github.ref == 'refs/heads/main' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
     defaults:
       run:
         shell: pwsh
@@ -66,6 +74,10 @@ jobs:
       - name: Avisar si se pidio firma sin configuracion
         if: inputs.sign && vars.SIGNPATH_ORGANIZATION_ID == ''
         run: Write-Host "::warning::Se pidio firmar pero falta la variable SIGNPATH_ORGANIZATION_ID; los binarios saldran SIN firma."
+
+      - name: Avisar si se pidio firma fuera de main
+        if: inputs.sign && github.ref != 'refs/heads/main'
+        run: Write-Host "::warning::Solo se firma desde la rama main; esta ejecucion sale SIN firma."
 
       # Misma version de Rust que en el equipo del propietario (ver build-release.yml).
       - name: Preparar Rust 1.100.1 con rustfmt y clippy

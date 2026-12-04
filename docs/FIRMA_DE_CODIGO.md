@@ -64,20 +64,22 @@ Nadie puede hacer estos pasos por ti: son cuentas, verificaciones y aceptación 
    - Dos **Artifact configurations**: `apps`, con el contenido de [`packaging/signpath/apps.xml`](../packaging/signpath/apps.xml), y `setup`, con [`packaging/signpath/setup.xml`](../packaging/signpath/setup.xml).
    - **Signing policy** de release, que usa el certificado de la fundación, con aprobación manual y tú como aprobador. El slug lo define SignPath, por ejemplo `release-signing`.
    - Un **usuario de CI** (*CI user*) con permiso de *submitter* en esa política. Genera su **API token** y cópialo: solo se muestra una vez.
-10. En GitHub, en *Settings*, entra a *Secrets and variables* y luego a *Actions*:
-    - En **Secrets**, crea `SIGNPATH_API_TOKEN` con el token del paso anterior.
-    - En **Variables**, crea:
+10. En GitHub, en *Settings*, entra a *Environments* y crea el entorno **`firma-signpath`** (el workflow lo usa con ese nombre exacto; si ya corriste el workflow, GitHub lo creó vacío y solo tienes que configurarlo):
+    - En **Deployment branches and tags**, elige *Selected branches and tags* y agrega solo `main`. Así ninguna otra rama puede usar el token, aunque alguien lance el workflow desde ella.
+    - Activa **Required reviewers** y ponte a ti. Cada ejecución del workflow espera tu aprobación antes de empezar.
+    - En **Environment secrets**, crea `SIGNPATH_API_TOKEN` con el token del paso anterior. Va en el entorno y **no** en los secretos del repositorio: así solo lo recibe el job de firma que corre desde `main`.
+11. En *Settings*, entra a *Secrets and variables* y luego a *Actions*. En **Variables**, crea:
 
-      | Variable | Valor |
-      |---|---|
-      | `SIGNPATH_ORGANIZATION_ID` | ID de la organización (está en la URL o en la configuración de SignPath) |
-      | `SIGNPATH_PROJECT_SLUG` | `winoptiai` (o el que te asignen) |
-      | `SIGNPATH_SIGNING_POLICY_SLUG` | slug de la política de release |
-      | `SIGNPATH_ARTIFACT_CONFIG_APPS` | `apps` |
-      | `SIGNPATH_ARTIFACT_CONFIG_SETUP` | `setup` |
+    | Variable | Valor |
+    |---|---|
+    | `SIGNPATH_ORGANIZATION_ID` | ID de la organización (está en la URL o en la configuración de SignPath) |
+    | `SIGNPATH_PROJECT_SLUG` | `winoptiai` (o el que te asignen) |
+    | `SIGNPATH_SIGNING_POLICY_SLUG` | slug de la política de release |
+    | `SIGNPATH_ARTIFACT_CONFIG_APPS` | `apps` |
+    | `SIGNPATH_ARTIFACT_CONFIG_SETUP` | `setup` |
 
     El token es secreto. Los IDs y slugs no lo son, por eso van como variables.
-11. **Agrega al README y a las notas de cada release** la frase exigida (está lista en la política, sección «After approval»): *"Free code signing provided by SignPath.io, certificate by SignPath Foundation"*, con enlaces a <https://about.signpath.io> y <https://signpath.org>. No la publiques antes de la aprobación: sería falsa.
+12. **Agrega al README y a las notas de cada release** la frase exigida (está lista en la política, sección «After approval»): *"Free code signing provided by SignPath.io, certificate by SignPath Foundation"*, con enlaces a <https://about.signpath.io> y <https://signpath.org>. No la publiques antes de la aprobación: sería falsa.
 
 ## 4. Cómo funciona el workflow `release.yml`
 
@@ -93,13 +95,14 @@ Se ejecuta **solo a mano**, con `workflow_dispatch`. **No publica releases**: de
 
 - La versión sale de `[workspace.package]` en `rust/Cargo.toml`. SignPath recibe la versión de cuatro partes (por ejemplo `1.0.0.0`), que es la que llevan el exe y el instalador en sus propiedades.
 - Si marcas `sign` pero faltan las variables, el workflow avisa y compila sin firma.
+- Solo se firma desde `main`. Si lo lanzas desde otra rama con `sign` marcado, avisa y compila sin firma; con el entorno `firma-signpath` configurado (paso 10), desde otra rama ni siquiera arranca. Para compilar sin firma desde otra rama está el workflow `build-release.yml`.
 - Cada paso de firma comprueba con `Get-AuthenticodeSignature` que el archivo quedó firmado; si no, falla.
 - El resumen del workflow muestra el estado de firma y el tamaño de cada archivo.
 
 ## 5. Cada vez que publiques una versión firmada
 
 1. Sube la versión en `rust/Cargo.toml`, agrega su entrada al inicio de `CHANGELOG.md` (la app muestra esas notas en Novedades) y fusiona a `main`.
-2. En la pestaña *Actions* de GitHub, elige «Release (firma SignPath)», pulsa *Run workflow*, marca **sign** y ejecútalo.
+2. En la pestaña *Actions* de GitHub, elige «Release (firma SignPath)», pulsa *Run workflow*, deja la rama `main`, marca **sign** y ejecútalo. GitHub te pide aprobar el entorno `firma-signpath` (botón *Review deployments*): apruébalo para que empiece.
 3. Te llegarán **dos solicitudes** de aprobación en SignPath, una por cada firma. Ábrelas en <https://app.signpath.io> y apruébalas. El workflow espera hasta 1 hora por cada una.
 4. Descarga el artefacto `...-firmado`. En tu PC, comprueba la firma con PowerShell:
 

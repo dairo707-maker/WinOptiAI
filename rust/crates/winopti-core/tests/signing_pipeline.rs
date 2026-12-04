@@ -146,3 +146,49 @@ fn signing_policy_is_linked_and_describes_the_rust_build() {
         assert!(!GUIDE.contains(gone), "guia: {gone}");
     }
 }
+
+#[test]
+fn signing_only_from_main_in_a_protected_environment() {
+    // Revision de seguridad del 04/12/2026: workflow_dispatch se puede lanzar desde cualquier
+    // rama. La firma exige main y el job corre en el entorno protegido firma-signpath, el unico
+    // lugar donde vive el token de SignPath (solo rama main y aprobacion del propietario).
+    let sign_enabled = RELEASE_YML
+        .lines()
+        .find(|l| l.trim_start().starts_with("SIGN_ENABLED:"))
+        .expect("SIGN_ENABLED");
+    assert!(sign_enabled.contains("inputs.sign"), "{sign_enabled}");
+    assert!(
+        sign_enabled.contains("github.ref == 'refs/heads/main'"),
+        "{sign_enabled}"
+    );
+    // A nivel del job (4 espacios); lines() quita el \r de los finales CRLF.
+    assert!(RELEASE_YML
+        .lines()
+        .any(|l| l == "    environment: firma-signpath"));
+    assert!(RELEASE_YML.contains("if: inputs.sign && github.ref != 'refs/heads/main'"));
+    // El token solo se usa en los dos pasos de firma, y cada paso depende de SIGN_ENABLED.
+    assert_eq!(RELEASE_YML.matches("secrets.").count(), 2);
+    for step in RELEASE_YML.split("\n      - name: ") {
+        if step.contains("secrets.SIGNPATH_API_TOKEN") {
+            assert!(step.contains("if: env.SIGN_ENABLED == 'true'"), "{step}");
+        }
+    }
+    // Ningun dato de la rama o del evento entra tal cual a un script.
+    for risky in [
+        "${{ github.ref_name",
+        "${{ github.head_ref",
+        "${{ github.event.",
+    ] {
+        assert!(!RELEASE_YML.contains(risky), "{risky}");
+    }
+    // La guia dice como configurar el entorno y la politica lo declara.
+    for fact in [
+        "`firma-signpath`",
+        "Required reviewers",
+        "Environment secrets",
+        "Review deployments",
+    ] {
+        assert!(GUIDE.contains(fact), "guia: {fact}");
+    }
+    assert!(POLICY.contains("protected GitHub environment `firma-signpath`"));
+}
