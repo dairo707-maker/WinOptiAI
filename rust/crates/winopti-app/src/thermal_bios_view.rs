@@ -16,7 +16,7 @@ use winopti_system::thermal_controller::{
 use crate::help::WithHelp;
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
-use crate::task_queue::ViewTasks;
+use crate::task_queue::{TaskMessage, ViewTasks};
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
 use crate::treemap::format_bytes;
 use crate::widgets::{
@@ -59,6 +59,9 @@ enum ThermalSubTab {
     PerfilesAuditoria,
     DriversOpcionales,
 }
+
+/// Sus tareas no informan porcentaje: se ven con barra animada y tiempo transcurrido.
+impl TaskMessage for ThermalBgMsg {}
 
 enum ThermalBgMsg {
     PowerStatus(ActivePowerStatus),

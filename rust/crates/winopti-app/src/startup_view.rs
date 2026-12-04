@@ -10,7 +10,7 @@ use winopti_core::sre_policy::SREPolicyEngine;
 
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
-use crate::task_queue::ViewTasks;
+use crate::task_queue::{Progress, TaskMessage, ViewTasks};
 use crate::theme::{TagTone, TrodaiPalette};
 use crate::widgets::{
     draw_guide_strip, draw_summary_bar, draw_view_header, trodai_button, ActionRole,
@@ -25,8 +25,21 @@ enum StartupFilter {
     OnlyEnabled,
 }
 
+impl TaskMessage for StartupBgMsg {
+    fn progress(&self) -> Option<Progress> {
+        match self {
+            StartupBgMsg::Progress(pct, text) => Some(Progress {
+                pct: *pct,
+                detail: text.clone(),
+            }),
+            _ => None,
+        }
+    }
+}
+
 enum StartupBgMsg {
-    Progress(String),
+    /// Etapa en palabras y el porcentaje solo si es real (entradas hechas de un lote).
+    Progress(Option<u8>, String),
     Scanned {
         items: Vec<StartupItem>,
         boot: BootSummary,
@@ -105,7 +118,7 @@ impl StartupViewState {
     pub fn poll_bg(&mut self) {
         for msg in self.tasks.drain() {
             match msg {
-                StartupBgMsg::Progress(txt) => {
+                StartupBgMsg::Progress(_, txt) => {
                     self.status_banner = txt;
                 }
                 StartupBgMsg::Scanned { items, boot } => {
@@ -151,7 +164,7 @@ impl StartupViewState {
             move |tx| {
                 let boot = read_last_boot_summary();
                 let items = scan_startup_items(|_, msg| {
-                    let _ = tx.send(StartupBgMsg::Progress(msg.to_string()));
+                    let _ = tx.send(StartupBgMsg::Progress(None, msg.to_string()));
                 });
                 let _ = tx.send(StartupBgMsg::Scanned { items, boot });
             },
@@ -180,11 +193,10 @@ impl StartupViewState {
                             Ok(eng) => {
                                 let bmgr = PreOpBackupManager::new(None).ok();
                                 for (i, it) in items.iter_mut().enumerate() {
-                                    let _ = tx.send(StartupBgMsg::Progress(format!(
-                                        "{verb} {} ({}/{total})...",
-                                        it.name,
-                                        i + 1
-                                    )));
+                                    let _ = tx.send(StartupBgMsg::Progress(
+                                        Some((i * 100 / total) as u8),
+                                        format!("{verb} {} ({}/{total})...", it.name, i + 1),
+                                    ));
                                     let (ok, _) =
                                         set_startup_item_enabled(it, enable, &eng, bmgr.as_ref());
                                     if ok {
@@ -203,9 +215,10 @@ impl StartupViewState {
                                 );
                             }
                             Err(e) => {
-                                let _ = tx.send(StartupBgMsg::Progress(format!(
-                                    "Error SREPolicyEngine: {e}"
-                                )));
+                                let _ = tx.send(StartupBgMsg::Progress(
+                                    None,
+                                    format!("No se pudo abrir la configuración de la app: {e}"),
+                                ));
                             }
                         }
                         let summary = if enable {

@@ -48,6 +48,26 @@ pub struct TaskInfo {
     pub secs: u64,
     /// La tarea en marcha admite cancelacion.
     pub cancellable: bool,
+    /// Porcentaje real que informo la tarea en marcha (`None`: sin dato; se ve una barra animada).
+    pub pct: Option<u8>,
+    /// Ultima etapa que informo ("Inspeccionando Documentos...").
+    pub detail: String,
+}
+
+/// Avance que informa una tarea: el porcentaje solo si es real (nunca uno calculado por el
+/// tiempo que lleva) y la etapa en palabras.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub pct: Option<u8>,
+    pub detail: String,
+}
+
+/// Mensajes de una vista que pueden traer el avance de su tarea, para el Centro de avisos y la
+/// barra superior. Por defecto un mensaje no trae avance.
+pub trait TaskMessage {
+    fn progress(&self) -> Option<Progress> {
+        None
+    }
 }
 
 struct Queued {
@@ -63,6 +83,7 @@ struct Running {
     spec: TaskSpec,
     since: Instant,
     ctrl: Option<TaskControl>,
+    progress: Progress,
 }
 
 #[derive(Default)]
@@ -146,6 +167,7 @@ impl TaskHub {
                 spec: q.spec,
                 since: Instant::now(),
                 ctrl: q.ctrl,
+                progress: Progress::default(),
             });
             out.push((q.id, q.job));
         }
@@ -229,6 +251,16 @@ impl TaskHub {
             .map(|p| p + 1)
     }
 
+    /// Guarda el ultimo avance de una tarea en marcha (si ya termino, no hace nada).
+    pub fn set_progress(&self, id: u64, progress: Progress) {
+        if let Some(r) = self.lock().running.iter_mut().find(|r| r.id == id) {
+            r.progress = Progress {
+                pct: progress.pct.map(|p| p.min(100)),
+                detail: progress.detail,
+            };
+        }
+    }
+
     /// Tareas en marcha (primero) y en cola (en orden).
     pub fn snapshot(&self) -> Vec<TaskInfo> {
         let st = self.lock();
@@ -239,6 +271,8 @@ impl TaskHub {
             running: true,
             secs: r.since.elapsed().as_secs(),
             cancellable: r.ctrl.is_some(),
+            pct: r.progress.pct,
+            detail: r.progress.detail.clone(),
         });
         let queued = st.queue.iter().map(|q| TaskInfo {
             id: q.id,
@@ -247,6 +281,8 @@ impl TaskHub {
             running: false,
             secs: q.since.elapsed().as_secs(),
             cancellable: true,
+            pct: None,
+            detail: String::new(),
         });
         running.chain(queued).collect()
     }
@@ -282,12 +318,17 @@ pub fn format_elapsed(secs: u64) -> String {
     }
 }
 
-/// Texto corto para la barra superior: la primera tarea y cuantas mas hay.
+/// Texto corto para la barra superior: la primera tarea (con su porcentaje real, si lo hay) y
+/// cuantas mas hay.
 pub fn summary_label(tasks: &[TaskInfo]) -> Option<String> {
     let first = tasks.iter().find(|t| t.running).or_else(|| tasks.first())?;
     let running = tasks.iter().filter(|t| t.running).count();
     let queued = tasks.len() - running;
     let mut label = first.label.clone();
+    if let Some(p) = first.pct {
+        // "Limpiando temporales · 45 %" (sin los puntos suspensivos de la etiqueta).
+        label = format!("{} · {p} %", label.trim_end_matches("...").trim_end());
+    }
     if running > 1 {
         label.push_str(&format!(" (+{} en marcha)", running - 1));
     }
@@ -321,7 +362,7 @@ pub struct ViewTasks<M> {
     tasks: Vec<ViewTask<M>>,
 }
 
-impl<M: Send + 'static> ViewTasks<M> {
+impl<M: TaskMessage + Send + 'static> ViewTasks<M> {
     pub fn new(view: &'static str) -> Self {
         Self::with_hub(view, hub())
     }
@@ -404,15 +445,29 @@ impl<M: Send + 'static> ViewTasks<M> {
         true
     }
 
-    /// Recoge los mensajes de todas las tareas y retira las que terminaron.
+    /// Recoge los mensajes de todas las tareas, anota en la agenda el ultimo avance de cada una
+    /// (Centro de avisos y barra superior) y retira las que terminaron.
     pub fn drain(&mut self) -> Vec<M> {
+        let hub = self.hub;
         let mut out = Vec::new();
-        self.tasks.retain(|t| loop {
-            match t.rx.try_recv() {
-                Ok(msg) => out.push(msg),
-                Err(TryRecvError::Empty) => break true,
-                Err(TryRecvError::Disconnected) => break false,
+        self.tasks.retain(|t| {
+            let mut last = None;
+            let alive = loop {
+                match t.rx.try_recv() {
+                    Ok(msg) => {
+                        if let Some(p) = msg.progress() {
+                            last = Some(p);
+                        }
+                        out.push(msg);
+                    }
+                    Err(TryRecvError::Empty) => break true,
+                    Err(TryRecvError::Disconnected) => break false,
+                }
+            };
+            if let Some(p) = last {
+                hub.set_progress(t.id, p);
             }
+            alive
         });
         out
     }
@@ -497,6 +552,9 @@ mod tests {
             disk_heavy: heavy,
         }
     }
+
+    impl TaskMessage for usize {}
+    impl TaskMessage for &'static str {}
 
     #[test]
     fn scheduler_respects_limit_lanes_disk_and_order() {
@@ -611,6 +669,8 @@ mod tests {
             running,
             secs: 0,
             cancellable: true,
+            pct: None,
+            detail: String::new(),
         };
         assert_eq!(summary_label(&[]), None);
         assert_eq!(summary_label(&[info(1, true)]).as_deref(), Some("tarea 1"));
@@ -618,6 +678,60 @@ mod tests {
             summary_label(&[info(1, true), info(2, true), info(3, false)]).as_deref(),
             Some("tarea 1 (+1 en marcha) | 1 en cola")
         );
+        // Con porcentaje real se agrega al final, sin los puntos suspensivos.
+        let mut with_pct = info(1, true);
+        with_pct.label = "Limpiando temporales...".to_string();
+        with_pct.pct = Some(45);
+        assert_eq!(
+            summary_label(&[with_pct]).as_deref(),
+            Some("Limpiando temporales · 45 %")
+        );
+    }
+
+    /// Mensaje de prueba que trae avance.
+    struct Step(Option<u8>, &'static str);
+
+    impl TaskMessage for Step {
+        fn progress(&self) -> Option<Progress> {
+            Some(Progress {
+                pct: self.0,
+                detail: self.1.to_string(),
+            })
+        }
+    }
+
+    #[test]
+    fn running_task_shows_its_latest_real_progress() {
+        let hub = test_hub();
+        let (sent_tx, sent_rx) = channel::<()>();
+        let (go_tx, go_rx) = channel::<()>();
+        let mut tasks: ViewTasks<Step> = ViewTasks::with_hub("prueba-avance", hub);
+        tasks.spawn("t", "Analizando...", None, false, move |tx| {
+            let _ = tx.send(Step(None, "Preparando"));
+            let _ = tx.send(Step(Some(45), "Revisando Documentos"));
+            let _ = sent_tx.send(());
+            let _ = go_rx.recv_timeout(Duration::from_secs(10));
+        });
+        sent_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(tasks.drain().len(), 2);
+        let info = hub.snapshot().remove(0);
+        assert!(info.running);
+        assert_eq!(info.pct, Some(45));
+        assert_eq!(info.detail, "Revisando Documentos");
+        assert_eq!(
+            summary_label(std::slice::from_ref(&info)).as_deref(),
+            Some("Analizando · 45 %")
+        );
+        // Un porcentaje fuera de rango se recorta a 100.
+        hub.set_progress(
+            info.id,
+            Progress {
+                pct: Some(250),
+                detail: String::new(),
+            },
+        );
+        assert_eq!(hub.snapshot()[0].pct, Some(100));
+        let _ = go_tx.send(());
     }
 
     #[test]

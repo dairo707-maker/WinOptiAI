@@ -29,7 +29,7 @@ use crate::help::WithHelp;
 use crate::icons::{IconAtlas, IconId, IconTint};
 use crate::preview::FilePreviewState;
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
-use crate::task_queue::ViewTasks;
+use crate::task_queue::{Progress, TaskMessage, ViewTasks};
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
 use crate::treemap::{format_bytes, TreemapState};
 use crate::widgets::{
@@ -98,6 +98,18 @@ enum ConfirmAction {
         folders: usize,
         protected: usize,
     },
+}
+
+impl TaskMessage for StorageBgMsg {
+    fn progress(&self) -> Option<Progress> {
+        match self {
+            StorageBgMsg::Progress(_, p) => Some(Progress {
+                pct: Some(p.percent),
+                detail: p.message.clone(),
+            }),
+            _ => None,
+        }
+    }
 }
 
 enum StorageBgMsg {
@@ -899,7 +911,7 @@ impl StorageViewState {
                         let text = if t.running {
                             ui.spinner();
                             match p {
-                                Some(p) => format!("[{}%] {}", p.percent, p.message),
+                                Some(p) => format!("{} % | {}", p.percent, p.message),
                                 None => t.label.clone(),
                             }
                         } else {
@@ -928,20 +940,8 @@ impl StorageViewState {
                         });
                     });
                     if t.running {
-                        let frac = p
-                            .map(|p| p.percent as f32 / 100.0)
-                            .unwrap_or(0.0)
-                            .clamp(0.0, 1.0);
-                        let (bar_r, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 4.0),
-                            egui::Sense::hover(),
-                        );
-                        ui.painter().rect_filled(bar_r, 0.0, pal.bg_track);
-                        let fill_r = egui::Rect::from_min_size(
-                            bar_r.min,
-                            Vec2::new(bar_r.width() * frac, bar_r.height()),
-                        );
-                        ui.painter().rect_filled(fill_r, 0.0, pal.accent);
+                        // Porcentaje real del motor o, si aun no informa, un tramo que se mueve.
+                        crate::widgets::task_progress_bar(ui, pal, p.map(|p| p.percent));
                     }
                 }
             });

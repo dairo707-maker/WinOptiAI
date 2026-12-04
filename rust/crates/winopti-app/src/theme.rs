@@ -225,6 +225,14 @@ pub fn apply_trodai_style(ctx: &Context, p: &TrodaiPalette) {
     v.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.active.rounding = Rounding::ZERO;
 
+    // Lista desplegable o menu abierto: igual que pulsado (sin el borde gris ni las esquinas
+    // redondeadas que egui trae por defecto).
+    v.widgets.open.bg_fill = p.bg_active;
+    v.widgets.open.weak_bg_fill = p.bg_active;
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, Color32::TRANSPARENT);
+    v.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
+    v.widgets.open.rounding = Rounding::ZERO;
+
     v.selection.bg_fill = p.bg_active;
     v.selection.stroke = Stroke::new(1.0_f32, p.border_selected);
 

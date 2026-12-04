@@ -509,3 +509,106 @@ pub fn paint_clipped_label(
     };
     clipped.text(pos, align, text, font, color);
 }
+
+/// "Mostrar animaciones en Windows", leido como mucho cada 2 s (las barras se pintan cada cuadro).
+pub fn windows_animations_cached() -> bool {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> =
+        std::sync::Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    match *cache {
+        Some((at, on)) if at.elapsed() < std::time::Duration::from_secs(2) => on,
+        _ => {
+            let on = winopti_win32::windows_animations_enabled();
+            *cache = Some((std::time::Instant::now(), on));
+            on
+        }
+    }
+}
+
+/// Tramo relleno de una barra de avance de ancho `w`, como (desde, hasta) en pixeles. Con
+/// porcentaje real se llena hasta ese punto. Sin porcentaje, un tramo del 30 % recorre la barra
+/// cada 1,6 s; con las animaciones de Windows apagadas queda quieto al centro.
+pub fn progress_span(w: f32, pct: Option<u8>, time: f64, animate: bool) -> (f32, f32) {
+    let w = w.max(0.0);
+    match pct {
+        Some(p) => (0.0, w * f32::from(p.min(100)) / 100.0),
+        None => {
+            let seg = (w * 0.3).max(12.0).min(w);
+            if !animate {
+                let x = (w - seg) / 2.0;
+                return (x, x + seg);
+            }
+            let x = (time / 1.6).fract() as f32 * (w + seg) - seg;
+            (x.max(0.0), (x + seg).min(w))
+        }
+    }
+}
+
+/// Pinta una barra de avance en `rect`: pista opcional y tramo relleno (ver [`progress_span`]).
+pub fn paint_progress(
+    painter: &egui::Painter,
+    rect: Rect,
+    pct: Option<u8>,
+    time: f64,
+    track: Option<Color32>,
+    fill: Color32,
+) {
+    if let Some(track) = track {
+        painter.rect_filled(rect, Rounding::ZERO, track);
+    }
+    let (a, b) = progress_span(rect.width(), pct, time, windows_animations_cached());
+    if b > a {
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(rect.left() + a, rect.top()),
+                Pos2::new(rect.left() + b, rect.bottom()),
+            ),
+            Rounding::ZERO,
+            fill,
+        );
+    }
+}
+
+/// Barra de avance de 4 px a todo el ancho disponible (Centro de avisos y listas de tareas).
+pub fn task_progress_bar(ui: &mut Ui, pal: &TrodaiPalette, pct: Option<u8>) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
+    let time = ui.input(|i| i.time);
+    paint_progress(
+        ui.painter(),
+        rect,
+        pct,
+        time,
+        Some(pal.bg_track),
+        pal.accent,
+    );
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_bar_fills_to_the_real_percent() {
+        assert_eq!(progress_span(200.0, Some(45), 0.0, true), (0.0, 90.0));
+        assert_eq!(progress_span(200.0, Some(0), 3.0, true), (0.0, 0.0));
+        // Un dato fuera de rango nunca se sale de la barra.
+        assert_eq!(progress_span(200.0, Some(250), 0.0, true), (0.0, 200.0));
+    }
+
+    #[test]
+    fn progress_bar_without_percent_moves_or_stays_centered() {
+        // Sin animaciones: tramo quieto y centrado, igual en cualquier momento.
+        let still = progress_span(200.0, None, 0.3, false);
+        assert_eq!(still, (70.0, 130.0));
+        assert_eq!(progress_span(200.0, None, 1.1, false), still);
+        // Con animaciones: el tramo avanza con el tiempo y nunca se sale de la barra.
+        let a = progress_span(200.0, None, 0.4, true);
+        let b = progress_span(200.0, None, 0.8, true);
+        assert!(b.0 > a.0, "{a:?} {b:?}");
+        for i in 0..40 {
+            let (x0, x1) = progress_span(200.0, None, f64::from(i) * 0.1, true);
+            assert!((0.0..=200.0).contains(&x0) && (0.0..=200.0).contains(&x1) && x0 <= x1);
+        }
+    }
+}

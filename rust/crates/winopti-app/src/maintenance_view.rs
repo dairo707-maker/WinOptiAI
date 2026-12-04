@@ -17,7 +17,7 @@ use winopti_win32::reveal_in_explorer;
 use crate::help::WithHelp;
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
-use crate::task_queue::ViewTasks;
+use crate::task_queue::{TaskMessage, ViewTasks};
 use crate::theme::{TagTone, TrodaiPalette};
 use crate::treemap::format_bytes;
 use crate::widgets::{
@@ -43,6 +43,9 @@ enum MaintSubTab {
     EspacioWindows,
     RespaldosReg,
 }
+
+/// Sus tareas no informan porcentaje: se ven con barra animada y tiempo transcurrido.
+impl TaskMessage for MaintBgMsg {}
 
 enum MaintBgMsg {
     DrivesLoaded {

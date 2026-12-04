@@ -15,7 +15,7 @@ use winopti_win32::purge_standby_memory_list;
 use crate::help::WithHelp;
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
-use crate::task_queue::ViewTasks;
+use crate::task_queue::{TaskMessage, ViewTasks};
 use crate::theme::{TagTone, TrodaiPalette};
 use crate::widgets::{
     draw_guide_strip, draw_summary_bar, draw_view_header, trodai_button, ActionRole,
@@ -35,6 +35,9 @@ enum ConfirmCloseTarget {
 
 /// EcoQoS y compactacion de memoria: un AI Boost a la vez.
 const MEMORY_LANE: Option<&str> = Some("memoria");
+
+/// Sus tareas no informan porcentaje: se ven con barra animada y tiempo transcurrido.
+impl TaskMessage for ProcBgMsg {}
 
 enum ProcBgMsg {
     AiBoostDone(String),

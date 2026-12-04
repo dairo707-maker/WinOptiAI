@@ -1304,6 +1304,24 @@ impl eframe::App for WinOptiRustApp {
                     Stroke::new(1.0_f32, pal.border_hairline),
                 );
                 let active_task = self.current_task_summary();
+                // Avance de la primera tarea en marcha: linea fina al pie de la barra superior,
+                // llena hasta el porcentaje real o con un tramo que se mueve si no hay dato.
+                if let Some(first) = task_queue::hub().snapshot().into_iter().find(|t| t.running) {
+                    let full = tb_rect.expand2(Vec2::new(pad_x, 6.0));
+                    let line = egui::Rect::from_min_max(
+                        Pos2::new(full.left(), full.bottom() - 2.0),
+                        full.right_bottom(),
+                    );
+                    let time = ui.input(|i| i.time);
+                    crate::widgets::paint_progress(
+                        ui.painter(),
+                        line,
+                        first.pct,
+                        time,
+                        None,
+                        pal.accent,
+                    );
+                }
                 ui.horizontal_centered(|ui| {
                     let pill_lbl = active_task
                         .as_deref()

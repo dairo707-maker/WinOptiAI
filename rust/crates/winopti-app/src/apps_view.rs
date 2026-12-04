@@ -22,7 +22,7 @@ use winopti_win32::{extract_file_icon_rgba, open_uri_or_tool, reveal_in_explorer
 use crate::help::WithHelp;
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
-use crate::task_queue::ViewTasks;
+use crate::task_queue::{Progress, TaskMessage, ViewTasks};
 use crate::theme::{TagTone, TrodaiPalette};
 use crate::treemap::format_bytes;
 use crate::widgets::{
@@ -37,8 +37,32 @@ enum AppsFilter {
     Protected,
 }
 
+impl TaskMessage for AppsBgMsg {
+    fn progress(&self) -> Option<Progress> {
+        match self {
+            AppsBgMsg::Progress(pct, text) => Some(Progress {
+                pct: *pct,
+                detail: text.clone(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Porcentaje real de un lote de actualizaciones: apps terminadas sobre el total, leido del
+/// prefijo "(k/n)" que pone `upgrade_apps_winget`. winget no informa el avance de cada
+/// instalacion, asi que una sola app va sin porcentaje (barra animada).
+fn batch_done_pct(msg: &str) -> Option<u8> {
+    let inner = msg.strip_prefix('(')?.split(')').next()?;
+    let (k, n) = inner.split_once('/')?;
+    let k: usize = k.trim().parse().ok()?;
+    let n: usize = n.trim().parse().ok()?;
+    (n >= 2 && (1..=n).contains(&k)).then(|| ((k - 1) * 100 / n) as u8)
+}
+
 enum AppsBgMsg {
-    Progress(String),
+    /// Etapa en palabras y el porcentaje solo si es real (nunca el calculado por tiempo).
+    Progress(Option<u8>, String),
     InventoryLoaded(Vec<InstalledApp>),
     UpdatesChecked {
         apps: Vec<InstalledApp>,
@@ -226,7 +250,7 @@ impl AppsViewState {
         let mut spawn_icons = false;
         for msg in self.tasks.drain() {
             match msg {
-                AppsBgMsg::Progress(txt) => {
+                AppsBgMsg::Progress(_, txt) => {
                     self.status_banner = txt;
                 }
                 AppsBgMsg::InventoryLoaded(list) => {
@@ -405,11 +429,12 @@ impl AppsViewState {
         self.tasks
             .spawn("inventario", title, WINGET_LANE, false, move |tx| {
                 let mut apps = list_installed_apps(|_, msg| {
-                    let _ = tx.send(AppsBgMsg::Progress(msg.to_string()));
+                    let _ = tx.send(AppsBgMsg::Progress(None, msg.to_string()));
                 });
                 if check_updates {
                     let _ = tx.send(AppsBgMsg::Progress(
-                        "Consultando catalogo winget upgrade...".to_string(),
+                        None,
+                        "Consultando el catálogo de winget...".to_string(),
                     ));
                     let (_, msg) = check_app_updates_winget(&mut apps);
                     let _ = tx.send(AppsBgMsg::UpdatesChecked {
@@ -451,7 +476,7 @@ impl AppsViewState {
         let label = format!("Actualizando {}...", app.name);
         self.tasks.spawn(key, label, WINGET_LANE, false, move |tx| {
             let (ok, msg) = upgrade_app_winget(&mut app, None, |_, line| {
-                let _ = tx.send(AppsBgMsg::Progress(line.to_string()));
+                let _ = tx.send(AppsBgMsg::Progress(None, line.to_string()));
             });
             if ok {
                 if let Ok(eng) = SREPolicyEngine::new(None) {
@@ -554,7 +579,7 @@ impl AppsViewState {
             ctrl.clone(),
             move |ctrl, tx| {
                 let results = upgrade_apps_winget(&mut candidates, Some(&ctrl), |_, msg| {
-                    let _ = tx.send(AppsBgMsg::Progress(msg.to_string()));
+                    let _ = tx.send(AppsBgMsg::Progress(batch_done_pct(msg), msg.to_string()));
                 });
                 let ok_n = results.iter().filter(|r| r.1).count();
                 let summary = format!(
@@ -1572,6 +1597,16 @@ mod tests {
             }
             _ => panic!("se esperaba la confirmacion"),
         }
+    }
+
+    #[test]
+    fn batch_progress_counts_finished_apps_only() {
+        assert_eq!(batch_done_pct("(1/4) Actualizando Chrome..."), Some(0));
+        assert_eq!(batch_done_pct("(3/4) Zoom: descargando (1:05)"), Some(50));
+        // Una sola app: winget no da avance real, va con barra animada.
+        assert_eq!(batch_done_pct("(1/1) Actualizando Git..."), None);
+        assert_eq!(batch_done_pct("2/4 actualizadas"), None);
+        assert_eq!(batch_done_pct("(9/4) fuera de rango"), None);
     }
 
     #[test]

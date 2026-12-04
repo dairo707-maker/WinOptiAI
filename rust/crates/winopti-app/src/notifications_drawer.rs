@@ -112,8 +112,14 @@ impl NotificationsDrawerState {
                     ui.add_space(2.0);
                     let mut queue_pos = 0usize;
                     for t in &tasks {
+                        // En marcha: porcentaje real (si la tarea lo informa), vista y tiempo.
                         let detail = if t.running {
-                            format!("{} | {}", t.view, format_elapsed(t.secs))
+                            match t.pct {
+                                Some(p) => {
+                                    format!("{p} % | {} | {}", t.view, format_elapsed(t.secs))
+                                }
+                                None => format!("{} | {}", t.view, format_elapsed(t.secs)),
+                            }
                         } else {
                             queue_pos += 1;
                             format!("{} | puesto {queue_pos} en la cola", t.view)
@@ -137,6 +143,21 @@ impl NotificationsDrawerState {
                                             .color(pal.text_primary),
                                     );
                                 });
+                                if t.running {
+                                    // Porcentaje real o, sin dato, un tramo que se mueve.
+                                    ui.add_space(3.0);
+                                    crate::widgets::task_progress_bar(ui, pal, t.pct);
+                                    if !t.detail.is_empty() && t.detail != t.label {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&t.detail)
+                                                    .size(10.5)
+                                                    .color(pal.text_secondary),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                }
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         egui::RichText::new(&detail)

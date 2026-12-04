@@ -9,7 +9,7 @@ use winopti_core::i18n::{tr, Lang};
 
 use crate::help::WithHelp;
 use crate::quick_check::{run_new_pc_quick_check, CheckStatus, QuickCheckItem, QuickCheckReport};
-use crate::task_queue::ViewTasks;
+use crate::task_queue::{Progress, TaskMessage, ViewTasks};
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
 use crate::thermal_bios_view::HARDWARE_AUDIT_LANE;
 use crate::widgets::RaiseRequest;
@@ -118,6 +118,18 @@ const FOOTER_H: f32 = 64.0;
 enum TourMsg {
     Progress(u8, String),
     Done(Box<QuickCheckReport>),
+}
+
+impl TaskMessage for TourMsg {
+    fn progress(&self) -> Option<Progress> {
+        match self {
+            TourMsg::Progress(pct, text) => Some(Progress {
+                pct: Some(*pct),
+                detail: text.clone(),
+            }),
+            TourMsg::Done(_) => None,
+        }
+    }
 }
 
 /// Lo que paso en el Tour en este cuadro.
