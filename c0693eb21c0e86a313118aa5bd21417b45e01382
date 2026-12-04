@@ -1,0 +1,6 @@
+Verificacion (04/12/2026, Claude Code)
+- cargo test --workspace --offline -j 2: 94 aprobadas, 0 fallidas, incluida
+  disabled_startup_items_are_not_suggested_again (DESACTIVAR, luego LISTO al desactivar, luego DESACTIVAR al
+  reactivar; antivirus desactivado: REACTIVAR; orden por rango).
+- cargo clippy --workspace --all-targets --offline -- -D warnings: 0 avisos.
+- Pendiente: verlo en pantalla con los elementos reales de Inicio.
