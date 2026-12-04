@@ -1,0 +1,8 @@
+Verificacion (04/12/2026, Claude Code)
+- cargo fmt --all; cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings: 0 avisos.
+- cargo test --workspace --offline -j 2: 94 aprobadas, 0 fallidas (incluye
+  hklm_restore_only_writes_inside_the_backed_up_keys, elevated_upgrade_only_accepts_plain_winget_ids,
+  centered_origin_keeps_the_window_inside_the_work_area y la prueba de Inicio del commit siguiente).
+- El cambio chunks_exact a as_chunks (clippy chunks_exact_to_as_chunks) se probo aparte con
+  cargo test -p winopti-system (10/10).
+- Pendiente: ver en pantalla el centrado y los accesos del menu Inicio al reinstalar.
