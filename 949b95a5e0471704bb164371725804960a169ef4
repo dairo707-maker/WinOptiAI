@@ -1,0 +1,9 @@
+Verificacion (04/12/2026, Claude Code):
+- cargo test --workspace --offline -j 2 --no-fail-fast: 131 pruebas, 0 fallos (17 binarios de prueba y doc-tests).
+- cargo clippy --workspace --all-targets --offline -- -D warnings: sin advertencias.
+- cargo fmt --all -- --check: sin cambios.
+- Importaciones del exe de prueba (pe_imports.py): sin VCRUNTIME140.dll ni api-ms-win-crt-*.
+- Cambiar rustflags obliga a recompilar todo: 4 h 44 min con -j 2 y prioridad baja en este equipo.
+- La guardia antivirus (security_and_parity.rs) fallaba desde 9fc71c9 porque release_packaging.rs
+  escribia tal cual los comandos prohibidos; corregido aqui.
+- Sin push.
