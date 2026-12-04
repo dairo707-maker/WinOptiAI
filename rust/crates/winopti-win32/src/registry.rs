@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
@@ -479,6 +479,73 @@ pub fn read_reg_raw_values(hive: RegHive, subkey: &str) -> Vec<RegRawVal> {
     out
 }
 
+/// Motivos por los que Windows espera un reinicio (mismas fuentes que
+/// `has_windows_reboot_pending` de la v0.6.x). Solo lectura y sin administrador.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PendingReboot {
+    /// El servicio de componentes de Windows (CBS) instalo o quito componentes.
+    pub component_servicing: bool,
+    /// Windows Update termino de instalar actualizaciones y espera el reinicio.
+    pub windows_update: bool,
+    /// Hay archivos que Windows reemplaza o borra al reiniciar (`PendingFileRenameOperations`),
+    /// casi siempre de instalaciones o actualizaciones de programas.
+    pub file_renames: bool,
+}
+
+impl PendingReboot {
+    pub fn any(&self) -> bool {
+        self.component_servicing || self.windows_update || self.file_renames
+    }
+}
+
+const CBS_REBOOT_PENDING_KEY: &str =
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending";
+const WU_REBOOT_REQUIRED_KEY: &str =
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired";
+const SESSION_MANAGER_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager";
+
+/// La clave existe. Un "acceso denegado" tambien cuenta: el Registro solo lo responde cuando la
+/// clave existe (si no existe responde "no encontrada"), y la de CBS solo la abre el sistema.
+fn reg_key_present(hive: RegHive, subkey: &str) -> bool {
+    let subkey_w = to_wide_null(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        RegOpenKeyExW(
+            hive.as_hkey(),
+            PCWSTR(subkey_w.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if res == ERROR_SUCCESS {
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        return true;
+    }
+    res == ERROR_ACCESS_DENIED
+}
+
+/// Un `REG_MULTI_SZ` (UTF-16 LE) con algun caracter; el vacio es solo ceros.
+pub fn multi_sz_has_text(data: &[u8]) -> bool {
+    data.as_chunks::<2>().0.iter().any(|c| *c != [0, 0])
+}
+
+/// Revisa si Windows espera un reinicio, sin cambiar nada.
+pub fn pending_windows_reboot() -> PendingReboot {
+    PendingReboot {
+        component_servicing: reg_key_present(RegHive::HKLM, CBS_REBOOT_PENDING_KEY),
+        windows_update: reg_key_present(RegHive::HKLM, WU_REBOOT_REQUIRED_KEY),
+        file_renames: read_reg_raw_values(RegHive::HKLM, SESSION_MANAGER_KEY)
+            .iter()
+            .any(|v| {
+                v.name.eq_ignore_ascii_case("PendingFileRenameOperations")
+                    && multi_sz_has_text(&v.data)
+            }),
+    }
+}
+
 /// Escribe un valor `REG_BINARY` en `hive\\subkey\\value_name` (usado para StartupApproved).
 pub fn set_reg_binary_value(
     hive: RegHive,
@@ -539,6 +606,33 @@ mod tests {
         let vals = read_reg_values(RegHive::HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion");
         assert!(!vals.is_empty());
         assert!(list_reg_subkeys(RegHive::HKCU, r"SOFTWARE\WinOptiAI_NonExistent_M4").is_empty());
+    }
+
+    #[test]
+    fn pending_reboot_reads_without_admin_and_parses_multi_sz() {
+        // Lectura real: no debe fallar sin administrador (el resultado depende del equipo).
+        let pending = pending_windows_reboot();
+        assert_eq!(
+            pending.any(),
+            pending.component_servicing || pending.windows_update || pending.file_renames
+        );
+        assert!(!reg_key_present(
+            RegHive::HKLM,
+            r"SOFTWARE\WinOptiAI_NonExistent_Reboot"
+        ));
+        assert!(reg_key_present(
+            RegHive::HKLM,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion"
+        ));
+
+        assert!(!multi_sz_has_text(&[]));
+        assert!(!multi_sz_has_text(&[0, 0, 0, 0]));
+        let one: Vec<u8> = "\\??\\C:\\x.tmp\0\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(multi_sz_has_text(&one));
+        assert!(!PendingReboot::default().any());
     }
 
     #[test]

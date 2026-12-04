@@ -14,6 +14,7 @@ mod motion;
 mod notifications_drawer;
 mod preview;
 mod processes_view;
+mod quick_check;
 mod startup_view;
 mod storage_view;
 mod table;
@@ -77,6 +78,7 @@ use crate::maintenance_view::MaintenanceViewState;
 use crate::motion::{draw_polygonal_mesh, MotionPerformanceGuard};
 use crate::notifications_drawer::NotificationsDrawerState;
 use crate::processes_view::ProcessesViewState;
+use crate::quick_check::QuickCheckReport;
 use crate::startup_view::StartupViewState;
 use crate::storage_view::StorageViewState;
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
@@ -533,7 +535,6 @@ impl WinOptiRustApp {
         self.sync_tray_state();
     }
 
-    /// Guarda en la configuracion los anchos de columna que cambio la persona.
     /// Registra que la persona ya vio las Novedades de la version instalada.
     fn mark_whats_new_seen(&mut self) {
         if self.config.last_seen_version == APP_VERSION {
@@ -548,6 +549,46 @@ impl WinOptiRustApp {
         }
     }
 
+    /// Guarda lo que deja la Prueba rapida, como la v0.6.x: el umbral de RAM calibrado para este
+    /// equipo y la fecha. La anota en el historial y, si el Tour ya estaba cerrado, avisa en la
+    /// campana.
+    fn save_quick_check(&mut self, report: &QuickCheckReport, notify: bool) {
+        let outcome = report.outcome_line();
+        if let Ok(mut eng) = SREPolicyEngine::new(None) {
+            if report.threshold_gb > 0.0 {
+                eng.config.ram_threshold_gb = report.threshold_gb;
+            }
+            eng.config.last_quick_check_at = report.checked_at.clone();
+            if eng.save_config().is_ok() {
+                self.config = eng.config.clone();
+                self.sre_guard.config = eng.config.clone();
+            }
+            let _ = eng.record_audit_event(
+                "USER",
+                "QUICK_CHECK",
+                &format!("Prueba rápida del equipo: {outcome}"),
+                0.0,
+            );
+        }
+        if notify {
+            if let Ok(mut nc) = NotificationCenter::new(None, 80) {
+                let kind = if report.warning_count() > 0 {
+                    "AVISO"
+                } else {
+                    "COMPLETADO"
+                };
+                let _ = nc.add(
+                    kind,
+                    "Prueba rápida del equipo",
+                    &format!("{outcome} Para ver el detalle, abre Tour y pulsa «Prueba rápida»."),
+                    None,
+                );
+            }
+            self.notifications.reload_ro();
+        }
+    }
+
+    /// Guarda en la configuracion los anchos de columna que cambio la persona.
     fn save_column_widths(&mut self, widths: std::collections::HashMap<String, Vec<i32>>) {
         if let Ok(mut eng) = SREPolicyEngine::new(None) {
             eng.config.table_column_widths = widths;
@@ -1494,11 +1535,14 @@ impl eframe::App for WinOptiRustApp {
             }
         }
 
-        let (tour_tab, tour_done) = self.tour.ui(ctx, &pal, self.lang);
-        if let Some(t_idx) = tour_tab {
+        let tour = self.tour.ui(ctx, &pal, self.lang);
+        if let Some(t_idx) = tour.jump_tab {
             self.active_tab = NavTab::from_index(t_idx);
         }
-        if tour_done && !self.config.onboarding_completed {
+        if let Some(report) = &tour.quick_check {
+            self.save_quick_check(report, tour.finished_while_closed);
+        }
+        if tour.completed && !self.config.onboarding_completed {
             if let Ok(mut eng) = SREPolicyEngine::new(None) {
                 eng.config.onboarding_completed = true;
                 if eng.save_config().is_ok() {

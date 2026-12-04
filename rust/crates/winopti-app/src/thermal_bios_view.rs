@@ -38,6 +38,10 @@ fn tpm_label(rep: &HardwareAuditReport) -> &'static str {
 /// Cambios del plan de energia: uno a la vez y en el orden pedido.
 const POWER_LANE: Option<&str> = Some("energia");
 
+/// Auditoria de hardware (PowerShell/CIM): la de esta vista y la de la Prueba rapida del Tour
+/// nunca corren a la vez.
+pub(crate) const HARDWARE_AUDIT_LANE: Option<&str> = Some("auditoria-hardware");
+
 /// Carril de cada accion de la auditoria: las de energia van en fila con los perfiles, las de
 /// disco y servicio de Windows con las mismas acciones de Mantenimiento.
 fn action_lane(action_id: &str) -> Option<&'static str> {
@@ -266,7 +270,7 @@ impl ThermalBiosViewState {
         self.tasks.spawn(
             "auditoria",
             "Auditando SMBIOS/BIOS, S.M.A.R.T., TPM/HVCI y eventos 14d...",
-            None,
+            HARDWARE_AUDIT_LANE,
             false,
             |tx| {
                 let rep = audit_hardware_and_bios();

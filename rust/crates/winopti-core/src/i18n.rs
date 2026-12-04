@@ -170,14 +170,14 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "notif_empty") => "No pending notifications.",
         (Lang::Pt, "notif_empty") => "Nenhum aviso pendente.",
 
-        // Tour 7 pasos
+        // Tour 8 pasos (el ultimo es la Prueba rapida)
         (Lang::Es, "tour_title") => "Recorrido guiado de WinOptiAI",
         (Lang::En, "tour_title") => "WinOptiAI Guided Tour",
         (Lang::Pt, "tour_title") => "Tour guiado do WinOptiAI",
 
         (Lang::Es, "tour_next") => "Siguiente",
         (Lang::En, "tour_next") => "Next",
-        (Lang::Pt, "tour_next") => "Proximo",
+        (Lang::Pt, "tour_next") => "Próximo",
 
         (Lang::Es, "tour_prev") => "Anterior",
         (Lang::En, "tour_prev") => "Previous",
@@ -186,6 +186,18 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::Es, "tour_finish") => "Finalizar recorrido",
         (Lang::En, "tour_finish") => "Finish tour",
         (Lang::Pt, "tour_finish") => "Concluir tour",
+
+        (Lang::Es, "tour_quick_check") => "Prueba rápida",
+        (Lang::En, "tour_quick_check") => "Quick check",
+        (Lang::Pt, "tour_quick_check") => "Teste rápido",
+
+        (Lang::Es, "tour_quick_check_again") => "Repetir prueba",
+        (Lang::En, "tour_quick_check_again") => "Run again",
+        (Lang::Pt, "tour_quick_check_again") => "Repetir teste",
+
+        (Lang::Es, "tour_step") => "Paso",
+        (Lang::En, "tour_step") => "Step",
+        (Lang::Pt, "tour_step") => "Passo",
 
         (Lang::Es, "close") => "Cerrar",
         (Lang::En, "close") => "Close",
