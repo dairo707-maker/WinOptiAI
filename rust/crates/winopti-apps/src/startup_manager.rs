@@ -98,7 +98,7 @@ pub struct StartupItem {
     pub last_used_ts: f64,
     pub ram_mb: f64,
     pub publisher: String,
-    pub recommendation: String, // "MANTENER" | "PAUSAR" | "DESACTIVAR"
+    pub recommendation: String, // "DESACTIVAR" | "REACTIVAR" | "PAUSAR" | "MANTENER" | "LISTO"
     pub rec_tone: String,       // "ok" | "warn" | "risk"
     pub reason: String,
     pub protected: bool,
@@ -226,6 +226,59 @@ pub fn classify_startup_item(
         format!("Uso frecuente reciente ({ram_mb:.0} MB RAM)"),
         false,
     )
+}
+
+/// Ajusta la recomendacion al estado actual del elemento.
+///
+/// Lo que ya no arranca con Windows no se vuelve a sugerir para desactivar: queda "LISTO".
+/// Si es esencial (seguridad, hardware o nube) y alguien lo desactivo, se sugiere "REACTIVAR".
+pub fn apply_enabled_state(item: &mut StartupItem) {
+    if item.enabled {
+        return;
+    }
+    if item.protected {
+        item.recommendation = "REACTIVAR".to_string();
+        item.rec_tone = "warn".to_string();
+        item.reason =
+            "Esencial (seguridad, hardware o nube) y no arranca con Windows: conviene reactivarlo"
+                .to_string();
+    } else {
+        item.recommendation = "LISTO".to_string();
+        item.rec_tone = "ok".to_string();
+        item.reason =
+            "Ya no arranca con Windows; reactivalo solo si lo necesitas al iniciar".to_string();
+    }
+}
+
+/// Recalcula la recomendacion de un elemento con sus datos actuales (tras activarlo o
+/// desactivarlo): lo reactivado vuelve a su semaforo normal y lo desactivado queda "LISTO".
+pub fn refresh_startup_recommendation(item: &mut StartupItem, now: Option<f64>) {
+    let (rec, tone, reason, protected) = classify_startup_item(
+        &item.name,
+        &item.command,
+        item.last_used_ts,
+        item.ram_mb,
+        &item.publisher,
+        &item.scope,
+        now,
+    );
+    item.recommendation = rec.to_string();
+    item.rec_tone = tone.to_string();
+    item.reason = reason;
+    item.protected = protected;
+    apply_enabled_state(item);
+}
+
+/// Orden de la tabla: primero lo que pide una accion, al final lo que ya esta resuelto.
+pub fn recommendation_rank(recommendation: &str) -> u8 {
+    match recommendation {
+        "DESACTIVAR" => 0,
+        "REACTIVAR" => 1,
+        "PAUSAR" => 2,
+        "MANTENER" => 3,
+        "LISTO" => 4,
+        _ => 9,
+    }
 }
 
 fn approved_spec(location_kind: &str) -> Option<(RegHive, &'static str)> {
@@ -781,15 +834,12 @@ where
     progress_cb(90, "Consultando servicios automaticos de terceros...");
     items.extend(scan_third_party_services(&usage_map, &ram_map, now));
 
+    for item in &mut items {
+        apply_enabled_state(item);
+    }
     items.sort_by(|a, b| {
-        let rank = |r: &str| match r {
-            "DESACTIVAR" => 0,
-            "PAUSAR" => 1,
-            "MANTENER" => 2,
-            _ => 9,
-        };
-        rank(&a.recommendation)
-            .cmp(&rank(&b.recommendation))
+        recommendation_rank(&a.recommendation)
+            .cmp(&recommendation_rank(&b.recommendation))
             .then_with(|| (!a.enabled).cmp(&(!b.enabled)))
             .then_with(|| {
                 a.name
@@ -812,7 +862,22 @@ pub fn sc_config_start_args<'a>(service: &'a str, mode: &'a str) -> [&'a str; 4]
     ["config", service, "start=", mode]
 }
 
+/// Activa o desactiva un elemento de inicio (reversible) y actualiza su recomendacion.
 pub fn set_startup_item_enabled(
+    item: &mut StartupItem,
+    enable: bool,
+    engine: &SREPolicyEngine,
+    backup_mgr: Option<&PreOpBackupManager>,
+) -> (bool, String) {
+    let result = apply_startup_toggle(item, enable, engine, backup_mgr);
+    if result.0 {
+        // La tabla no repite la sugerencia ya aplicada: lo desactivado pasa a "LISTO".
+        refresh_startup_recommendation(item, None);
+    }
+    result
+}
+
+fn apply_startup_toggle(
     item: &mut StartupItem,
     enable: bool,
     engine: &SREPolicyEngine,

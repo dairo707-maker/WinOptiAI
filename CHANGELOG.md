@@ -35,6 +35,7 @@ WinOptiAI pasa a ser una aplicación nativa escrita en Rust: un solo ejecutable,
 - **Textos sin recortes con la ventana pequeña:** los subtítulos, la tira GUÍA, los títulos de las tarjetas de Resumen y los avisos pasan a otra línea en lugar de quedar tapados por los botones. El tamaño mínimo de la ventana vuelve a ser 980 × 650.
 - **Nunca dos versiones abiertas a la vez:** si la versión anterior (0.6) sigue abierta en la bandeja, WinOptiAI 1.0 pide cerrarla antes de abrirse. Así no repiten acciones automáticas, como los AI Boost duplicados del 16 de noviembre.
 - **La ventana se abre centrada sobre la barra de tareas:** en pantallas de 1366 × 768 la parte de abajo ya no queda escondida detrás de ella.
+- **Inicio no repite sugerencias:** lo que ya no arranca con Windows aparece como LISTO (antes seguía diciendo DESACTIVAR) y pasa al final de la lista; si algo esencial, como el antivirus, quedó desactivado, sugiere REACTIVAR. Al activar o desactivar un elemento, su sugerencia se actualiza al instante.
 - **Menú Inicio sin accesos repetidos:** el instalador quita la guía antigua (apuntaba a un archivo que ya no existe) y el segundo acceso para desinstalar; el que queda lleva su nombre en español.
 
 ### Seguridad

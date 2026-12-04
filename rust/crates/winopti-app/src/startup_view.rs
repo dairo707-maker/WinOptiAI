@@ -1,7 +1,8 @@
 //! Vista nativa M5 homologada: Inicio de Windows Inteligente con tabla semaforo y sugerencias seguras.
 
 use winopti_apps::startup_manager::{
-    read_last_boot_summary, scan_startup_items, set_startup_item_enabled, BootSummary, StartupItem,
+    read_last_boot_summary, recommendation_rank, scan_startup_items, set_startup_item_enabled,
+    BootSummary, StartupItem,
 };
 use winopti_apps::usage_telemetry::format_last_used;
 use winopti_core::safety_guard::PreOpBackupManager;
@@ -345,7 +346,7 @@ impl StartupViewState {
             "Que mejora esta vista (Inicio Inteligente de Windows)",
             &[
                 "Cruza Run/StartupApproved, Tareas programadas y Servicios de terceros con tu uso real y antivirus protegido.",
-                "Semaforo automatico: DESACTIVAR (sin uso reciente), PAUSAR (uso ocasional), MANTENER (uso diario o proteccion).",
+                "Semaforo automatico: DESACTIVAR (sin uso reciente), PAUSAR (uso ocasional), MANTENER (uso diario o proteccion), LISTO (ya no arranca con Windows) y REACTIVAR (algo esencial quedo desactivado).",
                 "Todas las desactivaciones respaldan el estado previo y pueden reactivarse en un clic.",
             ],
             &mut self.guide_expanded,
@@ -505,7 +506,8 @@ impl StartupViewState {
                 let a = &self.items[ia];
                 let b = &self.items[ib];
                 let ord = match col {
-                    0 => a.recommendation.cmp(&b.recommendation),
+                    0 => recommendation_rank(&a.recommendation)
+                        .cmp(&recommendation_rank(&b.recommendation)),
                     1 => a
                         .name
                         .to_ascii_lowercase()

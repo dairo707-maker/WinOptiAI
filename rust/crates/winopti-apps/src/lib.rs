@@ -15,9 +15,10 @@ pub use app_manager::{
     winget_package_info, winget_phase, InstalledApp, WingetPackageInfo, WingetUpgradeRow,
 };
 pub use startup_manager::{
-    classify_startup_item, classify_third_party_services, parse_schtasks_logon_csv,
-    read_last_boot_summary, scan_startup_items, set_startup_item_enabled, startup_approved_payload,
-    BootSummary, ServiceRow, StartupItem,
+    apply_enabled_state, classify_startup_item, classify_third_party_services,
+    parse_schtasks_logon_csv, read_last_boot_summary, recommendation_rank,
+    refresh_startup_recommendation, scan_startup_items, set_startup_item_enabled,
+    startup_approved_payload, BootSummary, ServiceRow, StartupItem,
 };
 pub use usage_telemetry::{
     decode_userassist_name, expand_known_folder, filetime_bytes_to_epoch, format_app_last_used,

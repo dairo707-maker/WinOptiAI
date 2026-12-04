@@ -270,3 +270,66 @@ fn elevated_upgrade_only_accepts_plain_winget_ids() {
     assert!(!ok);
     assert!(msg.contains("ID de winget"), "{msg}");
 }
+
+/// Lo que ya no arranca con Windows no se vuelve a sugerir para desactivar.
+#[test]
+fn disabled_startup_items_are_not_suggested_again() {
+    use winopti_apps::{
+        apply_enabled_state, recommendation_rank, refresh_startup_recommendation, StartupItem,
+    };
+    let now = 1_800_000_000.0;
+    let mut item = StartupItem {
+        item_id: "HKCU_RUN:JuegoLauncher".to_string(),
+        name: "JuegoLauncher".to_string(),
+        command: r"C:\Juegos\launcher.exe".to_string(),
+        location_kind: "HKCU_RUN".to_string(),
+        scope: "Usuario".to_string(),
+        entry_name: "JuegoLauncher".to_string(),
+        enabled: true,
+        last_used_ts: 0.0,
+        ram_mb: 50.0,
+        publisher: String::new(),
+        recommendation: String::new(),
+        rec_tone: String::new(),
+        reason: String::new(),
+        protected: false,
+    };
+    refresh_startup_recommendation(&mut item, Some(now));
+    assert_eq!(item.recommendation, "DESACTIVAR");
+
+    // Desactivado: queda resuelto, sin volver a sugerir lo mismo.
+    item.enabled = false;
+    refresh_startup_recommendation(&mut item, Some(now));
+    assert_eq!(item.recommendation, "LISTO");
+    assert_eq!(item.rec_tone, "ok");
+
+    // Reactivado: vuelve a su semaforo normal.
+    item.enabled = true;
+    refresh_startup_recommendation(&mut item, Some(now));
+    assert_eq!(item.recommendation, "DESACTIVAR");
+
+    // Algo esencial (antivirus) que quedo desactivado: se sugiere reactivarlo.
+    let mut av = StartupItem {
+        name: "Bitdefender Agent".to_string(),
+        command: r"C:\Program Files\Bitdefender\bdagent.exe".to_string(),
+        enabled: false,
+        ..item.clone()
+    };
+    refresh_startup_recommendation(&mut av, Some(now));
+    assert!(av.protected);
+    assert_eq!(av.recommendation, "REACTIVAR");
+    assert_eq!(av.rec_tone, "warn");
+
+    // apply_enabled_state no toca lo que sigue activo.
+    let mut active = item.clone();
+    apply_enabled_state(&mut active);
+    assert_eq!(active.recommendation, "DESACTIVAR");
+
+    // Orden: primero lo que pide accion, al final lo ya resuelto.
+    let mut recs = ["LISTO", "MANTENER", "REACTIVAR", "PAUSAR", "DESACTIVAR"];
+    recs.sort_by_key(|r| recommendation_rank(r));
+    assert_eq!(
+        recs,
+        ["DESACTIVAR", "REACTIVAR", "PAUSAR", "MANTENER", "LISTO"]
+    );
+}
