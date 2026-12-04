@@ -320,3 +320,46 @@ pub fn rasterize_svg(svg_bytes: &[u8], size_px: u32, tint_hex: Option<&str>) -> 
         pixmap.data(),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Las fuentes por defecto de egui (default_fonts) quedan fuera del exe: la app dibuja solo
+    /// con Space Grotesk y JetBrains Mono, se ahorran cerca de 1,4 MB y una de ellas (Ubuntu
+    /// Light) tiene una licencia que la OSI no aprobo, requisito de SignPath para firmar gratis.
+    /// Si falla, alguna dependencia volvio a pedir egui o eframe con sus opciones por defecto
+    /// (ver rust/Cargo.toml).
+    #[test]
+    fn egui_default_fonts_stay_out_of_the_exe() {
+        let defaults = FontDefinitions::default();
+        assert!(
+            defaults.font_data.is_empty(),
+            "fuentes por defecto de egui dentro del exe: {:?}",
+            defaults.font_data.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// Con solo las fuentes propias se dibujan los textos de la interfaz, tildes y enes
+    /// incluidas, en las dos familias.
+    #[test]
+    fn embedded_fonts_draw_spanish_text() {
+        let ctx = Context::default();
+        install_embedded_fonts(&ctx);
+        let mut widths = (0.0, 0.0);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            widths = ctx.fonts(|f| {
+                let text = |s: &str, font: FontId| {
+                    f.layout_no_wrap(s.to_string(), font, Color32::WHITE)
+                        .size()
+                        .x
+                };
+                (
+                    text("Optimización del año", FontId::proportional(14.0)),
+                    text("12,5 GB", FontId::monospace(12.0)),
+                )
+            });
+        });
+        assert!(widths.0 > 0.0 && widths.1 > 0.0, "{widths:?}");
+    }
+}
