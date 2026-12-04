@@ -1,0 +1,15 @@
+Verificacion (04/12/2026, Claude Code), en C:\Users\datg2\dev\WinOptiAI-Rust\rust:
+- cargo tree --offline -i epaint_default_fonts: "did not match any packages" (fuera del arbol).
+- cargo tree -e features: egui con accesskit, bytemuck y log; epaint con bytemuck y log; sin
+  default_fonts. glow 0.16 sigue (eframe y egui_glow); el glow que sale del Cargo.lock era el
+  de wgpu-hal, que en Windows no se compilaba.
+- 201 bibliotecas externas en el exe (cargo tree -e normal -p winopti-app -f "{p}|{l}"), todas
+  con una opcion de licencia aprobada por la OSI: MIT, Apache-2.0, Unicode-3.0, Zlib, BSD,
+  ISC, BSL-1.0 y MPL-2.0 (resvg y usvg).
+- cargo test --workspace --offline -j 2 --no-fail-fast: 133 pasaron, 0 fallaron (incluye las
+  2 nuevas de theme.rs).
+- cargo clippy --workspace --all-targets --offline -- -D warnings: sin advertencias.
+  cargo fmt --all -- --check: sin cambios.
+- Sin cambio visual: install_embedded_fonts ya armaba las fuentes desde cero (solo Space
+  Grotesk y JetBrains Mono); las de egui nunca se dibujaban.
+- El tamano del exe se mide en el release que se compila despues de este commit. Sin push.
