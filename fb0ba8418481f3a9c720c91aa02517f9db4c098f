@@ -1,0 +1,11 @@
+Verificacion (04/12/2026, Claude Code):
+- cargo test --workspace --offline -j 2 --no-fail-fast: 135 pasaron, 0 fallaron
+  (incluye winhttp_errors_say_why_and_keep_their_code).
+- cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings: limpio.
+- Prueba a mano real_request_to_github_releases_api (-- --ignored): la consulta a
+  la API de releases funciona desde los exe de prueba en debug y en release
+  (7954 bytes).
+- Hallazgo abierto: en la app instalada la misma consulta falla al instante en el
+  envio, sin conexion TCP visible; curl y los exe de prueba si conectan. Sospecha:
+  regla por aplicacion del cortafuego de Bitdefender (sin confirmar). Con este
+  cambio el aviso dira el codigo real para confirmarlo.
