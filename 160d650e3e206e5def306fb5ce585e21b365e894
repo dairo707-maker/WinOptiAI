@@ -1,0 +1,7 @@
+Verificacion (04/12/2026, Claude Code)
+- cargo fmt --all: sin cambios pendientes.
+- cargo test --workspace --offline -j 2: 115 aprobadas, 0 fallidas (nuevas: avance en la
+  agenda y en el resumen con recorte a 100, tramo de la barra con y sin porcentaje, avance
+  real de un lote de apps).
+- cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings: 0 avisos.
+- Pendiente: verlo en pantalla en la reinstalacion final (Centro de avisos y barra superior).
