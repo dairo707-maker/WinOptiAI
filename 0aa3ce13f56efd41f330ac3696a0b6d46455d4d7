@@ -1,0 +1,6 @@
+Verificacion (04/12/2026, Claude Code)
+- cargo fmt --all; cargo test --workspace --offline -j 2: 105 aprobadas, 0 fallidas (7 nuevas).
+- cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings: 0 avisos, tras pasar
+  multi_sz_has_text a as_chunks (cargo test -p winopti-win32 despues del cambio: 26/26).
+- Pendiente: verla en pantalla (Tour, paso 8) en el equipo real. Con la RAM libre bajo el umbral
+  debe salir AVISO en "Memoria y guardia SRE".
