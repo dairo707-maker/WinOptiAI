@@ -1,0 +1,9 @@
+Verificacion (04/12/2026, Claude Code)
+- cargo fmt --all: sin cambios pendientes.
+- cargo test --workspace --offline -j 2: 111 aprobadas, 0 fallidas (antes 105; nuevas:
+  ayudas por texto, cobertura de botones, cobertura de controles manuales, reglas de
+  Autolimpiar).
+- cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings: 0 avisos.
+- Revisado a mano: ningun boton recibe dos ayudas (solo "?" y la X del aviso Deshacer
+  llevan .help() sobre trodai_button, y su texto no tiene clave).
+- Pendiente: verlo en pantalla en la reinstalacion final (tooltips de 320 px).
