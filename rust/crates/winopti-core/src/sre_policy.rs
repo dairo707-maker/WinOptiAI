@@ -46,6 +46,8 @@ pub struct SREPolicyConfig {
     pub last_quick_check_at: String,
     pub auto_check_updates: bool,
     pub last_notified_version: String,
+    /// Ultima version cuyas Novedades vio la persona (se abren solas una vez tras actualizar).
+    pub last_seen_version: String,
     pub last_update_check_ts: f64,
     pub table_column_widths: HashMap<String, Vec<i32>>,
     pub daily_watch_enabled: bool,
@@ -74,6 +76,7 @@ impl Default for SREPolicyConfig {
             last_quick_check_at: String::new(),
             auto_check_updates: true,
             last_notified_version: String::new(),
+            last_seen_version: String::new(),
             last_update_check_ts: 0.0,
             table_column_widths: HashMap::new(),
             daily_watch_enabled: true,

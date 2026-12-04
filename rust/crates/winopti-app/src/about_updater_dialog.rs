@@ -3,14 +3,17 @@
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
-use egui::{Align2, FontId, Rounding, Stroke, Vec2};
+use egui::{Align2, Rounding, Stroke};
 use winopti_core::i18n::{tr, Lang};
+use winopti_core::markdown::{parse, Block};
 use winopti_core::updater::{
     check_for_updates, download_and_launch_update, ReleaseInfo, APP_VERSION, REPO_WEB_URL,
 };
 use winopti_win32::open_uri_or_tool;
 
+use crate::markdown_view::show_blocks;
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
+use crate::widgets::RaiseRequest;
 
 enum UpdaterBgMsg {
     Progress(String),
@@ -29,8 +32,14 @@ pub struct AboutUpdaterDialogState {
     pub open: bool,
     status_text: String,
     release: Option<ReleaseInfo>,
+    /// Notas de la version publicada, ya convertidas para dibujarlas con formato.
+    release_blocks: Vec<Block>,
     bg_rx: Option<Receiver<UpdaterBgMsg>>,
     should_close_app_on_install: bool,
+    /// La persona pidio ver las Novedades de la version instalada.
+    pub request_whats_new: bool,
+    /// La persona la pidio: subirla al frente aunque ya estuviera abierta y tapada.
+    raise: RaiseRequest,
 }
 
 impl Default for AboutUpdaterDialogState {
@@ -39,13 +48,22 @@ impl Default for AboutUpdaterDialogState {
             open: false,
             status_text: format!("Version instalada: v{APP_VERSION} (Motor nativo Rust)."),
             release: None,
+            release_blocks: Vec::new(),
             bg_rx: None,
             should_close_app_on_install: false,
+            request_whats_new: false,
+            raise: RaiseRequest::default(),
         }
     }
 }
 
 impl AboutUpdaterDialogState {
+    /// Abre Acerca de y la trae al frente, aunque ya estuviera abierta detras de otra ventana.
+    pub fn show(&mut self) {
+        self.open = true;
+        self.raise.request();
+    }
+
     pub fn is_busy(&self) -> bool {
         self.bg_rx.is_some()
     }
@@ -61,6 +79,11 @@ impl AboutUpdaterDialogState {
                     UpdaterBgMsg::Checked { ok, info, msg } => {
                         let _ = ok;
                         self.release = info.map(|b| *b);
+                        self.release_blocks = self
+                            .release
+                            .as_ref()
+                            .map(|r| parse(&r.notes))
+                            .unwrap_or_default();
                         self.status_text = msg;
                         done = true;
                     }
@@ -121,11 +144,18 @@ impl AboutUpdaterDialogState {
         let busy = self.is_busy();
         let mut download_req: Option<ReleaseInfo> = None;
 
+        let screen = ctx.screen_rect();
+        let window_id = egui::Id::new("about_updater_window");
+        self.raise.apply(ctx, window_id);
         egui::Window::new(tr(lang, "about_title"))
+            .id(window_id)
             .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size([520.0, 310.0])
+            .resizable(true)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(screen.center())
+            .default_width(560.0)
+            .min_width(520.0)
+            .max_size([screen.width() - 40.0, screen.height() - 40.0])
             .frame(
                 egui::Frame::window(&ctx.style())
                     .fill(pal.bg_glass_elevated)
@@ -133,6 +163,9 @@ impl AboutUpdaterDialogState {
                     .rounding(Rounding::ZERO),
             )
             .show(ctx, |ui| {
+                // egui ajusta la ventana a su contenido: sin esto se encoge a los textos cortos
+                // (ignora `min_width`) y cambia de ancho cuando llegan las notas de la version.
+                ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(format!("WinOptiAI v{APP_VERSION}"))
@@ -157,6 +190,7 @@ impl AboutUpdaterDialogState {
                     .inner_margin(10.0)
                     .rounding(Rounding::ZERO)
                     .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
                             if busy {
                                 ui.spinner();
@@ -169,21 +203,31 @@ impl AboutUpdaterDialogState {
                         });
                     });
 
-                if let Some(ref rel) = self.release {
-                    ui.add_space(6.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(120.0)
+                // Solo las notas de una version nueva: las de la instalada estan en Novedades, y las de
+                // un release mas viejo (compilacion de prueba) confundirian.
+                if self.release.as_ref().is_some_and(|r| r.update_available)
+                    && !self.release_blocks.is_empty()
+                {
+                    ui.add_space(8.0);
+                    egui::Frame::none()
+                        .fill(pal.bg_glass)
+                        .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                        .inner_margin(10.0)
+                        .rounding(Rounding::ZERO)
                         .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(&rel.notes)
-                                    .font(FontId::monospace(11.0))
-                                    .color(pal.text_secondary),
-                            );
+                            egui::ScrollArea::vertical()
+                                .id_salt("about_release_notes")
+                                .auto_shrink([false, true])
+                                .max_height((screen.height() * 0.45).clamp(160.0, 360.0))
+                                .show(ui, |ui| {
+                                    show_blocks(ui, &self.release_blocks, pal);
+                                });
                         });
                 }
 
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
+                // Fila que pasa a otra linea si no cabe: ningun boton queda recortado.
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(
                             !busy,
@@ -212,6 +256,13 @@ impl AboutUpdaterDialogState {
                         {
                             download_req = Some(rel.clone());
                         }
+                    }
+                    if ui
+                        .add(egui::Button::new(tr(lang, "whats_new_btn")).rounding(Rounding::ZERO))
+                        .on_hover_text(tr(lang, "whats_new_title"))
+                        .clicked()
+                    {
+                        self.request_whats_new = true;
                     }
                     if ui
                         .add(egui::Button::new("GitHub").rounding(Rounding::ZERO))

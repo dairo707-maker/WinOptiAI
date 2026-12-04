@@ -1,7 +1,8 @@
 //! Optimizador de procesos, AI Boost acotado (anti-Bitdefender v0.6.10), Modo Enfoque reversible y cazador MCP.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use winopti_core::safety_guard::is_protected_process_name;
@@ -21,6 +22,20 @@ pub const AI_FOREGROUND_AGENTS: &[&str] = &[
     "lm studio.exe",
     "python.exe",
     "uv.exe",
+    // v1.0.0 (decision del propietario): runtimes de agentes IA y herramientas de desarrollo.
+    // Cerrarlos corta Claude Code (node), Git Bash, Antigravity CLI (agy) o servidores locales.
+    // Los procesos huerfanos de Node/Python siguen en el Cazador de workers (ZOMBIE_AI_WORKER_NAMES).
+    "node.exe",
+    "bash.exe",
+    "sh.exe",
+    "git.exe",
+    "agy.exe",
+    "php.exe",
+    "codex.exe",
+    "gemini.exe",
+    "opencode.exe",
+    "bun.exe",
+    "deno.exe",
 ];
 
 pub const ECOQOS_ELIGIBLE_NAMES: &[&str] = &[
@@ -73,6 +88,48 @@ pub const TRIM_ELIGIBLE_NAMES: &[&str] = &[
 ];
 
 pub const TRIM_MAX_PER_RUN: usize = 12;
+
+/// v1.0.0: pausa minima entre compactaciones (EmptyWorkingSet). Bitdefender ATC marco la app el
+/// 30/11/2026 tras 3 AI Boost seguidos; dentro de esta pausa el AI Boost manual solo aplica EcoQoS.
+pub const TRIM_COOLDOWN_SECS: u64 = 120;
+
+/// Quien pide el AI Boost: solo el boton manual compacta memoria de otros programas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoostOrigin {
+    /// Boton "AI Boost" o menu de la bandeja: EcoQoS + compactacion acotada (con pausa).
+    Manual,
+    /// Alivio automatico SRE por RAM baja: solo EcoQoS, nunca compacta (regla v0.6.10).
+    Auto,
+    /// Modo Enfriar: solo EcoQoS (en Python `run_ai_boost(trim_heavy_apps=False)`).
+    Cool,
+}
+
+static LAST_TRIM_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Decide si este AI Boost puede compactar memoria segun su origen y la ultima compactacion.
+pub fn boost_allows_trim(origin: BoostOrigin, since_last_trim: Option<Duration>) -> bool {
+    match origin {
+        BoostOrigin::Manual => since_last_trim.is_none_or(|d| d.as_secs() >= TRIM_COOLDOWN_SECS),
+        BoostOrigin::Auto | BoostOrigin::Cool => false,
+    }
+}
+
+/// AI Boost segun su origen: aplica las reglas antivirus (v0.6.10) y la pausa entre compactaciones.
+pub fn run_ai_boost_for(origin: BoostOrigin) -> AiBoostReport {
+    let since = LAST_TRIM_AT
+        .lock()
+        .ok()
+        .and_then(|g| g.map(|t| t.elapsed()));
+    let allow_trim = boost_allows_trim(origin, since);
+    let mut rep = run_ai_boost(allow_trim, true, 120.0);
+    rep.trim_paused = origin == BoostOrigin::Manual && !allow_trim;
+    if rep.trimmed_processes > 0 {
+        if let Ok(mut g) = LAST_TRIM_AT.lock() {
+            *g = Some(Instant::now());
+        }
+    }
+    rep
+}
 
 pub const ZOMBIE_AI_WORKER_NAMES: &[&str] = &["node.exe", "python.exe", "uv.exe", "npx.exe"];
 
@@ -142,6 +199,8 @@ pub struct AiBoostReport {
     pub freed_mb: f64,
     pub ecoqos_applied: usize,
     pub trimmed_processes: usize,
+    /// El AI Boost manual no compacto porque la ultima compactacion fue hace menos de 2 min.
+    pub trim_paused: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -416,6 +475,7 @@ pub fn run_ai_boost(
         freed_mb,
         ecoqos_applied,
         trimmed_processes,
+        trim_paused: false,
     }
 }
 
@@ -448,6 +508,31 @@ pub fn terminate_zombie_worker(pid: u32) -> (bool, String) {
 pub struct FocusModeManager {
     pub active: bool,
     ecoqos_pids: HashSet<u32>,
+}
+
+/// PIDs con EcoQoS puesto por Modo Enfoque, visibles para el cierre de emergencia desde la bandeja
+/// (el hilo de salida no tiene acceso al estado de la vista).
+static FOCUS_ECOQOS_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// Devuelve a prioridad normal lo que Modo Enfoque puso en EcoQoS y suelta el "mantener despierto".
+/// Se llama al salir de la app aunque la ventana este oculta. Devuelve cuantos procesos restauro.
+pub fn emergency_restore_focus() -> usize {
+    let pids: Vec<u32> = FOCUS_ECOQOS_PIDS
+        .lock()
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default();
+    let restored = pids
+        .into_iter()
+        .filter(|&pid| set_process_ecoqos(pid, false))
+        .count();
+    let _ = set_focus_keep_awake(false);
+    restored
+}
+
+fn publish_focus_pids(pids: &HashSet<u32>) {
+    if let Ok(mut g) = FOCUS_ECOQOS_PIDS.lock() {
+        *g = pids.iter().copied().collect();
+    }
 }
 
 impl FocusModeManager {
@@ -486,6 +571,7 @@ impl FocusModeManager {
                 self.ecoqos_pids.insert(pid);
             }
         }
+        publish_focus_pids(&self.ecoqos_pids);
         let keep_awake = set_focus_keep_awake(true);
         self.active = true;
         FocusEnterReport {
@@ -502,6 +588,7 @@ impl FocusModeManager {
                 restored_ecoqos += 1;
             }
         }
+        publish_focus_pids(&self.ecoqos_pids);
         let _ = set_focus_keep_awake(false);
         self.active = false;
         FocusExitReport { restored_ecoqos }

@@ -1,22 +1,40 @@
-//! Escaneo seguro y respaldo previo de entradas huerfanas del Registro Windows (100 % Win32).
+//! Limpieza del Registro SOLO de entradas rotas (decision del propietario, v0.6.9).
+//!
+//! Una entrada se considera rota unicamente si apunta a un programa que NO existe en un disco
+//! interno (fijo). Nunca se tocan rutas de red o de unidades extraibles (podrian estar
+//! desconectadas), entradas de Windows Installer (MSI), componentes del sistema, ni nada fuera de
+//! estas 4 listas:
+//! 1. Desinstaladores de apps ya borradas (Uninstall: el desinstalador Y la carpeta no existen).
+//! 2. Rutas de programas (App Paths) cuyo .exe ya no existe.
+//! 3. Inicio automatico (Run) que apunta a un .exe inexistente.
+//! 4. "Abrir con" de programas borrados (`HKCU\Software\Classes\Applications\<exe>`).
+//!
+//! Antes de borrar se exporta cada clave a un .reg (`reg export`) y se puede restaurar.
 
 use std::collections::HashSet;
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use winopti_core::safety_guard::{atomic_write_text, default_app_data_dir};
 use winopti_core::sre_policy::SREPolicyEngine;
 use winopti_win32::{
-    is_local_disk_path, list_reg_subkeys, read_reg_values, run_elevated_command, RegHive,
+    cmd_shell_line, is_fixed_drive_path, list_reg_subkeys, read_reg_values, reg_entry_exists,
+    run_elevated_command_wait, ElevatedRun, RegHive,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+/// Espera maxima de la consola UAC que borra o importa claves (reg.exe tarda segundos).
+const ELEVATED_REG_WAIT: Duration = Duration::from_secs(120);
+
+/// Comandos del sistema que se resuelven por PATH: nunca son "rotos".
 const WRAPPER_EXES: &[&str] = &[
+    "rundll32.exe",
     "msiexec.exe",
     "cmd.exe",
     "powershell.exe",
@@ -26,6 +44,13 @@ const WRAPPER_EXES: &[&str] = &[
     "wscript.exe",
     "cscript.exe",
 ];
+
+/// Extensiones con las que el Registro lanza programas (mismas reglas que la v0.6.9).
+const COMMAND_EXTS: [&str; 4] = [".exe", ".com", ".bat", ".cmd"];
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrokenEntry {
@@ -75,101 +100,124 @@ fn expand_env_vars(raw: &str) -> String {
     out
 }
 
-/// Extrae la ruta real de ejecutable/icono/DLL desde una linea de comando del Registro.
+/// Ruta del ejecutable de un comando del Registro (`None` si no se puede determinar con
+/// seguridad). Mismas reglas que la v0.6.9: ruta entre comillas terminada en .exe/.com/.bat/.cmd,
+/// primer token sin comillas con esa extension (admite `app.exe,0`), o ruta sin comillas con
+/// espacios hasta el primer .exe/.com. Nunca adivina: una carpeta o una DLL devuelven `None`.
 pub fn extract_command_path(raw_value: &str) -> Option<String> {
-    let mut s = raw_value.trim();
+    let expanded = expand_env_vars(raw_value.trim());
+    let mut s = expanded.trim();
+    if let Some(stripped) = s.strip_prefix(r"\??\") {
+        s = stripped.trim_start();
+    }
     if s.is_empty() {
         return None;
     }
-    if let Some(stripped) = s.strip_prefix(r"\??\") {
-        s = stripped.trim();
-    }
-    let lower_s = s.to_ascii_lowercase();
-    if lower_s.starts_with("http://")
-        || lower_s.starts_with("https://")
-        || lower_s.starts_with("ms-settings:")
-        || lower_s.starts_with("shell:")
-        || s.starts_with('@')
-    {
-        return None;
-    }
-
-    let candidate = if let Some(rest) = s.strip_prefix('"') {
-        rest.split('"').next().unwrap_or("").trim().to_string()
+    let found = if let Some(rest) = s.strip_prefix('"') {
+        // 1) "C:\ruta con espacios\app.exe" /argumentos
+        let inner = rest[..rest.find('"')?].trim();
+        let low = inner.to_ascii_lowercase();
+        COMMAND_EXTS
+            .iter()
+            .any(|e| low.ends_with(e))
+            .then(|| inner.to_string())
     } else {
-        // Buscar la primera extension ejecutable/icono seguida de fin o delimitador
-        let exts = [".exe", ".dll", ".msc", ".cpl", ".bat", ".cmd", ".ico"];
-        let mut found = None;
-        for ext in exts {
-            if let Some(idx) = lower_s.find(ext) {
-                let end = idx + ext.len();
-                let next_ch = s.as_bytes().get(end).copied();
-                if next_ch.is_none() || matches!(next_ch, Some(b' ' | b',' | b'"' | b'/' | b'-')) {
-                    found = Some(s[..end].trim().to_string());
-                    break;
-                }
-            }
-        }
-        found.unwrap_or_else(|| {
-            s.split_whitespace()
-                .next()
-                .unwrap_or("")
-                .trim_matches('"')
-                .to_string()
-        })
-    };
-
-    // Quitar indice de icono `,0` o `,-101` al final
-    let cleaned = if let Some(comma) = candidate.rfind(',') {
-        let after = candidate[comma + 1..].trim();
-        if after
-            .trim_start_matches('-')
-            .chars()
-            .all(|c| c.is_ascii_digit())
-        {
-            candidate[..comma].trim().to_string()
-        } else {
-            candidate
-        }
-    } else {
-        candidate
-    };
-
-    let expanded = expand_env_vars(&cleaned);
-    let base_name = Path::new(&expanded)
+        first_token_command(s).or_else(|| unquoted_spaced_command(s))
+    }?;
+    let base = Path::new(&found)
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if base_name.is_empty() || WRAPPER_EXES.contains(&base_name.as_str()) {
+    if base.is_empty() || WRAPPER_EXES.contains(&base.as_str()) {
         return None;
     }
-    if base_name == "rundll32.exe" {
-        return None;
-    }
-
-    Some(expanded)
+    Some(found)
 }
 
-/// Determina si una ruta extraida apunta a un archivo local inexistente en disco fijo.
+/// Caso 2: token inicial sin espacios ni comillas que contiene `.exe/.com/.bat/.cmd` seguido de
+/// un limite de palabra (como `\b` en la expresion de Python): `C:\x\app.exe,0` da `C:\x\app.exe`.
+fn first_token_command(s: &str) -> Option<String> {
+    let end = s
+        .find(|c: char| c.is_whitespace() || c == '"')
+        .unwrap_or(s.len());
+    let token = &s[..end];
+    let low = token.to_ascii_lowercase();
+    // La expresion de Python es codiciosa: gana la ultima coincidencia valida del token.
+    let mut best: Option<usize> = None;
+    for (dot, _) in low.match_indices('.') {
+        if dot == 0 {
+            continue;
+        }
+        for ext in COMMAND_EXTS {
+            if low[dot..].starts_with(ext) {
+                let stop = dot + ext.len();
+                let boundary = token[stop..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !is_word_char(c));
+                if boundary {
+                    best = Some(stop);
+                }
+            }
+        }
+    }
+    best.map(|stop| token[..stop].to_string())
+}
+
+/// Caso 3: `C:\Program Files\App\app.exe /S`, ruta sin comillas con espacios hasta el primer
+/// `.exe` o `.com` seguido de espacio o fin.
+fn unquoted_spaced_command(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    if b.len() < 4 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
+        return None;
+    }
+    let low = s.to_ascii_lowercase();
+    for (dot, _) in low.match_indices('.') {
+        if dot <= 3 {
+            continue;
+        }
+        for ext in [".exe", ".com"] {
+            if low[dot..].starts_with(ext) {
+                let stop = dot + ext.len();
+                if s[stop..].chars().next().is_none_or(char::is_whitespace) {
+                    return Some(s[..stop].trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `true` solo si la ruta es de un disco interno (fijo), su unidad existe y el archivo o carpeta
+/// no. Las rutas de red, USB o unidades desconectadas nunca cuentan como rotas.
 pub fn path_is_missing(raw_path: &str) -> bool {
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() {
+    let p = raw_path.trim().trim_matches('"');
+    if p.is_empty() || p.starts_with("\\\\") || p.starts_with("//") || !is_fixed_drive_path(p) {
         return false;
     }
-    let low = trimmed.to_ascii_lowercase();
-    if trimmed.starts_with("\\\\")
-        || trimmed.starts_with("//")
-        || low.starts_with("http")
-        || low.starts_with("shell:")
-        || low.starts_with("ms-settings:")
-    {
+    let root = format!("{}:\\", &p[..1]);
+    if !Path::new(&root).exists() {
         return false;
     }
-    if !is_local_disk_path(trimmed) {
+    let base = Path::new(p)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if WRAPPER_EXES.contains(&base.as_str()) {
         return false;
     }
-    !Path::new(trimmed).exists()
+    !Path::new(p).exists()
+}
+
+/// Subclave con forma de codigo de producto MSI (`{8-4-4-4-12}`): la gestiona Windows Installer.
+fn is_msi_product_code(sub: &str) -> bool {
+    let b = sub.as_bytes();
+    b.len() == 38
+        && b[0] == b'{'
+        && b[37] == b'}'
+        && b[1..37].iter().all(|c| c.is_ascii_hexdigit() || *c == b'-')
 }
 
 fn scan_uninstall_hive(hive: RegHive, base_key: &str, out: &mut Vec<BrokenEntry>) {
@@ -182,41 +230,44 @@ fn scan_uninstall_hive(hive: RegHive, base_key: &str, out: &mut Vec<BrokenEntry>
                 .map(|v| v.value_str.clone())
                 .unwrap_or_default()
         };
-        let is_win_inst = find_val("WindowsInstaller") == "1";
-        let is_sys_comp = find_val("SystemComponent") == "1";
-        if is_win_inst || is_sys_comp {
+        let display_name = find_val("DisplayName").trim().to_string();
+        if display_name.is_empty()
+            || find_val("SystemComponent") == "1"
+            || find_val("WindowsInstaller") == "1"
+            || is_msi_product_code(&sub)
+        {
             continue;
         }
-        let uninstall_str = find_val("UninstallString");
-        let display_icon = find_val("DisplayIcon");
-        let display_name = find_val("DisplayName");
-
-        let mut missing_target: Option<String> = None;
-        if let Some(p) = extract_command_path(&uninstall_str) {
-            if path_is_missing(&p) {
-                missing_target = Some(p);
-            }
-        } else if let Some(p) = extract_command_path(&display_icon) {
-            if path_is_missing(&p) {
-                missing_target = Some(p);
-            }
+        let quiet = find_val("QuietUninstallString");
+        let cmd = if quiet.trim().is_empty() {
+            find_val("UninstallString")
+        } else {
+            quiet
+        };
+        if cmd.to_ascii_lowercase().contains("msiexec") {
+            continue;
         }
-        if let Some(missing) = missing_target {
-            let label = if display_name.is_empty() {
-                sub.clone()
-            } else {
-                display_name
-            };
-            out.push(BrokenEntry {
-                hive: hive.prefix().to_string(),
-                key_path: full_sub,
-                value_name: String::new(),
-                value_data: missing.clone(),
-                category: "Desinstalador roto".to_string(),
-                reason: format!("{label}: no existe {missing}"),
-                is_hklm: hive == RegHive::HKLM,
-            });
+        let Some(exe) = extract_command_path(&cmd) else {
+            continue;
+        };
+        if !path_is_missing(&exe) {
+            continue;
         }
+        // Si la carpeta de la app sigue ahi, no es seguro: el programa puede estar instalado.
+        let loc = find_val("InstallLocation");
+        let loc = loc.trim().trim_matches('"').trim_end_matches(['\\', '/']);
+        if !loc.is_empty() && !path_is_missing(loc) {
+            continue;
+        }
+        out.push(BrokenEntry {
+            hive: hive.prefix().to_string(),
+            key_path: full_sub,
+            value_name: String::new(),
+            value_data: exe.clone(),
+            category: "Desinstalador de app borrada".to_string(),
+            reason: format!("{display_name}: no existe {exe}"),
+            is_hklm: hive == RegHive::HKLM,
+        });
     }
 }
 
@@ -224,20 +275,28 @@ fn scan_app_paths_hive(hive: RegHive, base_key: &str, out: &mut Vec<BrokenEntry>
     for sub in list_reg_subkeys(hive, base_key) {
         let full_sub = format!("{base_key}\\{sub}");
         let vals = read_reg_values(hive, &full_sub);
-        if let Some(def_val) = vals.iter().find(|v| v.name.is_empty()) {
-            if let Some(p) = extract_command_path(&def_val.value_str) {
-                if path_is_missing(&p) {
-                    out.push(BrokenEntry {
-                        hive: hive.prefix().to_string(),
-                        key_path: full_sub,
-                        value_name: String::new(),
-                        value_data: p.clone(),
-                        category: "Ruta de aplicacion (App Paths)".to_string(),
-                        reason: format!("{sub}: ejecutable inexistente {p}"),
-                        is_hklm: hive == RegHive::HKLM,
-                    });
-                }
-            }
+        let Some(def_val) = vals.iter().find(|v| v.name.is_empty()) else {
+            continue;
+        };
+        // Algunos programas guardan la ruta sin comillas y con espacios ("C:\Program Files\x.exe").
+        let raw = expand_env_vars(def_val.value_str.trim());
+        let unquoted = raw.trim().trim_matches('"');
+        let low = unquoted.to_ascii_lowercase();
+        let exe = if low.ends_with(".exe") || low.ends_with(".com") {
+            Some(unquoted.to_string())
+        } else {
+            extract_command_path(&raw)
+        };
+        if let Some(p) = exe.filter(|p| path_is_missing(p)) {
+            out.push(BrokenEntry {
+                hive: hive.prefix().to_string(),
+                key_path: full_sub,
+                value_name: String::new(),
+                value_data: p.clone(),
+                category: "Ruta de programa inexistente".to_string(),
+                reason: format!("{sub}: ejecutable inexistente {p}"),
+                is_hklm: hive == RegHive::HKLM,
+            });
         }
     }
 }
@@ -263,35 +322,28 @@ fn scan_run_hive(hive: RegHive, key_path: &str, out: &mut Vec<BrokenEntry>) {
     }
 }
 
+/// "Abrir con" de programas borrados: `HKCU\Software\Classes\Applications\<exe>` cuyo comando
+/// `shell\open\command` apunta a un ejecutable inexistente (se borra la subclave completa).
 fn scan_open_with(out: &mut Vec<BrokenEntry>) {
-    let base = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts";
-    for ext in list_reg_subkeys(RegHive::HKCU, base) {
-        let open_with_key = format!("{base}\\{ext}\\OpenWithList");
-        for val in read_reg_values(RegHive::HKCU, &open_with_key) {
-            if val.name.eq_ignore_ascii_case("MRUList") || val.name.is_empty() {
-                continue;
-            }
-            let app_exe = val.value_str.trim();
-            if !app_exe.to_ascii_lowercase().ends_with(".exe") {
-                continue;
-            }
-            let cmd_sub = format!("Applications\\{app_exe}\\shell\\open\\command");
-            let cmd_vals = read_reg_values(RegHive::HKCR, &cmd_sub);
-            if let Some(cmd) = cmd_vals.iter().find(|v| v.name.is_empty()) {
-                if let Some(p) = extract_command_path(&cmd.value_str) {
-                    if path_is_missing(&p) {
-                        out.push(BrokenEntry {
-                            hive: "HKCU".to_string(),
-                            key_path: open_with_key.clone(),
-                            value_name: val.name.clone(),
-                            value_data: p.clone(),
-                            category: "Menu Abrir con (OpenWith)".to_string(),
-                            reason: format!("{ext} -> {app_exe} inexistente ({p})"),
-                            is_hklm: false,
-                        });
-                    }
-                }
-            }
+    let base = r"Software\Classes\Applications";
+    for sub in list_reg_subkeys(RegHive::HKCU, base) {
+        let cmd_vals = read_reg_values(
+            RegHive::HKCU,
+            &format!("{base}\\{sub}\\shell\\open\\command"),
+        );
+        let Some(cmd) = cmd_vals.iter().find(|v| v.name.is_empty()) else {
+            continue;
+        };
+        if let Some(p) = extract_command_path(&cmd.value_str).filter(|p| path_is_missing(p)) {
+            out.push(BrokenEntry {
+                hive: "HKCU".to_string(),
+                key_path: format!("{base}\\{sub}"),
+                value_name: String::new(),
+                value_data: p.clone(),
+                category: "'Abrir con' de programa borrado".to_string(),
+                reason: format!("{sub}: no existe {p}"),
+                is_hklm: false,
+            });
         }
     }
 }
@@ -340,6 +392,11 @@ where
     scan_run_hive(
         RegHive::HKLM,
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+        &mut out,
+    );
+    scan_run_hive(
+        RegHive::HKLM,
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
         &mut out,
     );
 
@@ -496,8 +553,93 @@ pub fn elevated_delete_command(entries: &[BrokenEntry]) -> Option<(&'static str,
     if cmds.is_empty() {
         None
     } else {
-        Some(("cmd.exe", format!("/c {}", cmds.join(" && "))))
+        // " & ": una clave que falle no impide borrar las demas (cada una se confirma despues).
+        Some(("cmd.exe", cmd_shell_line(&cmds.join(" & "))))
     }
+}
+
+fn entry_hive(entry: &BrokenEntry) -> RegHive {
+    if entry.hive.eq_ignore_ascii_case("HKLM") {
+        RegHive::HKLM
+    } else {
+        RegHive::HKCU
+    }
+}
+
+/// `true` si la clave (o el valor) de la entrada sigue en el Registro.
+pub fn entry_still_present(entry: &BrokenEntry) -> bool {
+    let value = (!entry.value_name.is_empty()).then_some(entry.value_name.as_str());
+    reg_entry_exists(entry_hive(entry), &entry.key_path, value)
+}
+
+/// Borra en una sola consola UAC las entradas HKLM (ya respaldadas por `clean_entries`), espera a
+/// que termine y confirma una por una. Devuelve (borradas, las que siguen, resumen).
+pub fn clean_hklm_entries_elevated(
+    entries: &[BrokenEntry],
+    engine: Option<&mut SREPolicyEngine>,
+) -> (usize, Vec<BrokenEntry>, String) {
+    let Some((exe, args)) = elevated_delete_command(entries) else {
+        return (
+            0,
+            Vec::new(),
+            "No hay entradas HKLM pendientes.".to_string(),
+        );
+    };
+    if run_elevated_command_wait(exe, &args, ELEVATED_REG_WAIT) == ElevatedRun::NotStarted {
+        return (
+            0,
+            entries.to_vec(),
+            "Solicitud UAC cancelada: las entradas HKLM siguen pendientes.".to_string(),
+        );
+    }
+    let remaining: Vec<BrokenEntry> = entries
+        .iter()
+        .filter(|e| entry_still_present(e))
+        .cloned()
+        .collect();
+    let deleted = entries.len() - remaining.len();
+    if deleted > 0 {
+        if let Some(eng) = engine {
+            let _ = eng.record_audit_event(
+                "USER",
+                "REGISTRY_CLEAN",
+                &format!("Eliminadas {deleted} entradas HKLM rotas con UAC (respaldo .reg previo)"),
+                0.0,
+            );
+        }
+    }
+    let summary = if remaining.is_empty() {
+        format!("HKLM: {deleted} entrada(s) eliminadas con permisos de administrador (respaldo .reg guardado).")
+    } else {
+        format!(
+            "HKLM: {deleted} eliminadas; {} siguen en el Registro porque Windows no permitio borrarlas.",
+            remaining.len()
+        )
+    };
+    (deleted, remaining, summary)
+}
+
+/// `true` si el .reg exportado contiene claves de HKEY_LOCAL_MACHINE (requiere UAC al importar).
+pub fn reg_file_targets_hklm(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    // `reg export` escribe UTF-16 LE con BOM; se acepta tambien texto de 8 bits.
+    let text = if bytes.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    text.lines()
+        .map(str::trim)
+        .find(|l| l.starts_with('['))
+        .is_some_and(|l| l.to_ascii_uppercase().starts_with("[HKEY_LOCAL_MACHINE"))
 }
 
 pub fn list_backups() -> Vec<BackupMeta> {
@@ -531,23 +673,53 @@ pub fn restore_backup(backup_dir: &Path) -> (bool, String) {
     if reg_files.is_empty() {
         return (false, "No hay archivos .reg en el respaldo.".to_string());
     }
-    let cmds: Vec<String> = reg_files
-        .iter()
-        .map(|p| format!(r#"reg.exe import "{}""#, p.to_string_lossy()))
-        .collect();
-    let ok = run_elevated_command("cmd.exe", &format!("/c {}", cmds.join(" && ")));
-    if ok {
-        (
-            true,
-            format!(
-                "Importacion UAC lanzada para {} archivo(s) .reg.",
-                reg_files.len()
-            ),
-        )
-    } else {
-        (
-            false,
-            "Restauracion cancelada en solicitud UAC.".to_string(),
-        )
+    // Las claves del usuario (HKCU) se importan sin UAC: elevado, HKCU podria ser el de otra
+    // cuenta administradora. Solo las de HKLM van en una consola UAC.
+    let (hklm_files, user_files): (Vec<PathBuf>, Vec<PathBuf>) = reg_files
+        .into_iter()
+        .partition(|p| reg_file_targets_hklm(p));
+    let mut restored = 0usize;
+    let mut failed = 0usize;
+    for file in &user_files {
+        let ok = Command::new("reg.exe")
+            .arg("import")
+            .arg(file)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if ok {
+            restored += 1;
+        } else {
+            failed += 1;
+        }
     }
+    let mut uac_note = String::new();
+    if !hklm_files.is_empty() {
+        let cmds: Vec<String> = hklm_files
+            .iter()
+            .map(|p| format!(r#"reg.exe import "{}""#, p.to_string_lossy()))
+            .collect();
+        match run_elevated_command_wait(
+            "cmd.exe",
+            &cmd_shell_line(&cmds.join(" && ")),
+            ELEVATED_REG_WAIT,
+        ) {
+            ElevatedRun::Exited(0) => restored += hklm_files.len(),
+            ElevatedRun::NotStarted => {
+                uac_note = format!(
+                    " {} archivo(s) de HKLM sin restaurar: se cancelo el UAC.",
+                    hklm_files.len()
+                );
+            }
+            ElevatedRun::Exited(_) | ElevatedRun::StillRunning => failed += hklm_files.len(),
+        }
+    }
+    let ok = failed == 0 && uac_note.is_empty() && restored > 0;
+    let msg = if failed == 0 {
+        format!("Restaurados {restored} archivo(s) .reg.{uac_note}")
+    } else {
+        format!("Restaurados {restored} archivo(s) .reg; {failed} fallaron.{uac_note}")
+    };
+    (ok, msg)
 }

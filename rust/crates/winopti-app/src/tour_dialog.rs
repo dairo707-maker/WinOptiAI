@@ -4,6 +4,7 @@ use egui::{Align2, FontId, Rounding, Stroke, Vec2};
 use winopti_core::i18n::{tr, Lang};
 
 use crate::theme::TrodaiPalette;
+use crate::widgets::RaiseRequest;
 
 struct TourStep {
     title_es: &'static str,
@@ -85,12 +86,15 @@ const TOUR_STEPS: [TourStep; 7] = [
 pub struct TourDialogState {
     pub open: bool,
     step: usize,
+    /// La persona la pidio: subirla al frente aunque ya estuviera abierta y tapada.
+    raise: RaiseRequest,
 }
 
 impl TourDialogState {
     pub fn show_from_start(&mut self) {
         self.step = 0;
         self.open = true;
+        self.raise.request();
     }
 
     /// Dibuja el modal; devuelve `(tab_destino_si_cambia, onboarding_finalizado)`.
@@ -112,7 +116,10 @@ impl TourDialogState {
             Lang::Pt => (cur.title_pt, cur.body_pt),
         };
 
+        let window_id = egui::Id::new("tour_window");
+        self.raise.apply(ctx, window_id);
         egui::Window::new(tr(lang, "tour_title"))
+            .id(window_id)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -189,7 +196,10 @@ impl TourDialogState {
                         .add(egui::Button::new(tr(lang, "close")).rounding(Rounding::ZERO))
                         .clicked()
                     {
+                        // Cerrarlo tambien cuenta como visto: no vuelve a abrirse en cada inicio
+                        // (se puede repetir desde el boton Tour).
                         self.open = false;
+                        completed = true;
                     }
                 });
             });

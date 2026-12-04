@@ -1,8 +1,6 @@
 //! Vista nativa M4 homologada: Mantenimiento (Registro roto, Unidades/TRIM, Espacio Windows y Respaldos .reg) con DataTables.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
 
 use egui::{Rounding, Stroke, Vec2};
 use winopti_core::sre_policy::SREPolicyEngine;
@@ -11,18 +9,31 @@ use winopti_system::drives::{
     system_space_items, SpaceItem, VolumeInfo,
 };
 use winopti_system::registry_cleaner::{
-    clean_entries, elevated_delete_command, list_backups, restore_backup, scan_registry,
+    clean_entries, clean_hklm_entries_elevated, list_backups, restore_backup, scan_registry,
     BackupMeta, BrokenEntry,
 };
-use winopti_win32::{reveal_in_explorer, run_elevated_command};
+use winopti_win32::reveal_in_explorer;
 
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
+use crate::task_queue::ViewTasks;
 use crate::theme::{TagTone, TrodaiPalette};
 use crate::treemap::format_bytes;
 use crate::widgets::{
     draw_guide_strip, draw_summary_bar, draw_view_header, trodai_button, ActionRole,
 };
+
+/// Todo lo que lee o cambia el Registro va en fila: nunca dos a la vez.
+const REGISTRY_LANE: Option<&str> = Some("registro");
+
+/// Carril de cada accion de espacio (comparte fila con las mismas acciones de Termica/BIOS).
+fn space_lane(item_id: &str) -> Option<&'static str> {
+    match item_id {
+        "winsxs" => Some("servicio-windows"),
+        "hiber_off" | "hiber_on" => Some("energia"),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MaintSubTab {
@@ -44,6 +55,16 @@ enum MaintBgMsg {
         failed: usize,
         pending_hklm: Vec<BrokenEntry>,
         summary: String,
+    },
+    /// Resultado de la consola UAC de HKLM, ya confirmado clave por clave.
+    HklmCleaned {
+        remaining: Vec<BrokenEntry>,
+        summary: String,
+    },
+    /// Accion que termina con un mensaje y pide recargar la vista (restaurar, espacio...).
+    ActionDone {
+        summary: String,
+        reload_drives: bool,
     },
 }
 
@@ -96,7 +117,7 @@ pub struct MaintenanceViewState {
     space_table: DataTableState,
     backup_table: DataTableState,
     status_banner: String,
-    bg_rx: Option<(String, Receiver<MaintBgMsg>)>,
+    tasks: ViewTasks<MaintBgMsg>,
     confirm_clean_modal: bool,
     pub audit_dirty: bool,
 }
@@ -120,7 +141,7 @@ impl Default for MaintenanceViewState {
             status_banner:
                 "Mantenimiento seguro: Registro con respaldo .reg obligatorio, TRIM/HDD y espacio Windows."
                     .to_string(),
-            bg_rx: None,
+            tasks: ViewTasks::new("Mantenimiento"),
             confirm_clean_modal: false,
             audit_dirty: false,
         }
@@ -128,19 +149,23 @@ impl Default for MaintenanceViewState {
 }
 
 impl MaintenanceViewState {
-    pub fn is_busy(&self) -> bool {
-        self.bg_rx.is_some()
+    pub fn busy_label(&self) -> Option<String> {
+        self.tasks.busy_label()
     }
 
-    pub fn busy_label(&self) -> Option<&str> {
-        self.bg_rx.as_ref().map(|(lbl, _)| lbl.as_str())
+    /// Alguna tarea del Registro (escaneo, limpieza, HKLM o restauracion) en marcha o en cola.
+    fn registry_busy(&self) -> bool {
+        self.tasks.has_prefix("reg-")
+    }
+
+    fn reload_backups(&mut self) {
+        self.backups = list_backups();
+        self.backup_table.clear_selection();
     }
 
     pub fn poll_bg(&mut self) {
-        let Some((_, ref rx)) = self.bg_rx else {
-            return;
-        };
-        if let Ok(msg) = rx.try_recv() {
+        let mut reload_drives_after = false;
+        for msg in self.tasks.drain() {
             match msg {
                 MaintBgMsg::DrivesLoaded {
                     volumes,
@@ -150,12 +175,15 @@ impl MaintenanceViewState {
                     let (_, ssd_msg) = ssd_health_summary(&volumes);
                     self.volumes = volumes;
                     self.space_items = space;
+                    self.vol_table.clear_selection();
+                    self.space_table.clear_selection();
                     self.status_banner = err.unwrap_or(ssd_msg);
                 }
                 MaintBgMsg::RegistryScanned(items) => {
                     let count = items.len();
                     self.reg_checked = items.iter().map(|e| !e.is_hklm).collect();
                     self.reg_entries = items;
+                    self.reg_table.clear_selection();
                     self.pending_hklm.clear();
                     self.status_banner = format!(
                         "Auditoria de Registro lista: {count} entrada(s) apuntando a rutas inexistentes."
@@ -169,57 +197,129 @@ impl MaintenanceViewState {
                 } => {
                     let _ = (deleted, failed);
                     self.pending_hklm = pending_hklm;
-                    self.backups = list_backups();
+                    self.reload_backups();
                     self.status_banner = summary;
                     self.reg_entries.clear();
                     self.reg_checked.clear();
+                    self.reg_table.clear_selection();
                     self.audit_dirty = true;
                 }
+                MaintBgMsg::HklmCleaned { remaining, summary } => {
+                    self.pending_hklm = remaining;
+                    self.status_banner = summary;
+                    self.audit_dirty = true;
+                }
+                MaintBgMsg::ActionDone {
+                    summary,
+                    reload_drives,
+                } => {
+                    self.status_banner = summary;
+                    self.reload_backups();
+                    reload_drives_after |= reload_drives;
+                }
             }
-            self.bg_rx = None;
+        }
+        if reload_drives_after {
+            self.spawn_load_drives();
         }
     }
 
-    fn spawn_load_drives(&mut self) {
-        if self.is_busy() {
+    /// Borra con UAC las entradas HKLM pendientes en segundo plano y confirma cada una.
+    fn spawn_clean_hklm(&mut self) {
+        if self.pending_hklm.is_empty() {
             return;
         }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((
-            "Consultando volumenes fijos y contadores S.M.A.R.T....".to_string(),
-            rx,
-        ));
-        thread::spawn(move || {
-            let (volumes, err) = match list_volumes() {
-                Ok(v) => (v, None),
-                Err(e) => (Vec::new(), Some(e)),
-            };
-            let space = system_space_items();
-            let _ = tx.send(MaintBgMsg::DrivesLoaded {
-                volumes,
-                space,
-                err,
+        let pending = self.pending_hklm.clone();
+        let label = format!(
+            "Esperando UAC para limpiar {} entrada(s) HKLM...",
+            pending.len()
+        );
+        self.tasks
+            .spawn("reg-hklm", label, REGISTRY_LANE, false, move |tx| {
+                let mut eng = SREPolicyEngine::new(None).ok();
+                let (_, remaining, summary) = clean_hklm_entries_elevated(&pending, eng.as_mut());
+                let _ = tx.send(MaintBgMsg::HklmCleaned { remaining, summary });
+            });
+    }
+
+    /// Encola una accion que espera a Windows (UAC, powercfg, reg import, defrag).
+    fn spawn_action<F>(
+        &mut self,
+        key: String,
+        label: String,
+        lane: Option<&'static str>,
+        reload_drives: bool,
+        job: F,
+    ) where
+        F: FnOnce() -> String + Send + 'static,
+    {
+        self.tasks.spawn(key, label, lane, false, move |tx| {
+            let summary = job();
+            let _ = tx.send(MaintBgMsg::ActionDone {
+                summary,
+                reload_drives,
             });
         });
     }
 
+    fn spawn_load_drives(&mut self) {
+        self.tasks.spawn(
+            "unidades",
+            "Consultando volumenes fijos y contadores S.M.A.R.T....",
+            None,
+            false,
+            |tx| {
+                let (volumes, err) = match list_volumes() {
+                    Ok(v) => (v, None),
+                    Err(e) => (Vec::new(), Some(e)),
+                };
+                let space = system_space_items();
+                let _ = tx.send(MaintBgMsg::DrivesLoaded {
+                    volumes,
+                    space,
+                    err,
+                });
+            },
+        );
+    }
+
     fn spawn_scan_registry(&mut self) {
-        if self.is_busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((
-            "Escaneando claves locales Uninstall/AppPaths/Run/OpenWith...".to_string(),
-            rx,
-        ));
-        thread::spawn(move || {
-            let entries = scan_registry(|_, _| {});
-            let _ = tx.send(MaintBgMsg::RegistryScanned(entries));
+        self.tasks.spawn(
+            "reg-escaneo",
+            "Escaneando claves locales Uninstall/AppPaths/Run/OpenWith...",
+            REGISTRY_LANE,
+            false,
+            |tx| {
+                let entries = scan_registry(|_, _| {});
+                let _ = tx.send(MaintBgMsg::RegistryScanned(entries));
+            },
+        );
+    }
+
+    /// Optimiza una unidad con UAC (TRIM en SSD, desfragmentar en HDD) fuera de la interfaz.
+    fn spawn_optimize(&mut self, v: VolumeInfo) {
+        let key = format!("optimizar:{}", v.letter);
+        let label = format!("Optimizando {}: (UAC)...", v.letter);
+        self.spawn_action(key, label, Some("disco"), false, move || {
+            optimize_volume_elevated(&v.letter, &v.media).1
         });
     }
 
+    fn spawn_space_action(&mut self, id: String) {
+        // powercfg y DISM esperan al UAC y a Windows: nunca en el hilo de la interfaz.
+        let key = format!("espacio:{id}");
+        let lane = space_lane(&id);
+        self.spawn_action(
+            key,
+            "Esperando a Windows (UAC)...".to_string(),
+            lane,
+            true,
+            move || run_space_action(&id).1,
+        );
+    }
+
     fn spawn_clean_selected(&mut self) {
-        if self.is_busy() {
+        if self.registry_busy() {
             return;
         }
         let selected: Vec<BrokenEntry> = self
@@ -232,28 +332,25 @@ impl MaintenanceViewState {
             self.status_banner = "Marca al menos una entrada antes de limpiar.".to_string();
             return;
         }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((
-            format!("Respaldando y limpiando {} entrada(s)...", selected.len()),
-            rx,
-        ));
-        thread::spawn(move || {
-            let (deleted, failed, pending_hklm, summary) = match SREPolicyEngine::new(None) {
-                Ok(mut eng) => clean_entries(&selected, &mut eng),
-                Err(e) => (
-                    0,
-                    selected.len(),
-                    Vec::new(),
-                    format!("Error SREPolicyEngine: {e}"),
-                ),
-            };
-            let _ = tx.send(MaintBgMsg::RegistryCleaned {
-                deleted,
-                failed,
-                pending_hklm,
-                summary,
+        let label = format!("Respaldando y limpiando {} entrada(s)...", selected.len());
+        self.tasks
+            .spawn("reg-limpiar", label, REGISTRY_LANE, false, move |tx| {
+                let (deleted, failed, pending_hklm, summary) = match SREPolicyEngine::new(None) {
+                    Ok(mut eng) => clean_entries(&selected, &mut eng),
+                    Err(e) => (
+                        0,
+                        selected.len(),
+                        Vec::new(),
+                        format!("Error SREPolicyEngine: {e}"),
+                    ),
+                };
+                let _ = tx.send(MaintBgMsg::RegistryCleaned {
+                    deleted,
+                    failed,
+                    pending_hklm,
+                    summary,
+                });
             });
-        });
     }
 
     pub fn ui(
@@ -265,10 +362,11 @@ impl MaintenanceViewState {
     ) {
         if !self.loaded_once {
             self.loaded_once = true;
-            self.backups = list_backups();
+            self.reload_backups();
             self.spawn_load_drives();
         }
-        let busy = self.is_busy();
+        let reg_busy = self.registry_busy();
+        let drives_busy = self.tasks.has("unidades");
 
         draw_view_header(
             ui,
@@ -283,7 +381,12 @@ impl MaintenanceViewState {
                     }
                     MaintSubTab::RespaldosReg => ("Refrescar Respaldos", IconId::Refresh),
                 };
-                if trodai_button(ui, icons, pal, lbl, Some(icon), ActionRole::Primary, !busy)
+                let free = match self.sub_tab {
+                    MaintSubTab::RegistroRoto => !reg_busy,
+                    MaintSubTab::UnidadesDiscos | MaintSubTab::EspacioWindows => !drives_busy,
+                    MaintSubTab::RespaldosReg => true,
+                };
+                if trodai_button(ui, icons, pal, lbl, Some(icon), ActionRole::Primary, free)
                     .clicked()
                 {
                     match self.sub_tab {
@@ -291,7 +394,7 @@ impl MaintenanceViewState {
                         MaintSubTab::UnidadesDiscos | MaintSubTab::EspacioWindows => {
                             self.spawn_load_drives()
                         }
-                        MaintSubTab::RespaldosReg => self.backups = list_backups(),
+                        MaintSubTab::RespaldosReg => self.reload_backups(),
                     }
                 }
             },
@@ -332,7 +435,7 @@ impl MaintenanceViewState {
                 {
                     self.sub_tab = tab;
                     if tab == MaintSubTab::RespaldosReg {
-                        self.backups = list_backups();
+                        self.reload_backups();
                     }
                 }
             }
@@ -344,7 +447,7 @@ impl MaintenanceViewState {
             pal,
             TagTone::Neutral,
             &self.status_banner,
-            self.busy_label(),
+            self.busy_label().as_deref(),
         );
 
         match self.sub_tab {
@@ -365,7 +468,7 @@ impl MaintenanceViewState {
         icons: &mut IconAtlas,
         pal: &TrodaiPalette,
     ) {
-        let busy = self.is_busy();
+        let busy = self.registry_busy();
         let selected_count = self.reg_checked.iter().filter(|&&b| b).count();
 
         ui.horizontal_wrapped(|ui| {
@@ -422,15 +525,7 @@ impl MaintenanceViewState {
                 )
                 .clicked()
             {
-                if let Some((exe, args)) = elevated_delete_command(&self.pending_hklm) {
-                    let ok = run_elevated_command(exe, &args);
-                    self.status_banner = if ok {
-                        self.pending_hklm.clear();
-                        "Limpieza HKLM elevada ejecutada.".to_string()
-                    } else {
-                        "Solicitud UAC cancelada para claves HKLM.".to_string()
-                    };
-                }
+                self.spawn_clean_hklm();
             }
         });
         ui.add_space(6.0);
@@ -473,9 +568,47 @@ impl MaintenanceViewState {
             240.0,
             None,
             "Pulsa 'Escanear Registro' para auditar Uninstall, App Paths, Run y OpenWith apuntando a rutas locales inexistentes.",
-            |menu_ui, row_id| {
+            |menu_ui, row_id, sel: &[usize]| {
+                if sel.len() > 1 {
+                    let unmarked = sel
+                        .iter()
+                        .filter(|id| !self.reg_checked.get(**id).copied().unwrap_or(true))
+                        .count();
+                    let marked = sel.len() - unmarked;
+                    if unmarked > 0 && menu_ui.button(format!("Marcar ({unmarked})")).clicked() {
+                        for id in sel {
+                            if let Some(slot) = self.reg_checked.get_mut(*id) {
+                                *slot = true;
+                            }
+                        }
+                        menu_ui.close_menu();
+                    }
+                    if marked > 0 && menu_ui.button(format!("Desmarcar ({marked})")).clicked() {
+                        for id in sel {
+                            if let Some(slot) = self.reg_checked.get_mut(*id) {
+                                *slot = false;
+                            }
+                        }
+                        menu_ui.close_menu();
+                    }
+                    if menu_ui
+                        .button(format!("Copiar claves ({})", sel.len()))
+                        .clicked()
+                    {
+                        let keys: Vec<String> = sel
+                            .iter()
+                            .filter_map(|id| self.reg_entries.get(*id))
+                            .map(|e| e.full_key())
+                            .collect();
+                        menu_ui.ctx().copy_text(keys.join("\n"));
+                        menu_ui.close_menu();
+                    }
+                    return;
+                }
                 if let Some(entry) = self.reg_entries.get(row_id) {
-                    if menu_ui.button("Alternar seleccion").clicked() {
+                    let checked = self.reg_checked.get(row_id).copied().unwrap_or(false);
+                    let toggle_lbl = if checked { "Desmarcar" } else { "Marcar" };
+                    if menu_ui.button(toggle_lbl).clicked() {
                         if let Some(slot) = self.reg_checked.get_mut(row_id) {
                             *slot = !*slot;
                         }
@@ -496,18 +629,23 @@ impl MaintenanceViewState {
     }
 
     fn ui_drives(&mut self, ui: &mut egui::Ui, icons: &mut IconAtlas, pal: &TrodaiPalette) {
-        let busy = self.is_busy();
-        let selected_vol = self
+        let selected_vols: Vec<VolumeInfo> = self
             .vol_table
-            .selected_row
-            .and_then(|id| self.volumes.get(id).cloned());
-        let mut optimize_target: Option<VolumeInfo> = None;
+            .selected_ids()
+            .into_iter()
+            .filter_map(|id| self.volumes.get(id).cloned())
+            .collect();
+        let mut optimize_targets: Vec<VolumeInfo> = Vec::new();
 
         ui.horizontal_wrapped(|ui| {
-            let opt_lbl = selected_vol
-                .as_ref()
-                .map(|v| format!("{}: ({})", v.letter, v.optimization_label()))
-                .unwrap_or_else(|| "Optimizar Unidad (UAC)".to_string());
+            let (opt_lbl, pending) = match selected_vols.as_slice() {
+                [] => ("Optimizar Unidad (UAC)".to_string(), false),
+                [v] => (
+                    format!("{}: ({})", v.letter, v.optimization_label()),
+                    self.tasks.has(&format!("optimizar:{}", v.letter)),
+                ),
+                many => (format!("Optimizar seleccionadas ({})", many.len()), false),
+            };
             if trodai_button(
                 ui,
                 icons,
@@ -515,11 +653,12 @@ impl MaintenanceViewState {
                 &opt_lbl,
                 Some(IconId::Storage),
                 ActionRole::Move,
-                !busy && selected_vol.is_some(),
+                !selected_vols.is_empty() && !pending,
             )
+            .on_hover_text("Cada unidad pide su UAC y se optimiza en fila, una tras otra.")
             .clicked()
             {
-                optimize_target = selected_vol.clone();
+                optimize_targets = selected_vols.clone();
             }
             let hint = admin_hint();
             if !hint.is_empty() {
@@ -577,56 +716,72 @@ impl MaintenanceViewState {
             240.0,
             None,
             "Pulsa 'Revisar Unidades' para consultar volumenes fijos y S.M.A.R.T.",
-            |menu_ui, row_id| {
-                if let Some(v) = self.volumes.get(row_id).cloned() {
+            |menu_ui, row_id, sel: &[usize]| {
+                if sel.len() > 1 {
                     if menu_ui
-                        .add_enabled(!busy, egui::Button::new("Optimizar (UAC)"))
+                        .button(format!("Optimizar seleccionadas ({})", sel.len()))
                         .clicked()
                     {
-                        optimize_target = Some(v);
+                        optimize_targets = sel
+                            .iter()
+                            .filter_map(|id| self.volumes.get(*id).cloned())
+                            .collect();
+                        menu_ui.close_menu();
+                    }
+                    return;
+                }
+                if let Some(v) = self.volumes.get(row_id).cloned() {
+                    if menu_ui.button("Optimizar (UAC)").clicked() {
+                        optimize_targets = vec![v];
                         menu_ui.close_menu();
                     }
                 }
             },
         );
 
-        if let Some(v) = optimize_target {
-            let (_, msg) = optimize_volume_elevated(&v.letter, &v.media);
-            self.status_banner = msg;
+        for v in optimize_targets {
+            self.spawn_optimize(v);
         }
     }
 
     fn ui_space(&mut self, ui: &mut egui::Ui, icons: &mut IconAtlas, pal: &TrodaiPalette) {
-        let busy = self.is_busy();
-        let selected_item = self
+        let selected_items: Vec<SpaceItem> = self
             .space_table
-            .selected_row
-            .and_then(|id| self.space_items.get(id).cloned());
-        let mut run_id: Option<String> = None;
+            .selected_ids()
+            .into_iter()
+            .filter_map(|id| self.space_items.get(id).cloned())
+            .collect();
+        let runnable: Vec<String> = selected_items
+            .iter()
+            .filter(|s| s.action_supported)
+            .map(|s| s.id.clone())
+            .collect();
+        let mut run_ids: Vec<String> = Vec::new();
 
         ui.horizontal_wrapped(|ui| {
-            let can_run = selected_item
-                .as_ref()
-                .map(|s| s.action_supported)
-                .unwrap_or(false);
-            let lbl = selected_item
-                .as_ref()
-                .map(|s| s.action_label.as_str())
-                .unwrap_or("Ejecutar Accion Seleccionada");
+            let (lbl, pending) = match selected_items.as_slice() {
+                [] => ("Ejecutar Accion Seleccionada".to_string(), false),
+                [s] => (
+                    s.action_label.clone(),
+                    self.tasks.has(&format!("espacio:{}", s.id)),
+                ),
+                _ => (
+                    format!("Ejecutar acciones seleccionadas ({})", runnable.len()),
+                    false,
+                ),
+            };
             if trodai_button(
                 ui,
                 icons,
                 pal,
-                lbl,
+                &lbl,
                 Some(IconId::Maintenance),
                 ActionRole::Move,
-                !busy && can_run,
+                !runnable.is_empty() && !pending,
             )
             .clicked()
             {
-                if let Some(it) = selected_item {
-                    run_id = Some(it.id);
-                }
+                run_ids = runnable.clone();
             }
         });
         ui.add_space(6.0);
@@ -674,47 +829,73 @@ impl MaintenanceViewState {
             240.0,
             None,
             "Pulsa 'Revisar Unidades' para analizar el espacio reservado por Windows.",
-            |menu_ui, row_id| {
-                if let Some(it) = self.space_items.get(row_id) {
-                    if it.action_supported
+            |menu_ui, row_id, sel: &[usize]| {
+                if sel.len() > 1 {
+                    let ids: Vec<String> = sel
+                        .iter()
+                        .filter_map(|id| self.space_items.get(*id))
+                        .filter(|s| s.action_supported)
+                        .map(|s| s.id.clone())
+                        .collect();
+                    if !ids.is_empty()
                         && menu_ui
-                            .add_enabled(!busy, egui::Button::new(&it.action_label))
+                            .button(format!("Ejecutar acciones ({})", ids.len()))
                             .clicked()
                     {
-                        run_id = Some(it.id.clone());
+                        run_ids = ids;
+                        menu_ui.close_menu();
+                    }
+                    return;
+                }
+                if let Some(it) = self.space_items.get(row_id) {
+                    if it.action_supported && menu_ui.button(&it.action_label).clicked() {
+                        run_ids = vec![it.id.clone()];
                         menu_ui.close_menu();
                     }
                 }
             },
         );
 
-        if let Some(id) = run_id {
-            let (_, msg) = run_space_action(&id);
-            self.status_banner = msg;
+        for id in run_ids {
+            self.spawn_space_action(id);
         }
     }
 
     fn ui_backups(&mut self, ui: &mut egui::Ui, icons: &mut IconAtlas, pal: &TrodaiPalette) {
-        let selected_b = self
+        let selected_bs: Vec<BackupMeta> = self
             .backup_table
-            .selected_row
-            .and_then(|id| self.backups.get(id).cloned());
-        ui.horizontal(|ui| {
+            .selected_ids()
+            .into_iter()
+            .filter_map(|id| self.backups.get(id).cloned())
+            .collect();
+        let selected_b = if selected_bs.len() == 1 {
+            selected_bs.first().cloned()
+        } else {
+            None
+        };
+        let mut restore_paths: Vec<PathBuf> = Vec::new();
+        // Fila de botones que pasa a otra linea si no cabe (como FlowLayout en Python).
+        ui.horizontal_wrapped(|ui| {
+            let restore_lbl = if selected_bs.len() > 1 {
+                format!("Restaurar seleccionados ({}) (UAC)", selected_bs.len())
+            } else {
+                "Restaurar Respaldo .reg (UAC)".to_string()
+            };
+            let pending = selected_b
+                .as_ref()
+                .is_some_and(|b| self.tasks.has(&format!("reg-restaurar:{}", b.path)));
             if trodai_button(
                 ui,
                 icons,
                 pal,
-                "Restaurar Respaldo .reg (UAC)",
+                &restore_lbl,
                 Some(IconId::Check),
                 ActionRole::Restore,
-                selected_b.is_some(),
+                !selected_bs.is_empty() && !pending,
             )
             .clicked()
             {
-                if let Some(ref b) = selected_b {
-                    let (_, msg) = restore_backup(&PathBuf::from(&b.path));
-                    self.status_banner = msg;
-                }
+                restore_paths = selected_bs.iter().map(|b| PathBuf::from(&b.path)).collect();
             }
             if trodai_button(
                 ui,
@@ -751,7 +932,6 @@ impl MaintenanceViewState {
             })
             .collect();
 
-        let mut restore_path: Option<PathBuf> = None;
         draw_data_table(
             ui,
             "maint_backups_table",
@@ -762,10 +942,24 @@ impl MaintenanceViewState {
             240.0,
             None,
             "Aun no hay respaldos .reg en %LOCALAPPDATA%\\WinOptiAI\\registry_backups.",
-            |menu_ui, row_id| {
+            |menu_ui, row_id, sel: &[usize]| {
+                if sel.len() > 1 {
+                    if menu_ui
+                        .button(format!("Restaurar seleccionados ({}) (UAC)", sel.len()))
+                        .clicked()
+                    {
+                        restore_paths = sel
+                            .iter()
+                            .filter_map(|id| self.backups.get(*id))
+                            .map(|b| PathBuf::from(&b.path))
+                            .collect();
+                        menu_ui.close_menu();
+                    }
+                    return;
+                }
                 if let Some(b) = self.backups.get(row_id) {
                     if menu_ui.button("Restaurar .reg (UAC)").clicked() {
-                        restore_path = Some(PathBuf::from(&b.path));
+                        restore_paths = vec![PathBuf::from(&b.path)];
                         menu_ui.close_menu();
                     }
                     if menu_ui.button("Ver en Explorador").clicked() {
@@ -775,10 +969,20 @@ impl MaintenanceViewState {
                 }
             },
         );
-        if let Some(p) = restore_path {
-            let (_, msg) = restore_backup(&p);
-            self.status_banner = msg;
+        for p in restore_paths {
+            self.spawn_restore(p);
         }
+    }
+
+    fn spawn_restore(&mut self, path: PathBuf) {
+        let key = format!("reg-restaurar:{}", path.display());
+        self.spawn_action(
+            key,
+            "Restaurando respaldo .reg...".to_string(),
+            REGISTRY_LANE,
+            false,
+            move || restore_backup(&path).1,
+        );
     }
 
     fn draw_clean_modal(&mut self, ctx: &egui::Context, pal: &TrodaiPalette) {
@@ -794,6 +998,8 @@ impl MaintenanceViewState {
                     .rounding(Rounding::ZERO),
             )
             .show(ctx, |ui| {
+                // Sin limite, el texto largo estira el cuadro casi al ancho de la ventana.
+                ui.set_max_width(460.0);
                 ui.label(
                     egui::RichText::new(format!(
                         "Se exportara y verificara primero un respaldo .reg de las {count} entrada(s) seleccionadas antes de eliminarlas. Las entradas HKLM quedaran listas para aprobacion UAC separada."

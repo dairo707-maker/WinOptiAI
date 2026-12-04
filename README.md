@@ -29,7 +29,7 @@ Creado por **Dairo (`dairo707-maker`)** · Repositorio oficial: `https://github.
 
 ### Opcion A — Instalador de Windows (Recomendado)
 1. Descarga [`WinOptiAI-Setup.exe`](https://github.com/dairo707-maker/WinOptiAI/releases/latest) (o generarlo localmente en `dist/WinOptiAI-Setup.exe`).
-2. **SmartScreen en PCs nuevos ("Editor desconocido"):** si aparece *"Windows protegio su PC"*, haz clic en **Mas informacion** -> **Ejecutar de todas formas** (o `Unblock-File .\WinOptiAI-Setup.exe` tras validar `SHA256SUMS.txt`).
+2. **SmartScreen en PCs nuevos ("Editor desconocido"):** si aparece *"Windows protegio su PC"*, haz clic en **Mas informacion** y luego en **Ejecutar de todas formas** (o `Unblock-File .\WinOptiAI-Setup.exe` tras validar `SHA256SUMS.txt`).
 3. Ejecuta `WinOptiAI-Setup.exe`: elige modo (**Solo para mi** o **Todos los usuarios**), directorio de instalacion y opciones de inicio.
 4. Al abrir WinOptiAI por primera vez, el **Tour guiado de 7 pasos** ejecuta una **Prueba rapida** segura (~3–5 s) de 6 categorias para calibrar los umbrales del equipo.
 

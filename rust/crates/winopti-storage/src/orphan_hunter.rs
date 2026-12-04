@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, Local};
 use winopti_core::safety_guard::{is_protected_path, BatchQuarantineResult, QuarantineVault};
 use winopti_win32::{
-    attrs_skip_entry, get_file_attributes, get_locking_processes, is_cloud_only_file,
-    is_reparse_or_system_file, read_uninstall_program_tokens,
+    attrs_is_cloud_only, attrs_is_reparse_or_system, attrs_skip_entry, get_locking_processes,
+    read_uninstall_program_tokens,
 };
 
 use crate::junk_scanner::metadata_mtime_secs;
@@ -77,14 +78,15 @@ fn dir_size(path: &Path) -> u64 {
         };
         for entry in rd.flatten() {
             let ep = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&ep) else {
+            // Datos del propio listado (FindNextFileW): sin abrir cada archivo ni seguir enlaces.
+            let Ok(meta) = entry.metadata() else {
                 continue;
             };
             if meta.file_type().is_symlink() {
                 continue;
             }
             let is_dir = meta.file_type().is_dir();
-            if attrs_skip_entry(get_file_attributes(&ep), is_dir) {
+            if attrs_skip_entry(Some(meta.file_attributes()), is_dir) {
                 continue;
             }
             if is_dir {
@@ -156,10 +158,11 @@ pub fn scan_orphan_artifacts(
             };
             for entry in rd.flatten() {
                 let ep = entry.path();
-                let Ok(meta) = fs::symlink_metadata(&ep) else {
+                let Ok(meta) = entry.metadata() else {
                     continue;
                 };
-                if meta.file_type().is_symlink() || is_reparse_or_system_file(&ep) {
+                let attrs = Some(meta.file_attributes());
+                if meta.file_type().is_symlink() || attrs_is_reparse_or_system(attrs) {
                     continue;
                 }
                 if meta.file_type().is_dir() {
@@ -185,7 +188,7 @@ pub fn scan_orphan_artifacts(
                         stack.push(ep);
                     }
                 } else if meta.file_type().is_file() {
-                    if is_cloud_only_file(&ep) {
+                    if attrs_is_cloud_only(attrs) {
                         continue;
                     }
                     let ext = ep
@@ -264,12 +267,12 @@ pub fn scan_orphan_artifacts(
                     break;
                 }
                 let ep = entry.path();
-                let Ok(meta) = fs::symlink_metadata(&ep) else {
+                let Ok(meta) = entry.metadata() else {
                     continue;
                 };
                 if !meta.file_type().is_dir()
                     || is_protected_path(&ep, false)
-                    || is_reparse_or_system_file(&ep)
+                    || attrs_is_reparse_or_system(Some(meta.file_attributes()))
                 {
                     continue;
                 }

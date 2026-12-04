@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::os::windows::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, Local};
 use winopti_core::safety_guard::is_protected_path;
 use winopti_win32::{
-    attrs_is_cloud_only, attrs_is_reparse_or_system, dehydrate_onedrive_file, get_file_attributes,
+    attrs_is_cloud_only, attrs_is_reparse_or_system, dehydrate_onedrive_file,
     get_locking_processes, read_onedrive_accounts,
 };
 
@@ -181,13 +182,15 @@ pub fn scan_local_onedrive_candidates(
 
             for entry in entries {
                 let ep = entry.path();
-                let Ok(meta) = fs::symlink_metadata(&ep) else {
+                // Datos del propio listado (FindNextFileW): sin abrir cada archivo (nunca
+                // hidrata) ni seguir enlaces.
+                let Ok(meta) = entry.metadata() else {
                     continue;
                 };
                 if meta.file_type().is_symlink() {
                     continue;
                 }
-                let attrs = get_file_attributes(&ep);
+                let attrs = Some(meta.file_attributes());
                 if attrs_is_reparse_or_system(attrs) {
                     continue;
                 }

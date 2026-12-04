@@ -1,11 +1,41 @@
 # CLAUDE.md — Contexto de Ingenieria para Agentes (Claude Code / Antigravity / Codex)
 
-Este archivo contiene el contexto operativo, arquitectonico y de diseno actual de **WinOptiAI · by TRODAI** (`v0.6.10`, publicada en GitHub tras el incidente Bitdefender) para garantizar continuidad exacta entre sesiones de agentes y desarrolladores.
+Este archivo contiene el contexto operativo, arquitectonico y de diseno actual de **WinOptiAI · by TRODAI** para garantizar continuidad exacta entre sesiones de agentes y desarrolladores. En esta rama (`rust-v1`) la app es **WinOptiAI 1.0.0, reescrita en Rust + egui**; las secciones `v0.6.x` describen la version Python (publicada hasta `v0.6.10`) y sus reglas de seguridad y de diseno siguen vigentes: el port Rust las mantiene con los mismos nombres de modulo (`safety_guard`, `program_guard`, `ps_runner`, `app_manager`...).
 
 ## Perfil del Proyecto y Propietario
 
 - **Propietario / Creditos:** Dairo (`dairo707-maker`, `https://github.com/dairo707-maker/WinOptiAI`). Economista; comunicarse en espanol claro en UI y documentacion.
 - **Perfilado Multi-Equipo:** validado inicialmente en Lenovo `82FE` (`FKCN51WW(V3.14)`, i5-1135G7, Iris Xe `30.0.101.1960`, 16 GB RAM, Kingston NVMe, Windows 11 Build 26200), pero `bios_auditor.py` perfila dinamicamente cualquier hardware (Intel/AMD/ARM64, NVIDIA/AMD/Intel, SSD/HDD, RAM 8–128 GB) y calibra los umbrales SRE automaticamente.
+
+## WinOptiAI 1.0.0 (Rust + egui) — rama `rust-v1` (revisada por Claude Code el 04/12/2026)
+
+- **Estado:** otra IA migro la app completa a Rust; Claude Code la reviso accion por accion y corrigio lo encontrado. Worktree `C:\Users\datg2\dev\WinOptiAI-Rust` (fuera de OneDrive), rama `rust-v1`, todavia sin publicar ni fusionar con `main`. Commit, push, release e instalacion solo con el "si" explicito del propietario para esa accion.
+- **Version unica:** `[workspace.package] version` de `rust/Cargo.toml` (hoy `1.0.0`). La leen la app (`env!("CARGO_PKG_VERSION")`), el instalador (`build_rust_release.ps1` pasa `/DMyAppVersion`) y `export_notes`, que falla si la primera version del `CHANGELOG.md` no es la que se empaqueta. `VERSION` y `pyproject.toml` siguen en `0.6.10` mientras el codigo Python viva en el arbol.
+- **Crates (`rust/crates/`, mapa completo en `AGENTS.md`):** `winopti-win32` (puente Win32 con el crate `windows` 0.58: registro, procesos, PDH, energia, bandeja, instancia unica, WinHTTP, vista previa WinRT), `winopti-core` (Boveda/`safety_guard`, `sre_policy`, `ps_runner`, actualizador, i18n, avisos, historial SQLite, Markdown), `winopti-storage`, `winopti-process`, `winopti-system`, `winopti-apps` y `winopti-app` (interfaz egui/eframe 0.30).
+- **Datos compatibles con Python:** misma carpeta `%LOCALAPPDATA%\WinOptiAI\` (`config.json`, `notifications.json`, `metrics.sqlite`, `hash_cache.sqlite`, Boveda y `manifest.json`). El instalador Rust (`packaging/installer_rust.iss`) usa el mismo `AppId` que el de Python: actualiza encima y borra `{app}\_internal` y los `.md` viejos en `[InstallDelete]`. Instancia unica: mutex `Local\TRODAI_WinOptiAI_Rust_Instance` (tambien `AppMutex` del instalador); al arrancar, si existe el mutex de la version Python (`legacy_python_mutex_name`: `Local\WinOptiAI-<sha1("WinOptiAI|usuario")[:12]>`, SHA-1 con `BCryptHash`), avisa y sale para que nunca corran las dos. El instalador no mata procesos: cierra la app vieja con Restart Manager (`CloseApplications`).
+- **Notas en formato de lectura (decision del propietario):** `winopti-core/src/markdown.rs` (lector acotado) alimenta tres salidas. (1) App: `whats_new_dialog.rs` incluye el `CHANGELOG.md` con `include_str!` y se abre sola una vez tras cada actualizacion (`config.last_seen_version`) y siempre desde Acerca de; `markdown_view.rs` dibuja titulos, vinetas cuadradas, negritas, codigo, citas y enlaces. (2) Actualizador: las notas del release de GitHub se ven igual. (3) Instalador: `cargo run -p winopti-core --example export_notes` genera `Novedades.html` y las guias HTML que el instalador deja en el menu Inicio.
+- **Vista previa (decision del propietario: PDF dentro de la app):** `winopti-win32/src/preview_render.rs` usa WinRT (`Windows.Data.Pdf` y `Windows.Graphics.Imaging`), sin WebView ni descargas; `winopti-app/src/preview.rs` lo corre en el hilo `winopti-preview` (fuera de la cola de tareas) y junta pedidos seguidos. Nunca abre archivos solo-nube ni rutas de red (fuga NTLM). Sin audio, video ni SVG; texto limitado a unos 3,5 KB.
+- **Cola de tareas (`task_queue.rs`, decision del propietario):** se pueden lanzar acciones seguidas; corren hasta `MAX_RUNNING = 3` a la vez (de esas, `MAX_DISK_HEAVY = 2` de disco pesado) y el resto espera en fila.
+- **Actualizar apps:** "Actualizar Seguras (N)" y cualquier actualizacion manual con advertencias abren `ConfirmUpgrades` (que se actualiza, que se omite y por que, saltos de version mayor, runtimes compartidos como Visual C++ o .NET, apps abiertas) antes de llamar a winget. Nunca instalar con un solo clic. NUNCA matar winget ni el instalador.
+- **Ventana:** minimo `980x650` de area util (igual que Python); arranca en `1140x650`, que cabe en 1366x768 con la barra de tareas.
+
+### Reglas egui aprendidas (no repetir los fallos de la migracion)
+
+- **Ancho:** una ventana egui crece con su contenido; fijar `ui.set_min_width(ui.available_width())` donde haga falta.
+- **Texto que no se corta:** en filas horizontales las etiquetas no se ajustan solas. Patron: botones primero en `Layout::right_to_left(Align::Center)` y despues un hijo `top_down`/`left_to_right` con `egui::Label::new(..).wrap()` que usa solo el ancho que queda (`widgets::draw_view_header`, `draw_guide_strip`, `draw_kpi_card_v2`).
+- **Etiquetas de estado:** `theme::draw_status_tag` mide el texto y reserva su tamano exacto (como `StatusTag` con `QSizePolicy.Fixed`); en filas que se ajustan, comparar `theme::status_tag_width` con `ui.available_size_before_wrap().x` (no `available_width()`, que da el ancho completo) y llamar `ui.end_row()` si no cabe.
+- `ui.set_min_height(h)` agranda el rectangulo: lo centrado se centra dentro de `h`.
+- **Ventanas al frente:** `widgets::RaiseRequest` mantiene el pedido 2 cuadros (en el primero compite con la ventana donde se hizo clic).
+- Depurar clics: `ctx.viewport(|vp| vp.hits.clone())` y `style.debug.show_widget_hits`.
+- Botones por rol con `widgets::ActionRole` (`Primary`, `Ghost`, `Restore`, `Move`, `Risk`, `ModeTab`), tablas con `table::draw_data_table` (seleccion multiple Ctrl/Mayus, columnas redimensionables y guardadas en `table_column_widths`).
+
+### Pruebas visuales en este equipo (lecciones del 03-04/12/2026)
+
+- **La copia de prueba actua sobre el sistema REAL** (winget, energia, Inicio, Registro). Aislar datos con `LOCALAPPDATA` y `USERPROFILE` apuntando a carpetas de prueba, y no pulsar acciones que cambian el equipo sin permiso. Ejemplo: un clic en "Actualizar Seguras" actualizo 4 apps reales; desde entonces pide confirmacion.
+- La ventana de Claude (escritorio) puede quedar encima de la mitad derecha de la pantalla: no sale en las capturas pero se traga los clics. Ubicar la ventana de prueba a la izquierda (x < 818 en 1366x768).
+- 980x650 de area util equivale a 996x689 de ventana exterior; la barra de titulo mide 23 px.
+- No interferir con las ventanas de la persona (Chrome, Explorador, VS Code) si esta usando el equipo.
+- PowerShell 5.1: `*>` o `2>&1` sobre `cargo` con `$ErrorActionPreference = "Stop"` aborta el script por el stderr normal de cargo; usar `Start-Process -RedirectStandardOutput/-RedirectStandardError`.
 
 ## Reglas Inviolables de Diseno UI/UX
 
@@ -162,7 +192,24 @@ Consolidado entre Claude Code y Antigravity (aprobado por el propietario y empaq
 - **Animaciones (`ui/fx.py`):** cortas y sobrias; respetan "Mostrar animaciones en Windows" (`animations_enabled`). En pruebas usar `fx.set_animations_enabled(False)`.
 - **Sesiones retomables (`task_control.py`):** `stop_point(controller)` es el punto seguro de parada de los motores (lanza `TaskCanceledError` o `TaskSaveRequested`). Los analisis de Duplicados y Arbol se lanzan con `run_async(..., resume_meta={...})`: "Guardar Pausa" crea una sesion `kind="rescan"` y Duplicados reutiliza las huellas de `HashCache` (`hash_cache.sqlite`). `Pausar` congela cualquier tarea que llame `controller.checkpoint()`; `Guardar Pausa` solo funciona en tareas que manejan `"save_pause"` y guardan un `TaskSessionRecord` (hoy unicamente `junk_clean`: limpieza de temporales y su reanudacion). Lanzar esas tareas con `_run_async(..., supports_save=True)`; las demas no muestran el boton.
 
-## Comandos Clave (siempre con `uv` — en carpeta OneDrive usar `--no-sync`)
+## Comandos Clave
+
+Rust (desde `rust\`; `--offline` porque las dependencias ya estan en la cache de cargo):
+
+```powershell
+# Pruebas, formato y lint (NUNCA declarar validado sin correr esto)
+cargo test --workspace --offline
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --offline -- -D warnings
+
+# Ejecutar la app en modo desarrollo
+cargo run -p winopti-app --offline
+
+# Release: exe, Novedades/guias en HTML, WinOptiAI-Setup.exe, Portable y SHA256SUMS en dist_rust\ (esperar exit code 0)
+powershell -NoProfile -File scripts\build_rust_release.ps1
+```
+
+Python (version `v0.6.x`, siempre con `uv`; en carpeta OneDrive usar `--no-sync`):
 
 ```powershell
 # Ejecutar pruebas automatizadas (NUNCA declarar validado sin correr esto)
@@ -181,7 +228,8 @@ uv run --no-sync python scripts/build_exe.py
 ## Convenciones de Git, Versionado y Notas
 
 - Rama principal: `main`.
-- Version unica en `VERSION` (actualmente `0.6.10`), sincronizada con `pyproject.toml`, `packaging/installer.iss`, `tests/test_sre_and_hardware.py` y `CHANGELOG.md`.
+- **Rust:** version unica en `rust/Cargo.toml` (`[workspace.package] version`, hoy `1.0.0`) y primera entrada de `CHANGELOG.md`; la prueba `whats_new_dialog::tests` y `export_notes` fallan si no coinciden.
+- **Python:** version en `VERSION` (actualmente `0.6.10`), sincronizada con `pyproject.toml`, `packaging/installer.iss`, `tests/test_sre_and_hardware.py` y `CHANGELOG.md`.
 - En Windows con `gh release create`, escribir notas en archivo temporal y pasar `--notes-file`.
 - Usar commits semanticos descriptivos en espanol (`feat(core): ...`, `fix(ui): ...`, `docs: ...`).
 - Adjuntar `git notes` tecnicas con contexto de verificacion a los commits principales (`git log --show-notes`, `git push origin main "refs/notes/*"`).

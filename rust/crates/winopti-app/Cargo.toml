@@ -16,7 +16,6 @@ winopti-system = { workspace = true }
 winopti-apps = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
-image = { workspace = true }
 resvg = { workspace = true }
 chrono = { workspace = true }
 serde_json = { workspace = true }

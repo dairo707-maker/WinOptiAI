@@ -1,9 +1,12 @@
 //! Panel flotante M6: Centro de Avisos (`notifications.json`) compatible con Python.
 
+use std::time::Duration;
+
 use egui::{Align, Align2, FontId, Layout, Rounding, Stroke, Vec2};
 use winopti_core::i18n::{tr, Lang};
 use winopti_core::notifications::{NotificationCenter, NotificationItem};
 
+use crate::task_queue::{self, format_elapsed};
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
 
 #[derive(Default)]
@@ -44,6 +47,7 @@ impl NotificationsDrawerState {
         let mut mark_read = false;
         let mut clear_all = false;
         let mut remove_id: Option<String> = None;
+        let mut cancel_task: Option<u64> = None;
 
         egui::Window::new(tr(lang, "notif_title"))
             .collapsible(false)
@@ -86,6 +90,78 @@ impl NotificationsDrawerState {
                     });
                 });
                 ui.add_space(6.0);
+
+                // Tareas en segundo plano de toda la app (hasta 3 a la vez; el resto espera).
+                let tasks = task_queue::hub().snapshot();
+                if !tasks.is_empty() {
+                    let running = tasks.iter().filter(|t| t.running).count();
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "TAREAS: {running} en marcha, {} en cola (hasta {} a la vez)",
+                            tasks.len() - running,
+                            task_queue::MAX_RUNNING
+                        ))
+                        .font(FontId::monospace(10.5))
+                        .strong()
+                        .color(pal.text_secondary),
+                    );
+                    ui.add_space(2.0);
+                    let mut queue_pos = 0usize;
+                    for t in &tasks {
+                        let detail = if t.running {
+                            format!("{} | {}", t.view, format_elapsed(t.secs))
+                        } else {
+                            queue_pos += 1;
+                            format!("{} | puesto {queue_pos} en la cola", t.view)
+                        };
+                        egui::Frame::none()
+                            .fill(pal.bg_glass)
+                            .stroke(Stroke::new(1.0_f32, pal.border_hairline))
+                            .inner_margin(6.0)
+                            .rounding(Rounding::ZERO)
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    let (tag, tone) = if t.running {
+                                        ("EN MARCHA", TagTone::Ok)
+                                    } else {
+                                        ("EN COLA", TagTone::Warn)
+                                    };
+                                    draw_status_tag(ui, tag, tone, pal);
+                                    ui.label(
+                                        egui::RichText::new(&t.label)
+                                            .size(11.5)
+                                            .color(pal.text_primary),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&detail)
+                                            .font(FontId::monospace(10.0))
+                                            .color(pal.text_muted),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let lbl = if t.running {
+                                            "Cancelar"
+                                        } else {
+                                            "Quitar de la cola"
+                                        };
+                                        if (!t.running || t.cancellable)
+                                            && ui
+                                                .add(
+                                                    egui::Button::new(lbl).rounding(Rounding::ZERO),
+                                                )
+                                                .clicked()
+                                        {
+                                            cancel_task = Some(t.id);
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(3.0);
+                    }
+                    ui.add_space(4.0);
+                    ctx.request_repaint_after(Duration::from_secs(1));
+                }
 
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -161,6 +237,9 @@ impl NotificationsDrawerState {
                     });
             });
 
+        if let Some(id) = cancel_task {
+            task_queue::hub().cancel(id);
+        }
         if mark_read || clear_all || remove_id.is_some() {
             if let Ok(mut nc) = NotificationCenter::new(None, 80) {
                 if mark_read {

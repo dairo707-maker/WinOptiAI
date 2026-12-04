@@ -1,9 +1,12 @@
+use winopti_system::drives::hibernation_result;
 use winopti_system::{
-    detect_cpu_vendor, detect_gpu_vendor, extract_command_path, is_servicing_running,
-    parse_active_scheme_output, parse_driver_search, parse_hardware_audit_json,
-    parse_powercfg_indices, parse_volumes, path_is_missing, ssd_health_summary,
-    summarize_driver_updates, ActivePowerStatus, DriverUpdate, GpuEntry,
+    detect_cpu_vendor, detect_gpu_vendor, elevated_delete_command, extract_command_path,
+    get_profile_spec, is_servicing_running, parse_active_scheme_output, parse_driver_search,
+    parse_hardware_audit_json, parse_powercfg_indices, parse_volumes, path_is_missing,
+    reg_file_targets_hklm, ssd_health_summary, summarize_driver_updates, verify_profile_applied,
+    ActivePowerStatus, BrokenEntry, DriverUpdate, GpuEntry,
 };
+use winopti_win32::ElevatedRun;
 
 #[test]
 fn parses_powercfg_scheme_and_ac_dc_indices_across_languages() {
@@ -144,4 +147,145 @@ fn registry_path_extraction_handles_quotes_icons_and_missing_local_paths() {
     ));
     assert!(!path_is_missing(r"C:\Windows\System32\notepad.exe"));
     assert!(!path_is_missing(r"\\servidor\recurso\app.exe"));
+}
+
+#[test]
+fn registry_extraction_never_guesses_folders_dlls_or_wrappers() {
+    // Carpeta sin ejecutable (con o sin comillas): no es una ruta de comando.
+    assert_eq!(extract_command_path(r#""C:\Program Files\App""#), None);
+    assert_eq!(extract_command_path(r"C:\Program Files\App"), None);
+    // DLL con indice de icono y envoltorios de Windows: nunca cuentan como programa.
+    assert_eq!(
+        extract_command_path(r"%SystemRoot%\System32\shell32.dll,4"),
+        None
+    );
+    assert_eq!(
+        extract_command_path(r"rundll32.exe C:\Demo\lib.dll,Entrada"),
+        None
+    );
+    // Ruta sin comillas con espacios: llega hasta el primer .exe seguido de espacio.
+    assert_eq!(
+        extract_command_path(r"C:\Program Files\App\app.exe /S").as_deref(),
+        Some(r"C:\Program Files\App\app.exe")
+    );
+    // Prefijo NT y variables de entorno se resuelven antes de comprobar.
+    let expanded = extract_command_path(r"\??\%SystemRoot%\System32\notepad.exe").unwrap();
+    assert!(expanded
+        .to_ascii_lowercase()
+        .ends_with(r"\system32\notepad.exe"));
+    assert!(!expanded.contains('%'));
+    assert!(!path_is_missing(&expanded));
+}
+
+#[test]
+fn hklm_cleanup_and_restore_use_verified_elevated_commands() {
+    let entry = |key: &str, value: &str| BrokenEntry {
+        hive: "HKLM".into(),
+        key_path: key.into(),
+        value_name: value.into(),
+        value_data: String::new(),
+        category: String::new(),
+        reason: String::new(),
+        is_hklm: true,
+    };
+    let (exe, line) = elevated_delete_command(&[
+        entry(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\demo.exe",
+            "",
+        ),
+        entry(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "Demo App"),
+    ])
+    .unwrap();
+    assert_eq!(exe, "cmd.exe");
+    assert_eq!(
+        line,
+        r#"/d /s /c "reg.exe delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\demo.exe" /f & reg.exe delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "Demo App" /f""#
+    );
+    assert!(elevated_delete_command(&[]).is_none());
+
+    // Las copias .reg de HKLM se detectan en UTF-16 (reg export) y en texto de 8 bits.
+    let dir = tempfile::tempdir().unwrap();
+    let utf16 = |text: &str| {
+        let mut bytes = vec![0xFF, 0xFE];
+        for u in text.encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        bytes
+    };
+    let hklm = dir.path().join("hklm.reg");
+    std::fs::write(
+        &hklm,
+        utf16("Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Demo]\r\n\"A\"=\"1\"\r\n"),
+    )
+    .unwrap();
+    let hkcu = dir.path().join("hkcu.reg");
+    std::fs::write(
+        &hkcu,
+        utf16(
+            "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\Demo]\r\n",
+        ),
+    )
+    .unwrap();
+    let ansi = dir.path().join("ansi.reg");
+    std::fs::write(
+        &ansi,
+        "REGEDIT4\r\n\r\n[hkey_local_machine\\SOFTWARE\\Demo]\r\n",
+    )
+    .unwrap();
+    assert!(reg_file_targets_hklm(&hklm));
+    assert!(!reg_file_targets_hklm(&hkcu));
+    assert!(reg_file_targets_hklm(&ansi));
+    assert!(!reg_file_targets_hklm(&dir.path().join("no-existe.reg")));
+}
+
+#[test]
+fn power_profile_and_hibernation_report_only_what_windows_confirms() {
+    let spec = get_profile_spec("cool").unwrap();
+    let mut status = ActivePowerStatus {
+        boost_ac: Some(spec.boost_ac),
+        boost_dc: Some(spec.boost_dc),
+        epp_ac: Some(spec.epp_ac),
+        epp_dc: Some(spec.epp_dc),
+        max_ac: Some(spec.max_freq_pct_ac),
+        max_dc: Some(spec.max_freq_pct_dc),
+        ..Default::default()
+    };
+    assert!(verify_profile_applied(spec, &status).is_empty());
+    status.epp_ac = Some(50);
+    status.max_dc = None;
+    let issues = verify_profile_applied(spec, &status);
+    assert_eq!(issues.len(), 2);
+    assert_eq!(issues[0], "EPP CA: 50 en vez de 65");
+    assert!(issues[1].contains("sin lectura"));
+
+    // powercfg de Windows 11 en espanol dice "corriente alterna" y "corriente continua".
+    let q = "    Índice de configuración de corriente alterna actual: 0x00000002\r\n    Índice de configuración de corriente continua actual: 0x00000003\r\n";
+    assert_eq!(parse_powercfg_indices(q), (Some(2), Some(3)));
+
+    // Hibernacion: solo hay exito si powercfg termino con codigo 0.
+    let (ok, msg) = hibernation_result(ElevatedRun::Exited(0), false);
+    assert!(ok && msg.contains("desactivada"));
+    assert!(hibernation_result(ElevatedRun::Exited(0), true)
+        .1
+        .contains("reactivada"));
+    let (ok, msg) = hibernation_result(ElevatedRun::Exited(1), false);
+    assert!(!ok && msg.contains("codigo 1"));
+    assert!(!hibernation_result(ElevatedRun::NotStarted, false).0);
+    assert!(!hibernation_result(ElevatedRun::StillRunning, true).0);
+}
+
+#[test]
+fn fast_startup_and_uefi_verdicts_follow_what_windows_confirms() {
+    use winopti_system::bios_auditor::{fast_startup_result, uefi_restart_result};
+    assert!(!fast_startup_result(ElevatedRun::NotStarted, Some(0)).0);
+    assert!(fast_startup_result(ElevatedRun::Exited(0), Some(0)).0);
+    assert!(!fast_startup_result(ElevatedRun::Exited(0), Some(1)).0);
+    assert!(!fast_startup_result(ElevatedRun::Exited(0), None).0);
+    let (ok, msg) = fast_startup_result(ElevatedRun::Exited(5), Some(1));
+    assert!(!ok && msg.contains("codigo 5"));
+    assert!(!fast_startup_result(ElevatedRun::StillRunning, Some(1)).0);
+    assert!(uefi_restart_result(ElevatedRun::Exited(0)).0);
+    assert!(!uefi_restart_result(ElevatedRun::NotStarted).0);
+    let (ok, msg) = uefi_restart_result(ElevatedRun::Exited(1));
+    assert!(!ok && msg.contains("codigo 1"));
 }

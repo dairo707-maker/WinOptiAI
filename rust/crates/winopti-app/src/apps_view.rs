@@ -21,6 +21,7 @@ use winopti_win32::{extract_file_icon_rgba, open_uri_or_tool, reveal_in_explorer
 
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
+use crate::task_queue::ViewTasks;
 use crate::theme::{TagTone, TrodaiPalette};
 use crate::treemap::format_bytes;
 use crate::widgets::{
@@ -41,6 +42,8 @@ enum AppsBgMsg {
     UpdatesChecked {
         apps: Vec<InstalledApp>,
         msg: String,
+        /// `true` si viene de un inventario nuevo (reemplaza la lista).
+        replace: bool,
     },
     SingleUpgraded {
         app: Box<InstalledApp>,
@@ -72,8 +75,14 @@ enum AppsModal {
         loading: bool,
         info: Option<WingetPackageInfo>,
     },
-    ConfirmRunningProcs {
-        app: Box<InstalledApp>,
+    /// Antes de actualizar (como la version Python): que se hara, que se omite, saltos mayores,
+    /// componentes compartidos (Visual C++/.NET) y apps abiertas.
+    ConfirmUpgrades {
+        apps: Vec<InstalledApp>,
+        batch: bool,
+        skipped: Vec<String>,
+        warnings: Vec<String>,
+        runtimes: Vec<String>,
         procs: Vec<String>,
     },
     ConfirmUninstall {
@@ -85,6 +94,9 @@ enum AppsModal {
     },
 }
 
+/// winget, Windows Installer y los desinstaladores van de a uno (un MSI a la vez: error 1618).
+const WINGET_LANE: Option<&str> = Some("winget");
+
 const APPS_COLUMNS: &[TableColumn] = &[
     TableColumn::new("ESTADO", 118.0, CellAlign::Center).min_width(88.0),
     TableColumn::new("APLICACION", 285.0, CellAlign::Left).min_width(140.0),
@@ -94,6 +106,52 @@ const APPS_COLUMNS: &[TableColumn] = &[
     TableColumn::new("ULTIMO USO", 136.0, CellAlign::Left).min_width(88.0),
     TableColumn::new("EDITOR", 210.0, CellAlign::Left).min_width(100.0),
 ];
+
+/// Visual C++ / .NET los usan WinOptiAI y casi todos los programas (caso real 30/11: al
+/// reemplazarlos con la app abierta, la app se cerro). Se actualizan, pero con aviso.
+fn is_shared_runtime(app: &InstalledApp) -> bool {
+    let low = app.name.to_ascii_lowercase();
+    ["visual c++", ".net", "desktop runtime"]
+        .iter()
+        .any(|k| low.contains(k))
+}
+
+/// "a, b, c y 2 mas": lista corta para los avisos.
+fn short_list<S: AsRef<str>>(items: &[S], max: usize) -> String {
+    let shown: Vec<&str> = items.iter().take(max).map(|s| s.as_ref()).collect();
+    let more = items.len().saturating_sub(max);
+    if more > 0 {
+        format!("{} y {more} mas", shown.join(", "))
+    } else {
+        shown.join(", ")
+    }
+}
+
+/// Avisos previos a actualizar: (saltos mayores o entornos de desarrollo, componentes
+/// compartidos, procesos abiertos de esas apps).
+fn upgrade_warnings(apps: &[InstalledApp]) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let warnings = apps
+        .iter()
+        .filter_map(|a| {
+            let reason = bulk_upgrade_skip_reason(a);
+            (!reason.is_empty()).then(|| format!("{}: {reason}", a.name))
+        })
+        .collect();
+    let runtimes = apps
+        .iter()
+        .filter(|a| is_shared_runtime(a))
+        .map(|a| a.name.clone())
+        .collect();
+    let mut procs: Vec<String> = Vec::new();
+    for app in apps {
+        for p in running_app_processes(app) {
+            if !procs.contains(&p) {
+                procs.push(p);
+            }
+        }
+    }
+    (warnings, runtimes, procs)
+}
 
 fn clean_icon_candidate(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_matches('"');
@@ -123,7 +181,7 @@ pub struct AppsViewState {
     app_icons: HashMap<String, TextureHandle>,
     icon_rx: Option<Receiver<AppsBgMsg>>,
     status_banner: String,
-    bg_rx: Option<(String, Receiver<AppsBgMsg>)>,
+    tasks: ViewTasks<AppsBgMsg>,
     batch_cancel: Option<TaskControl>,
     modal: Option<AppsModal>,
     pub audit_dirty: bool,
@@ -142,7 +200,7 @@ impl Default for AppsViewState {
             icon_rx: None,
             status_banner: "Desinstala apps con seguridad y busca nuevas versiones via winget."
                 .to_string(),
-            bg_rx: None,
+            tasks: ViewTasks::new("Aplicaciones"),
             batch_cancel: None,
             modal: None,
             audit_dirty: false,
@@ -151,12 +209,8 @@ impl Default for AppsViewState {
 }
 
 impl AppsViewState {
-    pub fn is_busy(&self) -> bool {
-        self.bg_rx.is_some()
-    }
-
-    pub fn busy_label(&self) -> Option<&str> {
-        self.bg_rx.as_ref().map(|(lbl, _)| lbl.as_str())
+    pub fn busy_label(&self) -> Option<String> {
+        self.tasks.busy_label()
     }
 
     pub fn has_scanned(&self) -> bool {
@@ -168,94 +222,103 @@ impl AppsViewState {
     }
 
     pub fn poll_bg(&mut self) {
-        let mut done = false;
         let mut spawn_icons = false;
-        if let Some((_, ref rx)) = self.bg_rx {
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    AppsBgMsg::Progress(txt) => {
-                        self.status_banner = txt;
-                    }
-                    AppsBgMsg::InventoryLoaded(list) => {
-                        self.status_banner = format!("{} aplicaciones inventariadas.", list.len());
-                        self.apps = list;
-                        spawn_icons = true;
-                        done = true;
-                    }
-                    AppsBgMsg::UpdatesChecked { apps, msg } => {
-                        self.apps = apps;
-                        self.status_banner = msg;
-                        spawn_icons = true;
-                        done = true;
-                    }
-                    AppsBgMsg::SingleUpgraded { app, ok, msg } => {
-                        if let Some(slot) = self.apps.iter_mut().find(|a| a.app_id == app.app_id) {
-                            *slot = *app;
-                            if ok && !slot.available_version.is_empty() {
-                                slot.version = slot.available_version.clone();
-                                slot.available_version.clear();
-                            }
-                        }
-                        self.status_banner = msg;
-                        if ok {
-                            self.audit_dirty = true;
-                        }
-                        done = true;
-                    }
-                    AppsBgMsg::BatchUpgraded { apps, summary } => {
-                        for updated in apps {
-                            if let Some(slot) =
-                                self.apps.iter_mut().find(|a| a.app_id == updated.app_id)
-                            {
-                                *slot = updated;
-                            }
-                        }
-                        self.status_banner = summary;
-                        self.batch_cancel = None;
-                        self.audit_dirty = true;
-                        done = true;
-                    }
-                    AppsBgMsg::PackageInfoLoaded { app_name, info } => {
-                        if let Some(AppsModal::PackageInfo {
-                            app_name: ref cur_name,
-                            ref mut loading,
-                            info: ref mut slot,
-                            ..
-                        }) = self.modal
-                        {
-                            if *cur_name == app_name {
-                                *loading = false;
-                                *slot = Some(*info);
-                            }
-                        }
-                        done = true;
-                    }
-                    AppsBgMsg::Uninstalled {
-                        app_id,
-                        app,
-                        ok,
-                        msg,
-                        leftovers,
-                    } => {
-                        if ok {
-                            self.apps.retain(|a| a.app_id != app_id);
-                            self.audit_dirty = true;
-                            if !leftovers.is_empty() {
-                                self.modal = Some(AppsModal::ConfirmLeftovers {
-                                    app_name: app.name.clone(),
-                                    paths: leftovers,
-                                });
-                            }
-                        }
-                        self.status_banner = msg;
-                        done = true;
-                    }
-                    AppsBgMsg::IconsBatch(_) => {}
+        for msg in self.tasks.drain() {
+            match msg {
+                AppsBgMsg::Progress(txt) => {
+                    self.status_banner = txt;
                 }
+                AppsBgMsg::InventoryLoaded(list) => {
+                    self.status_banner = format!("{} aplicaciones inventariadas.", list.len());
+                    self.apps = list;
+                    // Las filas se identifican por posicion: una lista nueva anula la seleccion.
+                    self.table_state.clear_selection();
+                    spawn_icons = true;
+                }
+                AppsBgMsg::UpdatesChecked { apps, msg, replace } => {
+                    if replace {
+                        self.apps = apps;
+                        self.table_state.clear_selection();
+                    } else {
+                        // Se combinan por app: lo desinstalado o actualizado mientras tanto no se pisa.
+                        for fresh in apps {
+                            if let Some(slot) =
+                                self.apps.iter_mut().find(|a| a.app_id == fresh.app_id)
+                            {
+                                slot.winget_id = fresh.winget_id;
+                                slot.available_version = fresh.available_version;
+                                slot.upgrade_status = fresh.upgrade_status;
+                                slot.upgrade_note = fresh.upgrade_note;
+                                slot.upgrade_url = fresh.upgrade_url;
+                            }
+                        }
+                    }
+                    self.status_banner = msg;
+                    spawn_icons = true;
+                }
+                AppsBgMsg::SingleUpgraded { app, ok, msg } => {
+                    if let Some(slot) = self.apps.iter_mut().find(|a| a.app_id == app.app_id) {
+                        *slot = *app;
+                        if ok && !slot.available_version.is_empty() {
+                            slot.version = slot.available_version.clone();
+                            slot.available_version.clear();
+                        }
+                    }
+                    self.status_banner = msg;
+                    if ok {
+                        self.audit_dirty = true;
+                    }
+                }
+                AppsBgMsg::BatchUpgraded { apps, summary } => {
+                    for updated in apps {
+                        if let Some(slot) =
+                            self.apps.iter_mut().find(|a| a.app_id == updated.app_id)
+                        {
+                            *slot = updated;
+                        }
+                    }
+                    self.status_banner = summary;
+                    self.audit_dirty = true;
+                }
+                AppsBgMsg::PackageInfoLoaded { app_name, info } => {
+                    if let Some(AppsModal::PackageInfo {
+                        app_name: ref cur_name,
+                        ref mut loading,
+                        info: ref mut slot,
+                        ..
+                    }) = self.modal
+                    {
+                        if *cur_name == app_name {
+                            *loading = false;
+                            *slot = Some(*info);
+                        }
+                    }
+                }
+                AppsBgMsg::Uninstalled {
+                    app_id,
+                    app,
+                    ok,
+                    msg,
+                    leftovers,
+                } => {
+                    if ok {
+                        self.apps.retain(|a| a.app_id != app_id);
+                        self.table_state.clear_selection();
+                        self.audit_dirty = true;
+                        if !leftovers.is_empty() {
+                            self.modal = Some(AppsModal::ConfirmLeftovers {
+                                app_name: app.name.clone(),
+                                paths: leftovers,
+                            });
+                        }
+                    }
+                    self.status_banner = msg;
+                }
+                AppsBgMsg::IconsBatch(_) => {}
             }
         }
-        if done {
-            self.bg_rx = None;
+        if !self.tasks.has("lote") {
+            self.batch_cancel = None;
         }
         if spawn_icons {
             self.spawn_icon_extraction();
@@ -333,56 +396,59 @@ impl AppsViewState {
     }
 
     fn spawn_inventory(&mut self, check_updates: bool) {
-        if self.is_busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
         let title = if check_updates {
-            "Leyendo inventario y consultando winget upgrade...".to_string()
+            "Leyendo inventario y consultando winget upgrade..."
         } else {
-            "Escaneando registro de aplicaciones instaladas...".to_string()
+            "Escaneando registro de aplicaciones instaladas..."
         };
-        self.bg_rx = Some((title, rx));
-        thread::spawn(move || {
-            let mut apps = list_installed_apps(|_, msg| {
-                let _ = tx.send(AppsBgMsg::Progress(msg.to_string()));
+        self.tasks
+            .spawn("inventario", title, WINGET_LANE, false, move |tx| {
+                let mut apps = list_installed_apps(|_, msg| {
+                    let _ = tx.send(AppsBgMsg::Progress(msg.to_string()));
+                });
+                if check_updates {
+                    let _ = tx.send(AppsBgMsg::Progress(
+                        "Consultando catalogo winget upgrade...".to_string(),
+                    ));
+                    let (_, msg) = check_app_updates_winget(&mut apps);
+                    let _ = tx.send(AppsBgMsg::UpdatesChecked {
+                        apps,
+                        msg,
+                        replace: true,
+                    });
+                } else {
+                    let _ = tx.send(AppsBgMsg::InventoryLoaded(apps));
+                }
             });
-            if check_updates {
-                let _ = tx.send(AppsBgMsg::Progress(
-                    "Consultando catalogo winget upgrade...".to_string(),
-                ));
-                let (_, msg) = check_app_updates_winget(&mut apps);
-                let _ = tx.send(AppsBgMsg::UpdatesChecked { apps, msg });
-            } else {
-                let _ = tx.send(AppsBgMsg::InventoryLoaded(apps));
-            }
-        });
     }
 
     fn spawn_check_updates(&mut self) {
-        if self.is_busy() {
-            return;
-        }
         if self.apps.is_empty() {
             self.spawn_inventory(true);
             return;
         }
         let mut apps = self.apps.clone();
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some(("Consultando actualizaciones en winget...".to_string(), rx));
-        thread::spawn(move || {
-            let (_, msg) = check_app_updates_winget(&mut apps);
-            let _ = tx.send(AppsBgMsg::UpdatesChecked { apps, msg });
-        });
+        self.tasks.spawn(
+            "buscar",
+            "Consultando actualizaciones en winget...",
+            WINGET_LANE,
+            false,
+            move |tx| {
+                let (_, msg) = check_app_updates_winget(&mut apps);
+                let _ = tx.send(AppsBgMsg::UpdatesChecked {
+                    apps,
+                    msg,
+                    replace: false,
+                });
+            },
+        );
     }
 
+    /// Cada app va en su propia tarea: se ve en la cola y se puede quitar de a una.
     fn spawn_upgrade_single(&mut self, mut app: InstalledApp) {
-        if self.is_busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((format!("Actualizando {}...", app.name), rx));
-        thread::spawn(move || {
+        let key = format!("upgrade:{}", app.app_id);
+        let label = format!("Actualizando {}...", app.name);
+        self.tasks.spawn(key, label, WINGET_LANE, false, move |tx| {
             let (ok, msg) = upgrade_app_winget(&mut app, None, |_, line| {
                 let _ = tx.send(AppsBgMsg::Progress(line.to_string()));
             });
@@ -399,11 +465,49 @@ impl AppsViewState {
         });
     }
 
-    fn spawn_batch_upgrade(&mut self) {
-        if self.is_busy() {
-            return;
+    /// `winget upgrade` con UAC: espera el resultado real fuera de la ventana (sin congelarla).
+    fn spawn_upgrade_elevated(&mut self, mut app: InstalledApp) {
+        let key = format!("upgrade:{}", app.app_id);
+        let label = format!("Actualizando {} (Administrador)...", app.name);
+        self.tasks.spawn(key, label, WINGET_LANE, false, move |tx| {
+            let (ok, msg) = upgrade_app_winget_elevated(&mut app);
+            if ok {
+                if let Ok(eng) = SREPolicyEngine::new(None) {
+                    let _ = eng.record_audit_event("USER", "APP_UPGRADE_ADMIN", &msg, 0.0);
+                }
+            }
+            let _ = tx.send(AppsBgMsg::SingleUpgraded {
+                app: Box::new(app),
+                ok,
+                msg,
+            });
+        });
+    }
+
+    /// Apps elegidas a mano: si hay algo que avisar (salto mayor, componente compartido o app
+    /// abierta) pide confirmacion; si no, encola cada una.
+    fn request_upgrades(&mut self, apps: Vec<InstalledApp>) {
+        let (warnings, runtimes, procs) = upgrade_warnings(&apps);
+        if warnings.is_empty() && runtimes.is_empty() && procs.is_empty() {
+            for app in apps {
+                self.spawn_upgrade_single(app);
+            }
+        } else {
+            self.modal = Some(AppsModal::ConfirmUpgrades {
+                apps,
+                batch: false,
+                skipped: Vec::new(),
+                warnings,
+                runtimes,
+                procs,
+            });
         }
-        let mut candidates: Vec<InstalledApp> = self
+    }
+
+    /// "Actualizar Seguras": siempre pide confirmacion antes (son varias instalaciones reales
+    /// seguidas); antes empezaba con un solo clic.
+    fn request_batch_upgrade(&mut self) {
+        let candidates: Vec<InstalledApp> = self
             .apps
             .iter()
             .filter(|a| can_upgrade(a) && bulk_upgrade_skip_reason(a).is_empty())
@@ -415,33 +519,59 @@ impl AppsViewState {
                     .to_string();
             return;
         }
-        let ctrl = TaskControl::new();
-        self.batch_cancel = Some(ctrl.clone());
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((
-            format!(
-                "Actualizando {} app(s) seguras en lote...",
-                candidates.len()
-            ),
-            rx,
-        ));
-        thread::spawn(move || {
-            let results = upgrade_apps_winget(&mut candidates, Some(&ctrl), |_, msg| {
-                let _ = tx.send(AppsBgMsg::Progress(msg.to_string()));
-            });
-            let ok_n = results.iter().filter(|r| r.1).count();
-            let summary = format!(
-                "Lote finalizado: {ok_n}/{} aplicaciones actualizadas.",
-                candidates.len()
-            );
-            if let Ok(eng) = SREPolicyEngine::new(None) {
-                let _ = eng.record_audit_event("USER", "APP_UPGRADE_BATCH", &summary, 0.0);
-            }
-            let _ = tx.send(AppsBgMsg::BatchUpgraded {
-                apps: candidates,
-                summary,
-            });
+        let skipped: Vec<String> = self
+            .apps
+            .iter()
+            .filter(|a| can_upgrade(a) && !bulk_upgrade_skip_reason(a).is_empty())
+            .map(|a| a.name.clone())
+            .collect();
+        let (warnings, runtimes, procs) = upgrade_warnings(&candidates);
+        self.modal = Some(AppsModal::ConfirmUpgrades {
+            apps: candidates,
+            batch: true,
+            skipped,
+            warnings,
+            runtimes,
+            procs,
         });
+    }
+
+    fn spawn_batch_upgrade(&mut self, mut candidates: Vec<InstalledApp>) {
+        if candidates.is_empty() {
+            return;
+        }
+        let ctrl = TaskControl::new();
+        let label = format!(
+            "Actualizando {} app(s) seguras en lote...",
+            candidates.len()
+        );
+        let queued = self.tasks.spawn_ctrl(
+            "lote",
+            label,
+            WINGET_LANE,
+            false,
+            ctrl.clone(),
+            move |ctrl, tx| {
+                let results = upgrade_apps_winget(&mut candidates, Some(&ctrl), |_, msg| {
+                    let _ = tx.send(AppsBgMsg::Progress(msg.to_string()));
+                });
+                let ok_n = results.iter().filter(|r| r.1).count();
+                let summary = format!(
+                    "Lote finalizado: {ok_n}/{} aplicaciones actualizadas.",
+                    candidates.len()
+                );
+                if let Ok(eng) = SREPolicyEngine::new(None) {
+                    let _ = eng.record_audit_event("USER", "APP_UPGRADE_BATCH", &summary, 0.0);
+                }
+                let _ = tx.send(AppsBgMsg::BatchUpgraded {
+                    apps: candidates,
+                    summary,
+                });
+            },
+        );
+        if queued {
+            self.batch_cancel = Some(ctrl);
+        }
     }
 
     fn spawn_package_info(&mut self, app: InstalledApp) {
@@ -451,12 +581,10 @@ impl AppsViewState {
             loading: true,
             info: None,
         });
-        if self.is_busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((format!("Consultando winget show {}...", app.name), rx));
-        thread::spawn(move || {
+        // Solo lectura: no espera a que terminen las instalaciones.
+        let key = format!("info:{}", app.app_id);
+        let label = format!("Consultando winget show {}...", app.name);
+        self.tasks.spawn(key, label, None, false, move |tx| {
             let info = winget_package_info(&app);
             let _ = tx.send(AppsBgMsg::PackageInfoLoaded {
                 app_name: app.name,
@@ -466,12 +594,9 @@ impl AppsViewState {
     }
 
     fn spawn_uninstall(&mut self, app: InstalledApp) {
-        if self.is_busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((format!("Desinstalando {}...", app.name), rx));
-        thread::spawn(move || {
+        let key = format!("uninstall:{}", app.app_id);
+        let label = format!("Desinstalando {}...", app.name);
+        self.tasks.spawn(key, label, WINGET_LANE, false, move |tx| {
             let (ok, msg) = match SREPolicyEngine::new(None) {
                 Ok(mut eng) => uninstall_installed_app(&app, &mut eng),
                 Err(e) => (false, format!("Error SREPolicyEngine: {e}")),
@@ -504,7 +629,7 @@ impl AppsViewState {
             self.spawn_inventory(false);
         }
 
-        let busy = self.is_busy();
+        let scanning = self.tasks.has("inventario");
         draw_view_header(
             ui,
             pal,
@@ -518,7 +643,7 @@ impl AppsViewState {
                     "Escanear Aplicaciones",
                     Some(IconId::Apps),
                     ActionRole::Primary,
-                    !busy,
+                    !scanning,
                 )
                 .clicked()
                 {
@@ -540,17 +665,31 @@ impl AppsViewState {
             &mut self.guide_expanded,
         );
 
-        let selected_app = self
+        // Seleccion multiple: "Actualizar" toma todas las elegidas que tengan nueva version;
+        // desinstalar sigue siendo de a una (decision v0.6.5).
+        let selected: Vec<&InstalledApp> = self
             .table_state
-            .selected_row
-            .and_then(|id| self.apps.get(id).cloned());
+            .selected_ids()
+            .into_iter()
+            .filter_map(|id| self.apps.get(id))
+            .collect();
+        let sel_upgradable: Vec<InstalledApp> = selected
+            .iter()
+            .filter(|a| can_upgrade(a))
+            .map(|a| (*a).clone())
+            .collect();
+        let single_selected: Option<InstalledApp> = match selected.as_slice() {
+            [one] => Some((*one).clone()),
+            _ => None,
+        };
+        let multi_selected = selected.len() > 1;
         let batch_eligible = self
             .apps
             .iter()
             .filter(|a| can_upgrade(a) && bulk_upgrade_skip_reason(a).is_empty())
             .count();
 
-        let mut pending_upgrade: Option<InstalledApp> = None;
+        let mut pending_upgrade: Vec<InstalledApp> = Vec::new();
         let mut pending_elevated: Option<usize> = None;
         let mut pending_interactive: Option<usize> = None;
         let mut pending_info: Option<InstalledApp> = None;
@@ -565,28 +704,29 @@ impl AppsViewState {
                 "Buscar Actualizaciones",
                 Some(IconId::Refresh),
                 ActionRole::Ghost,
-                !busy,
+                !self.tasks.has("buscar") && !scanning,
             )
             .clicked()
             {
                 self.spawn_check_updates();
             }
 
-            let sel_can_up = selected_app.as_ref().map(can_upgrade).unwrap_or(false);
+            let up_lbl = match sel_upgradable.len() {
+                0 | 1 => "Actualizar App".to_string(),
+                n => format!("Actualizar seleccionadas ({n})"),
+            };
             if trodai_button(
                 ui,
                 icons,
                 pal,
-                "Actualizar App",
+                &up_lbl,
                 Some(IconId::Check),
                 ActionRole::Restore,
-                !busy && sel_can_up,
+                !sel_upgradable.is_empty(),
             )
             .clicked()
             {
-                if let Some(app) = selected_app.clone() {
-                    pending_upgrade = Some(app);
-                }
+                pending_upgrade = sel_upgradable.clone();
             }
 
             if batch_eligible > 0
@@ -597,11 +737,11 @@ impl AppsViewState {
                     &format!("Actualizar Seguras ({batch_eligible})"),
                     None,
                     ActionRole::Restore,
-                    !busy,
+                    !self.tasks.has("lote"),
                 )
                 .clicked()
             {
-                self.spawn_batch_upgrade();
+                self.request_batch_upgrade();
             }
 
             if let Some(ref ctrl) = self.batch_cancel {
@@ -620,22 +760,25 @@ impl AppsViewState {
                 }
             }
 
-            let can_uninst = selected_app
+            let can_uninst = single_selected
                 .as_ref()
-                .map(|a| a.protected_reason.is_empty())
-                .unwrap_or(false);
-            if trodai_button(
+                .is_some_and(|a| a.protected_reason.is_empty());
+            let uninst_resp = trodai_button(
                 ui,
                 icons,
                 pal,
                 "Desinstalar",
                 Some(IconId::Quarantine),
                 ActionRole::Risk,
-                !busy && can_uninst,
-            )
-            .clicked()
-            {
-                if let Some(app) = selected_app.clone() {
+                can_uninst,
+            );
+            let uninst_resp = if multi_selected {
+                uninst_resp.on_disabled_hover_text("Las aplicaciones se desinstalan de a una.")
+            } else {
+                uninst_resp
+            };
+            if uninst_resp.clicked() {
+                if let Some(app) = single_selected.clone() {
                     pending_uninstall = Some(app);
                 }
             }
@@ -765,7 +908,8 @@ impl AppsViewState {
         } else {
             TagTone::Neutral
         };
-        draw_summary_bar(ui, pal, sum_tone, &summary, self.busy_label());
+        let busy_lbl = self.busy_label();
+        draw_summary_bar(ui, pal, sum_tone, &summary, busy_lbl.as_deref());
 
         let rows: Vec<TableRow> = filtered_indices
             .iter()
@@ -860,22 +1004,47 @@ impl AppsViewState {
             240.0,
             None,
             "No hay aplicaciones que coincidan con el filtro.",
-            |menu_ui, row_id| {
+            |menu_ui, row_id, sel: &[usize]| {
+                // Varias filas: solo lo que aplica a todas (decision v0.6.5).
+                if sel.len() > 1 {
+                    let picked: Vec<&InstalledApp> =
+                        sel.iter().filter_map(|id| self.apps.get(*id)).collect();
+                    let upgradable: Vec<InstalledApp> = picked
+                        .iter()
+                        .filter(|a| can_upgrade(a))
+                        .map(|a| (*a).clone())
+                        .collect();
+                    if !upgradable.is_empty()
+                        && menu_ui
+                            .button(format!("Actualizar seleccionadas ({})", upgradable.len()))
+                            .clicked()
+                    {
+                        pending_upgrade = upgradable;
+                        menu_ui.close_menu();
+                    }
+                    if menu_ui
+                        .button(format!("Copiar nombres e ID ({})", picked.len()))
+                        .clicked()
+                    {
+                        let text = picked
+                            .iter()
+                            .map(|a| format!("{} | {}", a.name, a.winget_id))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        menu_ui.ctx().copy_text(text);
+                        menu_ui.close_menu();
+                    }
+                    return;
+                }
                 let Some(app) = self.apps.get(row_id).cloned() else {
                     return;
                 };
-                if can_upgrade(&app)
-                    && menu_ui
-                        .add_enabled(!busy, egui::Button::new("Actualizar ahora"))
-                        .clicked()
-                {
-                    pending_upgrade = Some(app.clone());
+                if can_upgrade(&app) && menu_ui.button("Actualizar ahora").clicked() {
+                    pending_upgrade = vec![app.clone()];
                     menu_ui.close_menu();
                 }
                 if app.upgrade_status == "needs_admin"
-                    && menu_ui
-                        .add_enabled(!busy, egui::Button::new("Actualizar (Admin UAC)"))
-                        .clicked()
+                    && menu_ui.button("Actualizar (Admin UAC)").clicked()
                 {
                     pending_elevated = Some(row_id);
                     menu_ui.close_menu();
@@ -883,17 +1052,12 @@ impl AppsViewState {
                 if matches!(
                     app.upgrade_status.as_str(),
                     "needs_interactive" | "uninstall_failed"
-                ) && menu_ui
-                    .add_enabled(!busy, egui::Button::new("Actualizar modo interactivo"))
-                    .clicked()
+                ) && menu_ui.button("Actualizar modo interactivo").clicked()
                 {
                     pending_interactive = Some(row_id);
                     menu_ui.close_menu();
                 }
-                if !app.winget_id.is_empty()
-                    && menu_ui
-                        .add_enabled(!busy, egui::Button::new("Informacion del paquete"))
-                        .clicked()
+                if !app.winget_id.is_empty() && menu_ui.button("Informacion del paquete").clicked()
                 {
                     pending_info = Some(app.clone());
                     menu_ui.close_menu();
@@ -914,11 +1078,7 @@ impl AppsViewState {
                         .copy_text(format!("{} | {}", app.name, app.winget_id));
                     menu_ui.close_menu();
                 }
-                if app.protected_reason.is_empty()
-                    && menu_ui
-                        .add_enabled(!busy, egui::Button::new("Desinstalar..."))
-                        .clicked()
-                {
+                if app.protected_reason.is_empty() && menu_ui.button("Desinstalar...").clicked() {
                     pending_uninstall = Some(app);
                     menu_ui.close_menu();
                 }
@@ -933,24 +1093,17 @@ impl AppsViewState {
             }
         }
 
-        if let Some(app) = pending_upgrade {
-            let procs = running_app_processes(&app);
-            if procs.is_empty() {
-                self.spawn_upgrade_single(app);
-            } else {
-                self.modal = Some(AppsModal::ConfirmRunningProcs {
-                    app: Box::new(app),
-                    procs,
-                });
-            }
+        if !pending_upgrade.is_empty() {
+            self.request_upgrades(pending_upgrade);
         }
-        if let Some(idx) = pending_elevated {
-            let (_, msg) = upgrade_app_winget_elevated(&mut self.apps[idx]);
-            self.status_banner = msg;
+        if let Some(app) = pending_elevated.and_then(|idx| self.apps.get(idx).cloned()) {
+            self.spawn_upgrade_elevated(app);
         }
         if let Some(idx) = pending_interactive {
-            let (_, msg) = upgrade_app_winget_interactive(&mut self.apps[idx]);
-            self.status_banner = msg;
+            if let Some(app) = self.apps.get_mut(idx) {
+                let (_, msg) = upgrade_app_winget_interactive(app);
+                self.status_banner = msg;
+            }
         }
         if let Some(app) = pending_info {
             self.spawn_package_info(app);
@@ -1045,10 +1198,24 @@ impl AppsViewState {
                     keep_modal = None;
                 }
             }
-            Some(AppsModal::ConfirmRunningProcs { ref app, ref procs }) => {
+            Some(AppsModal::ConfirmUpgrades {
+                ref apps,
+                batch,
+                ref skipped,
+                ref warnings,
+                ref runtimes,
+                ref procs,
+            }) => {
                 let mut action: Option<bool> = None;
-                let app_clone = (**app).clone();
-                egui::Window::new("Procesos abiertos detectados")
+                let apps_clone = apps.clone();
+                let n = apps_clone.len();
+                let names: Vec<String> = apps_clone.iter().map(|a| a.name.clone()).collect();
+                let title = if batch {
+                    "Actualizar apps seguras"
+                } else {
+                    "Confirmar actualizacion"
+                };
+                egui::Window::new(title)
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1059,22 +1226,94 @@ impl AppsViewState {
                             .rounding(Rounding::ZERO),
                     )
                     .show(ctx, |ui| {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} tiene procesos en ejecucion ({}). Conviene cerrarlos antes de actualizar.",
-                                app_clone.name,
-                                procs.join(", ")
-                            ))
-                            .size(12.0)
-                            .color(pal.text_primary),
+                        ui.set_max_width(460.0);
+                        let line = |ui: &mut egui::Ui, text: String, color: egui::Color32| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(text).size(12.0).color(color),
+                                )
+                                .wrap(),
+                            );
+                        };
+                        if batch {
+                            line(
+                                ui,
+                                format!(
+                                    "Se actualizaran {n} aplicaciones con winget, una por una: {}.",
+                                    short_list(&names, 8)
+                                ),
+                                pal.text_primary,
+                            );
+                        } else {
+                            line(
+                                ui,
+                                format!("Vas a actualizar {n} app(s): {}.", short_list(&names, 8)),
+                                pal.text_primary,
+                            );
+                        }
+                        if !skipped.is_empty() {
+                            line(
+                                ui,
+                                format!(
+                                    "Se omiten {} para revisar a mano (entornos de desarrollo o version mayor): {}.",
+                                    skipped.len(),
+                                    short_list(skipped, 6)
+                                ),
+                                pal.text_secondary,
+                            );
+                        }
+                        if !warnings.is_empty() {
+                            ui.add_space(4.0);
+                            line(ui, "Revisa estas antes de continuar:".to_string(), pal.tag_warn);
+                            for w in warnings.iter().take(8) {
+                                line(ui, format!("- {w}"), pal.text_secondary);
+                            }
+                            line(
+                                ui,
+                                "Si un proyecto depende de esa version, podria dejar de funcionar."
+                                    .to_string(),
+                                pal.text_secondary,
+                            );
+                        }
+                        if !runtimes.is_empty() {
+                            ui.add_space(4.0);
+                            line(
+                                ui,
+                                format!(
+                                    "{} lo usan WinOptiAI y muchos otros programas: guarda tu trabajo. Al terminar conviene reiniciar el equipo (o al menos cerrar y abrir WinOptiAI).",
+                                    short_list(runtimes, 3)
+                                ),
+                                pal.tag_warn,
+                            );
+                        }
+                        if !procs.is_empty() {
+                            ui.add_space(4.0);
+                            line(
+                                ui,
+                                format!(
+                                    "Estan abiertas ({}): su instalador podria fallar o quedarse esperando. Guarda tu trabajo y cierralas antes de continuar.",
+                                    short_list(procs, 6)
+                                ),
+                                pal.tag_warn,
+                            );
+                        }
+                        ui.add_space(4.0);
+                        line(
+                            ui,
+                            "Windows puede pedir permiso de administrador en algunas.".to_string(),
+                            pal.text_muted,
                         );
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
+                            let go_lbl = if n == 1 {
+                                "Actualizar".to_string()
+                            } else {
+                                format!("Actualizar {n} apps")
+                            };
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        egui::RichText::new("Continuar igual")
-                                            .color(pal.primary_fg),
+                                        egui::RichText::new(go_lbl).color(pal.primary_fg),
                                     )
                                     .fill(pal.primary_bg)
                                     .rounding(Rounding::ZERO),
@@ -1094,7 +1333,13 @@ impl AppsViewState {
                 if let Some(go) = action {
                     keep_modal = None;
                     if go {
-                        self.spawn_upgrade_single(app_clone);
+                        if batch {
+                            self.spawn_batch_upgrade(apps_clone);
+                        } else {
+                            for app in apps_clone {
+                                self.spawn_upgrade_single(app);
+                            }
+                        }
                     }
                 }
             }
@@ -1237,5 +1482,82 @@ impl AppsViewState {
             None => {}
         }
         self.modal = keep_modal;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(name: &str, version: &str, available: &str) -> InstalledApp {
+        InstalledApp {
+            app_id: name.to_ascii_lowercase(),
+            name: name.to_string(),
+            version: version.to_string(),
+            available_version: available.to_string(),
+            winget_id: format!("Test.{}", name.replace(' ', "")),
+            scope: "winget".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn batch_upgrade_asks_before_installing_anything() {
+        let mut st = AppsViewState {
+            apps: vec![
+                app("Editor Uno", "1.2.0", "1.3.0"),
+                app("Visor Dos", "4.0.1", "4.0.2"),
+                app("Herramienta Tres", "2.0.0", "3.0.0"),
+            ],
+            ..Default::default()
+        };
+        st.request_batch_upgrade();
+        assert!(!st.tasks.has("lote"), "no debe empezar sin confirmar");
+        match &st.modal {
+            Some(AppsModal::ConfirmUpgrades {
+                apps,
+                batch,
+                skipped,
+                ..
+            }) => {
+                assert!(*batch);
+                assert_eq!(apps.len(), 2);
+                assert_eq!(skipped, &vec!["Herramienta Tres".to_string()]);
+            }
+            _ => panic!("se esperaba la confirmacion del lote"),
+        }
+    }
+
+    #[test]
+    fn manual_upgrade_warns_about_major_jumps_and_shared_runtimes() {
+        let mut st = AppsViewState::default();
+        st.request_upgrades(vec![
+            app("Herramienta Tres", "2.0.0", "3.0.0"),
+            app(
+                "Microsoft Visual C++ 2015-2022 Redistributable (x64)",
+                "14.40",
+                "14.44",
+            ),
+        ]);
+        match &st.modal {
+            Some(AppsModal::ConfirmUpgrades {
+                batch,
+                warnings,
+                runtimes,
+                ..
+            }) => {
+                assert!(!*batch);
+                assert!(warnings.iter().any(|w| w.contains("de 2 a 3")));
+                assert_eq!(runtimes.len(), 1);
+            }
+            _ => panic!("se esperaba la confirmacion"),
+        }
+    }
+
+    #[test]
+    fn short_list_counts_the_rest() {
+        let items = ["a", "b", "c", "d"];
+        assert_eq!(short_list(&items, 2), "a, b y 2 mas");
+        assert_eq!(short_list(&items, 8), "a, b, c, d");
     }
 }

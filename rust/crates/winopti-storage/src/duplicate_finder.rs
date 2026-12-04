@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,9 +15,7 @@ use winopti_core::safety_guard::{
     default_app_data_dir, is_protected_path, is_safe_to_touch_file, BatchQuarantineResult,
     QuarantineVault,
 };
-use winopti_win32::{
-    attrs_skip_entry, create_ntfs_hardlink, file_volume_and_index, get_file_attributes,
-};
+use winopti_win32::{attrs_skip_entry, create_ntfs_hardlink, file_volume_and_index};
 
 use crate::junk_scanner::metadata_mtime_secs;
 use crate::program_guard::{find_mirrored_parents, is_program_dir_name, program_dir_reason};
@@ -263,15 +262,16 @@ pub fn find_duplicates(
             }
             for entry in entries {
                 let ep = entry.path();
-                let Ok(meta) = fs::symlink_metadata(&ep) else {
+                // Datos del propio listado (FindNextFileW): sin abrir cada archivo, que el
+                // antivirus revisaba uno por uno, y sin seguir enlaces.
+                let Ok(meta) = entry.metadata() else {
                     continue;
                 };
                 if meta.file_type().is_symlink() {
                     continue;
                 }
                 let is_dir = meta.file_type().is_dir();
-                let attrs = get_file_attributes(&ep);
-                if attrs_skip_entry(attrs, is_dir) {
+                if attrs_skip_entry(Some(meta.file_attributes()), is_dir) {
                     continue;
                 }
                 if is_dir {

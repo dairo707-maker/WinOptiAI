@@ -1,72 +1,71 @@
-# Guia de Instalacion — WinOptiAI
+# Guía de instalación — WinOptiAI
 
-Esta guia explica como ubicar los ejecutables generados, completar la instalacion paso a paso en Windows 11 con seleccion de directorio, verificar la integridad criptografica (`SHA-256`) y desinstalar la aplicacion de forma limpia.
-
----
-
-## 1. Donde encontrar el instalador y las variantes disponibles
-
-Dentro de la carpeta `dist\` del proyecto (o en la seccion **Releases** de GitHub) se encuentran dos ejecutables oficiales:
-
-1. **`WinOptiAI-Setup.exe` (Recomendado):** instalador nativo de Windows (Inno Setup 6) con asistente paso a paso, seleccion de directorio, creacion de accesos directos y desinstalador oficial integrado en Windows.
-   - Ruta local en este proyecto: `dist\WinOptiAI-Setup.exe`
-2. **`WinOptiAI-Portable.exe`:** ejecutable autonomo de un solo archivo (`--onefile`) ideal para ejecutar desde una memoria USB o carpeta sin instalacion previa.
+Esta guía explica cómo descargar WinOptiAI, comprobar que el archivo es el oficial, instalarlo paso a paso en Windows 11 y desinstalarlo sin dejar restos.
 
 ---
 
-## 2. Verificacion de Integridad (Opcional pero Recomendada)
+## 1. Qué descargar
 
-Antes de ejecutar cualquier binario descargado de internet, compruebe que su firma SHA-256 coincida con `dist\SHA256SUMS.txt`:
+En la sección **Releases** de GitHub (`github.com/dairo707-maker/WinOptiAI/releases/latest`) hay tres archivos:
+
+1. **`WinOptiAI-Setup.exe` (recomendado):** instalador de Windows con asistente paso a paso, accesos directos, actualizaciones desde la propia app y desinstalador oficial.
+2. **`WinOptiAI-Portable.exe`:** la misma aplicación en un solo archivo, para usarla sin instalar (por ejemplo, desde una memoria USB). No desempaca nada en la carpeta temporal.
+3. **`SHA256SUMS.txt`:** las huellas SHA-256 de los dos ejecutables, para comprobar que no fueron alterados.
+
+Requisitos: Windows 11 de 64 bits. No necesita Python ni otros programas.
+
+---
+
+## 2. Comprobar que el archivo es el oficial (recomendado)
+
+En PowerShell, dentro de la carpeta donde descargó los archivos:
 
 ```powershell
-Get-FileHash .\dist\WinOptiAI-Setup.exe -Algorithm SHA256
-Get-Content .\dist\SHA256SUMS.txt
+Get-FileHash .\WinOptiAI-Setup.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
 ```
 
-> **Aviso de Windows SmartScreen ("Windows protegio su PC — Editor desconocido"):**
-> Al descargar el instalador en un equipo nuevo, Windows SmartScreen muestra este aviso mientras el binario open source no cuente con certificado comercial Authenticode (Azure Trusted Signing / EV). Para verificar y ejecutar con total seguridad en 1 clic:
-> 1. Haz clic en **Mas informacion** -> **Ejecutar de todas formas** (o en PowerShell: `Unblock-File .\WinOptiAI-Setup.exe`).
-> 2. Opcional: comprueba el hash SHA-256 arriba indicado con `SHA256SUMS.txt`.
->
-> *(Nota para compiladores: si cuentas con certificado Authenticode `.pfx` o token en almacen de Windows, define `WINOPTIAI_SIGN_PFX` + `WINOPTIAI_SIGN_PASS` o `WINOPTIAI_SIGN_SHA1` antes de correr `scripts/build_exe.py` y los binarios saldran firmados automaticamente con `signtool.exe`.)*
+Las dos huellas deben ser idénticas. El actualizador de la app hace esta misma comprobación por su cuenta y no instala nada si no coinciden.
+
+> **Aviso de Windows SmartScreen ("Windows protegió su PC", editor desconocido):**
+> WinOptiAI es de código abierto y todavía no tiene certificado de firma de código, por eso Windows puede mostrar este aviso la primera vez.
+> 1. Compruebe la huella SHA-256 como se indica arriba.
+> 2. Haga clic en **Más información** y luego en **Ejecutar de todas formas** (o en PowerShell: `Unblock-File .\WinOptiAI-Setup.exe`).
 
 ---
 
-## 3. Instalacion Paso a Paso (`WinOptiAI-Setup.exe`)
+## 3. Instalación paso a paso (`WinOptiAI-Setup.exe`)
 
-Haga doble clic sobre **`WinOptiAI-Setup.exe`** y siga los 6 pasos del asistente estandar de Windows:
+### Paso 1: Idioma y alcance
+Elija el idioma del asistente (español, inglés o portugués) y cómo instalar:
+- **Solo para mí (recomendado):** instala en `%LOCALAPPDATA%\Programs\WinOptiAI` sin pedir permisos de administrador.
+- **Para todos los usuarios:** instala en `C:\Program Files\WinOptiAI` y Windows pide confirmación (UAC).
 
-### Paso 1: Modo de Instalacion (Alcance)
-El asistente le preguntara como desea instalar:
-- **Instalar solo para mi (recomendado):** instala en `%LOCALAPPDATA%\Programs\WinOptiAI` sin requerir permisos de administrador (UAC).
-- **Instalar para todos los usuarios:** instala en `C:\Program Files\WinOptiAI` (solicitara confirmacion UAC de Windows).
+### Paso 2: Licencia
+Lea la licencia de código abierto **MIT**, marque **Acepto el acuerdo** y pulse **Siguiente**.
 
-### Paso 2: Acuerdo de Licencia
-Revise la licencia de codigo abierto **MIT** y seleccione **Acepto el acuerdo** -> **Siguiente >**.
+### Paso 3: Carpeta de destino
+El asistente propone la carpeta según el alcance elegido. Para usar otra (por ejemplo `D:\Herramientas\WinOptiAI`), pulse **Examinar...**, elija la carpeta y pulse **Siguiente**.
 
-### Paso 3: Seleccionar Carpeta de Destino (Directorio)
-Por defecto el asistente propone la ruta segun el alcance elegido en el Paso 1.
-- Para instalar en otra unidad o carpeta personalizada (por ejemplo `D:\Herramientas\WinOptiAI`), haga clic en el boton **Examinar...**, elija el directorio deseado y pulse **Siguiente >**.
-- En la parte inferior podra verificar el espacio libre disponible y el espacio requerido (~115 MB descomprimidos).
+### Paso 4: Carpeta del Menú Inicio
+Confirme el nombre (`WinOptiAI`) o marque *No crear una carpeta en el Menú Inicio* y pulse **Siguiente**.
 
-### Paso 4: Carpeta del Menu Inicio
-Confirme el nombre de carpeta del Menu Inicio (`WinOptiAI`) o seleccione *No crear una carpeta en el Menu Inicio* -> **Siguiente >**.
-
-### Paso 5: Seleccionar Tareas Adicionales
-Marque segun su preferencia:
+### Paso 5: Tareas adicionales
 - **Crear un acceso directo en el Escritorio**
-- **Crear acceso directo en el Menu Inicio**
-- **Iniciar WinOptiAI minimizado en la bandeja al arrancar Windows** *(opcional, desmarcado por defecto; util si desea monitoreo pasivo SRE continuo)*
+- **Crear acceso directo en el Menú Inicio**
+- **Iniciar WinOptiAI minimizado en la bandeja al arrancar Windows** *(opcional, desmarcado por defecto)*
 
-### Paso 6: Instalacion y Finalizacion
-Haga clic en **Instalar**. Verá la barra de progreso copiando `WinOptiAI.exe`, la licencia y las guias tecnicas. Al finalizar, deje marcada la casilla **Ejecutar WinOptiAI ahora** y pulse **Finalizar**.
+### Paso 6: Instalar y terminar
+Pulse **Instalar**. Al terminar, deje marcada **Ejecutar WinOptiAI ahora** y pulse **Finalizar**. La primera vez se abre el recorrido guiado de 7 pasos.
+
+Si actualiza desde una versión anterior con WinOptiAI abierta, el instalador la cierra de forma ordenada, la actualiza y la vuelve a abrir. La configuración, el historial y la Bóveda de Cuarentena se conservan. Después de actualizar, la app muestra una vez las **Novedades** de la versión.
+
+Si creó la carpeta del Menú Inicio, allí quedan también **Novedades de WinOptiAI** y esta **Guía de instalación**.
 
 ---
 
-## 4. Desinstalacion Limpia
+## 4. Desinstalación limpia
 
-WinOptiAI registra su desinstalador oficial en Windows y nunca deja procesos ocultos ni archivos huerfanos en el sistema:
-
-1. Abra **Configuracion de Windows** -> **Aplicaciones** -> **Aplicaciones instaladas** (o ejecute *Desinstalar WinOptiAI* desde el Menu Inicio).
-2. Busque **WinOptiAI** y haga clic en **Desinstalar**.
-3. Si desea eliminar tambien la Boveda de Cuarentena y configuracion local, revise manualmente la carpeta `%LOCALAPPDATA%\WinOptiAI` despues de restaurar cualquier archivo necesario.
+1. Abra **Configuración** de Windows, entre en **Aplicaciones** y luego en **Aplicaciones instaladas** (o use *Desinstalar WinOptiAI* en el Menú Inicio).
+2. Busque **WinOptiAI** y pulse **Desinstalar**.
+3. La configuración, el historial y la Bóveda de Cuarentena quedan en `%LOCALAPPDATA%\WinOptiAI` por si vuelve a instalar. Si quiere borrarlos, restaure primero de la Bóveda cualquier archivo que necesite y luego elimine esa carpeta a mano.

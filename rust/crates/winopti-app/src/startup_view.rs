@@ -1,8 +1,5 @@
 //! Vista nativa M5 homologada: Inicio de Windows Inteligente con tabla semaforo y sugerencias seguras.
 
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
-
 use winopti_apps::startup_manager::{
     read_last_boot_summary, scan_startup_items, set_startup_item_enabled, BootSummary, StartupItem,
 };
@@ -12,6 +9,7 @@ use winopti_core::sre_policy::SREPolicyEngine;
 
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
+use crate::task_queue::ViewTasks;
 use crate::theme::{TagTone, TrodaiPalette};
 use crate::widgets::{
     draw_guide_strip, draw_summary_bar, draw_view_header, trodai_button, ActionRole,
@@ -37,11 +35,14 @@ enum StartupBgMsg {
         ok: bool,
         msg: String,
     },
-    BatchDisabled {
+    BatchApplied {
         updated: Vec<StartupItem>,
         summary: String,
     },
 }
+
+/// Cambios en Run, tareas programadas y servicios: de a uno, en orden de llegada.
+const STARTUP_LANE: Option<&str> = Some("inicio");
 
 const STARTUP_COLUMNS: &[TableColumn] = &[
     TableColumn::new("SEMAFORO", 112.0, CellAlign::Center).min_width(86.0),
@@ -62,7 +63,7 @@ pub struct StartupViewState {
     table_state: DataTableState,
     boot: BootSummary,
     status_banner: String,
-    bg_rx: Option<(String, Receiver<StartupBgMsg>)>,
+    tasks: ViewTasks<StartupBgMsg>,
     pub audit_dirty: bool,
 }
 
@@ -78,19 +79,15 @@ impl Default for StartupViewState {
             boot: BootSummary::default(),
             status_banner: "Desactiva o pausa apps de arranque segun uso real (100% reversible)."
                 .to_string(),
-            bg_rx: None,
+            tasks: ViewTasks::new("Inicio de Windows"),
             audit_dirty: false,
         }
     }
 }
 
 impl StartupViewState {
-    pub fn is_busy(&self) -> bool {
-        self.bg_rx.is_some()
-    }
-
-    pub fn busy_label(&self) -> Option<&str> {
-        self.bg_rx.as_ref().map(|(lbl, _)| lbl.as_str())
+    pub fn busy_label(&self) -> Option<String> {
+        self.tasks.busy_label()
     }
 
     pub fn has_scanned(&self) -> bool {
@@ -105,110 +102,154 @@ impl StartupViewState {
     }
 
     pub fn poll_bg(&mut self) {
-        let mut done = false;
-        if let Some((_, ref rx)) = self.bg_rx {
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    StartupBgMsg::Progress(txt) => {
-                        self.status_banner = txt;
+        for msg in self.tasks.drain() {
+            match msg {
+                StartupBgMsg::Progress(txt) => {
+                    self.status_banner = txt;
+                }
+                StartupBgMsg::Scanned { items, boot } => {
+                    self.status_banner = format!(
+                        "{} entradas analizadas (Uptime: {}).",
+                        items.len(),
+                        boot.uptime_label
+                    );
+                    self.items = items;
+                    self.boot = boot;
+                    // Las filas se identifican por posicion: una lista nueva anula la seleccion.
+                    self.table_state.clear_selection();
+                }
+                StartupBgMsg::Toggled { item, ok, msg } => {
+                    if let Some(slot) = self.items.iter_mut().find(|x| x.item_id == item.item_id) {
+                        *slot = *item;
                     }
-                    StartupBgMsg::Scanned { items, boot } => {
-                        self.status_banner = format!(
-                            "{} entradas analizadas (Uptime: {}).",
-                            items.len(),
-                            boot.uptime_label
-                        );
-                        self.items = items;
-                        self.boot = boot;
-                        done = true;
-                    }
-                    StartupBgMsg::Toggled { item, ok, msg } => {
-                        if let Some(slot) =
-                            self.items.iter_mut().find(|x| x.item_id == item.item_id)
-                        {
-                            *slot = *item;
-                        }
-                        self.status_banner = msg;
-                        if ok {
-                            self.audit_dirty = true;
-                        }
-                        done = true;
-                    }
-                    StartupBgMsg::BatchDisabled { updated, summary } => {
-                        for it in updated {
-                            if let Some(slot) =
-                                self.items.iter_mut().find(|x| x.item_id == it.item_id)
-                            {
-                                *slot = it;
-                            }
-                        }
-                        self.status_banner = summary;
+                    self.status_banner = msg;
+                    if ok {
                         self.audit_dirty = true;
-                        done = true;
                     }
                 }
+                StartupBgMsg::BatchApplied { updated, summary } => {
+                    for it in updated {
+                        if let Some(slot) = self.items.iter_mut().find(|x| x.item_id == it.item_id)
+                        {
+                            *slot = it;
+                        }
+                    }
+                    self.status_banner = summary;
+                    self.audit_dirty = true;
+                }
             }
-        }
-        if done {
-            self.bg_rx = None;
         }
     }
 
     fn spawn_scan(&mut self) {
-        if self.is_busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((
-            "Analizando Run, carpetas Startup, tareas programadas y servicios...".to_string(),
-            rx,
-        ));
-        thread::spawn(move || {
-            let boot = read_last_boot_summary();
-            let items = scan_startup_items(|_, msg| {
-                let _ = tx.send(StartupBgMsg::Progress(msg.to_string()));
-            });
-            let _ = tx.send(StartupBgMsg::Scanned { items, boot });
-        });
+        self.tasks.spawn(
+            "scan",
+            "Analizando Run, carpetas Startup, tareas programadas y servicios...",
+            STARTUP_LANE,
+            false,
+            move |tx| {
+                let boot = read_last_boot_summary();
+                let items = scan_startup_items(|_, msg| {
+                    let _ = tx.send(StartupBgMsg::Progress(msg.to_string()));
+                });
+                let _ = tx.send(StartupBgMsg::Scanned { items, boot });
+            },
+        );
     }
 
-    fn spawn_toggle(&mut self, mut item: StartupItem, enable: bool) {
-        if self.is_busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((
-            format!(
-                "{} {}...",
-                if enable {
+    /// Activa o desactiva una o varias entradas (una tarea por lote, en la cola global).
+    fn spawn_toggle_many(&mut self, mut items: Vec<StartupItem>, enable: bool) {
+        match items.len() {
+            0 => {}
+            1 => self.spawn_toggle(items.remove(0), enable),
+            total => {
+                let mut ids: Vec<&str> = items.iter().map(|i| i.item_id.as_str()).collect();
+                ids.sort_unstable();
+                let key = format!("lote:{enable}:{}", ids.join("|"));
+                let verb: &'static str = if enable {
                     "Reactivando"
                 } else {
                     "Desactivando"
-                },
-                item.name
-            ),
-            rx,
-        ));
-        thread::spawn(move || {
-            let (ok, msg) = match SREPolicyEngine::new(None) {
-                Ok(eng) => {
-                    let bmgr = PreOpBackupManager::new(None).ok();
-                    set_startup_item_enabled(&mut item, enable, &eng, bmgr.as_ref())
-                }
-                Err(e) => (false, format!("Error SREPolicyEngine: {e}")),
-            };
-            let _ = tx.send(StartupBgMsg::Toggled {
-                item: Box::new(item),
-                ok,
-                msg,
+                };
+                let label = format!("{verb} {total} entradas de inicio...");
+                self.tasks
+                    .spawn(key, label, STARTUP_LANE, false, move |tx| {
+                        let mut ok_n = 0usize;
+                        match SREPolicyEngine::new(None) {
+                            Ok(eng) => {
+                                let bmgr = PreOpBackupManager::new(None).ok();
+                                for (i, it) in items.iter_mut().enumerate() {
+                                    let _ = tx.send(StartupBgMsg::Progress(format!(
+                                        "{verb} {} ({}/{total})...",
+                                        it.name,
+                                        i + 1
+                                    )));
+                                    let (ok, _) =
+                                        set_startup_item_enabled(it, enable, &eng, bmgr.as_ref());
+                                    if ok {
+                                        ok_n += 1;
+                                    }
+                                }
+                                let _ = eng.record_audit_event(
+                                    "USER",
+                                    if enable {
+                                        "STARTUP_BULK_ENABLE"
+                                    } else {
+                                        "STARTUP_BULK_DISABLE"
+                                    },
+                                    &format!("{ok_n}/{total} entrada(s) de inicio cambiadas."),
+                                    0.0,
+                                );
+                            }
+                            Err(e) => {
+                                let _ = tx.send(StartupBgMsg::Progress(format!(
+                                    "Error SREPolicyEngine: {e}"
+                                )));
+                            }
+                        }
+                        let summary = if enable {
+                            format!("{ok_n} de {total} entradas reactivadas.")
+                        } else {
+                            format!("{ok_n} de {total} entradas desactivadas de forma reversible.")
+                        };
+                        let _ = tx.send(StartupBgMsg::BatchApplied {
+                            updated: items,
+                            summary,
+                        });
+                    });
+            }
+        }
+    }
+
+    fn spawn_toggle(&mut self, mut item: StartupItem, enable: bool) {
+        let label = format!(
+            "{} {}...",
+            if enable {
+                "Reactivando"
+            } else {
+                "Desactivando"
+            },
+            item.name
+        );
+        let key = format!("toggle:{}", item.item_id);
+        self.tasks
+            .spawn(key, label, STARTUP_LANE, false, move |tx| {
+                let (ok, msg) = match SREPolicyEngine::new(None) {
+                    Ok(eng) => {
+                        let bmgr = PreOpBackupManager::new(None).ok();
+                        set_startup_item_enabled(&mut item, enable, &eng, bmgr.as_ref())
+                    }
+                    Err(e) => (false, format!("Error SREPolicyEngine: {e}")),
+                };
+                let _ = tx.send(StartupBgMsg::Toggled {
+                    item: Box::new(item),
+                    ok,
+                    msg,
+                });
             });
-        });
     }
 
     fn spawn_apply_safe_suggestions(&mut self) {
-        if self.is_busy() {
-            return;
-        }
         let mut candidates: Vec<StartupItem> = self
             .items
             .iter()
@@ -220,40 +261,37 @@ impl StartupViewState {
                 "No hay entradas activas con recomendacion segura DESACTIVAR.".to_string();
             return;
         }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((
-            format!(
-                "Desactivando {} sugerencia(s) segura(s)...",
-                candidates.len()
-            ),
-            rx,
-        ));
-        thread::spawn(move || {
-            let mut ok_n = 0usize;
-            if let Ok(eng) = SREPolicyEngine::new(None) {
-                let bmgr = PreOpBackupManager::new(None).ok();
-                for it in &mut candidates {
-                    let (ok, _) = set_startup_item_enabled(it, false, &eng, bmgr.as_ref());
-                    if ok {
-                        ok_n += 1;
+        let label = format!(
+            "Desactivando {} sugerencia(s) segura(s)...",
+            candidates.len()
+        );
+        self.tasks
+            .spawn("sugerencias", label, STARTUP_LANE, false, move |tx| {
+                let mut ok_n = 0usize;
+                if let Ok(eng) = SREPolicyEngine::new(None) {
+                    let bmgr = PreOpBackupManager::new(None).ok();
+                    for it in &mut candidates {
+                        let (ok, _) = set_startup_item_enabled(it, false, &eng, bmgr.as_ref());
+                        if ok {
+                            ok_n += 1;
+                        }
                     }
+                    let _ = eng.record_audit_event(
+                        "USER",
+                        "STARTUP_SAFE_BATCH",
+                        &format!("{ok_n} entrada(s) de arranque pausadas/desactivadas."),
+                        0.0,
+                    );
                 }
-                let _ = eng.record_audit_event(
-                    "USER",
-                    "STARTUP_SAFE_BATCH",
-                    &format!("{ok_n} entrada(s) de arranque pausadas/desactivadas."),
-                    0.0,
+                let summary = format!(
+                    "Sugerencias aplicadas: {ok_n}/{} entrada(s) desactivadas de forma reversible.",
+                    candidates.len()
                 );
-            }
-            let summary = format!(
-                "Sugerencias aplicadas: {ok_n}/{} entrada(s) desactivadas de forma reversible.",
-                candidates.len()
-            );
-            let _ = tx.send(StartupBgMsg::BatchDisabled {
-                updated: candidates,
-                summary,
+                let _ = tx.send(StartupBgMsg::BatchApplied {
+                    updated: candidates,
+                    summary,
+                });
             });
-        });
     }
 
     pub fn ui(
@@ -276,7 +314,7 @@ impl StartupViewState {
             .map(|i| i.ram_mb)
             .sum();
         let dis_rec = self.suggested_disable_count();
-        let busy = self.is_busy();
+        let scanning = self.tasks.has("scan");
 
         draw_view_header(
             ui,
@@ -291,7 +329,7 @@ impl StartupViewState {
                     "Analizar Inicio",
                     Some(IconId::Startup),
                     ActionRole::Primary,
-                    !busy,
+                    !scanning,
                 )
                 .clicked()
                 {
@@ -313,11 +351,24 @@ impl StartupViewState {
             &mut self.guide_expanded,
         );
 
-        let selected_item = self
+        // Seleccion multiple: los botones actuan sobre todas las filas elegidas que apliquen.
+        let selected: Vec<&StartupItem> = self
             .table_state
-            .selected_row
-            .and_then(|id| self.items.get(id).cloned());
-        let mut toggle_req: Option<(StartupItem, bool)> = None;
+            .selected_ids()
+            .into_iter()
+            .filter_map(|id| self.items.get(id))
+            .collect();
+        let to_disable: Vec<StartupItem> = selected
+            .iter()
+            .filter(|it| it.enabled && !it.protected)
+            .map(|it| (*it).clone())
+            .collect();
+        let to_enable: Vec<StartupItem> = selected
+            .iter()
+            .filter(|it| !it.enabled)
+            .map(|it| (*it).clone())
+            .collect();
+        let mut toggle_req: Option<(Vec<StartupItem>, bool)> = None;
 
         ui.horizontal_wrapped(|ui| {
             if trodai_button(
@@ -327,51 +378,47 @@ impl StartupViewState {
                 &format!("Aplicar Sugerencias Seguras ({dis_rec})"),
                 Some(IconId::Check),
                 ActionRole::Move,
-                !busy && dis_rec > 0,
+                dis_rec > 0 && !self.tasks.has("sugerencias"),
             )
             .clicked()
             {
                 self.spawn_apply_safe_suggestions();
             }
 
-            let can_disable = selected_item
-                .as_ref()
-                .map(|it| it.enabled && !it.protected)
-                .unwrap_or(false);
+            let dis_lbl = match to_disable.len() {
+                0 | 1 => "Desactivar".to_string(),
+                n => format!("Desactivar ({n})"),
+            };
             if trodai_button(
                 ui,
                 icons,
                 pal,
-                "Desactivar",
+                &dis_lbl,
                 None,
                 ActionRole::Move,
-                !busy && can_disable,
+                !to_disable.is_empty(),
             )
             .clicked()
             {
-                if let Some(it) = selected_item.clone() {
-                    toggle_req = Some((it, false));
-                }
+                toggle_req = Some((to_disable.clone(), false));
             }
 
-            let can_enable = selected_item
-                .as_ref()
-                .map(|it| !it.enabled)
-                .unwrap_or(false);
+            let ena_lbl = match to_enable.len() {
+                0 | 1 => "Reactivar".to_string(),
+                n => format!("Reactivar ({n})"),
+            };
             if trodai_button(
                 ui,
                 icons,
                 pal,
-                "Reactivar",
+                &ena_lbl,
                 None,
                 ActionRole::Restore,
-                !busy && can_enable,
+                !to_enable.is_empty(),
             )
             .clicked()
             {
-                if let Some(it) = selected_item.clone() {
-                    toggle_req = Some((it, true));
-                }
+                toggle_req = Some((to_enable.clone(), true));
             }
 
             for (flt, label) in [
@@ -421,7 +468,8 @@ impl StartupViewState {
         } else {
             TagTone::Neutral
         };
-        draw_summary_bar(ui, pal, sum_tone, &summary, self.busy_label());
+        let busy_lbl = self.busy_label();
+        draw_summary_bar(ui, pal, sum_tone, &summary, busy_lbl.as_deref());
 
         let q = self.search.trim().to_ascii_lowercase();
         let mut filtered_indices: Vec<usize> = self
@@ -525,21 +573,65 @@ impl StartupViewState {
             240.0,
             None,
             "No hay entradas de inicio con el filtro actual.",
-            |menu_ui, row_id| {
+            |menu_ui, row_id, sel: &[usize]| {
+                // Menu de varias filas: solo lo que aplica a la seleccion (decision v0.6.5).
+                if sel.len() > 1 {
+                    let items: Vec<&StartupItem> =
+                        sel.iter().filter_map(|id| self.items.get(*id)).collect();
+                    let dis: Vec<StartupItem> = items
+                        .iter()
+                        .filter(|it| it.enabled && !it.protected)
+                        .map(|it| (*it).clone())
+                        .collect();
+                    let ena: Vec<StartupItem> = items
+                        .iter()
+                        .filter(|it| !it.enabled)
+                        .map(|it| (*it).clone())
+                        .collect();
+                    if !dis.is_empty()
+                        && menu_ui
+                            .button(format!("Desactivar seleccionadas ({})", dis.len()))
+                            .clicked()
+                    {
+                        toggle_req = Some((dis, false));
+                        menu_ui.close_menu();
+                    }
+                    if !ena.is_empty()
+                        && menu_ui
+                            .button(format!("Reactivar seleccionadas ({})", ena.len()))
+                            .clicked()
+                    {
+                        toggle_req = Some((ena, true));
+                        menu_ui.close_menu();
+                    }
+                    if menu_ui
+                        .button(format!("Copiar {} filas", items.len()))
+                        .clicked()
+                    {
+                        let text = items
+                            .iter()
+                            .map(|it| {
+                                format!(
+                                    "{} | {} | {} | {}",
+                                    it.recommendation, it.name, it.scope, it.reason
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        menu_ui.ctx().copy_text(text);
+                        menu_ui.close_menu();
+                    }
+                    return;
+                }
                 let Some(it) = self.items.get(row_id).cloned() else {
                     return;
                 };
-                let action_lbl = if it.enabled {
-                    "Desactivar inicio"
-                } else {
-                    "Reactivar inicio"
-                };
-                let allowed = !busy && !(it.enabled && it.protected);
-                if menu_ui
-                    .add_enabled(allowed, egui::Button::new(action_lbl))
-                    .clicked()
-                {
-                    toggle_req = Some((it.clone(), !it.enabled));
+                if it.enabled && !it.protected && menu_ui.button("Desactivar inicio").clicked() {
+                    toggle_req = Some((vec![it.clone()], false));
+                    menu_ui.close_menu();
+                }
+                if !it.enabled && menu_ui.button("Reactivar inicio").clicked() {
+                    toggle_req = Some((vec![it.clone()], true));
                     menu_ui.close_menu();
                 }
                 if menu_ui.button("Copiar comando").clicked() {
@@ -556,8 +648,8 @@ impl StartupViewState {
             },
         );
 
-        if let Some((item, enable)) = toggle_req {
-            self.spawn_toggle(item, enable);
+        if let Some((items, enable)) = toggle_req {
+            self.spawn_toggle_many(items, enable);
         }
     }
 }

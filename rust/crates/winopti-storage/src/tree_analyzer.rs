@@ -3,11 +3,12 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use winopti_core::safety_guard::is_protected_path;
-use winopti_win32::{attrs_skip_entry, get_file_attributes};
+use winopti_win32::attrs_skip_entry;
 
 use crate::junk_scanner::metadata_mtime_secs;
 use crate::ProgressCallback;
@@ -137,15 +138,15 @@ fn walk_dir(
             }
         }
         let ep = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&ep) else {
+        // Datos del propio listado (FindNextFileW): sin abrir cada archivo ni seguir enlaces.
+        let Ok(meta) = entry.metadata() else {
             continue;
         };
         if meta.file_type().is_symlink() {
             continue;
         }
         let is_dir = meta.file_type().is_dir();
-        let attrs = get_file_attributes(&ep);
-        if attrs_skip_entry(attrs, is_dir) {
+        if attrs_skip_entry(Some(meta.file_attributes()), is_dir) {
             continue;
         }
         if is_dir {

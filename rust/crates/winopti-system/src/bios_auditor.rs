@@ -2,10 +2,15 @@
 
 use chrono::{Datelike, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use sysinfo::System;
 use winopti_core::ps_runner::run_ps;
 use winopti_core::sre_policy::{recommended_ram_threshold_gb, SREPolicyEngine};
-use winopti_win32::{get_memory_snapshot, open_uri_or_tool, run_elevated_command};
+
+use winopti_win32::{
+    get_memory_snapshot, open_uri_or_tool, read_reg_values, run_elevated_command,
+    run_elevated_command_wait, ElevatedRun, RegHive,
+};
 
 use crate::drives::optimize_volume_elevated;
 use crate::thermal_controller::{
@@ -13,6 +18,64 @@ use crate::thermal_controller::{
 };
 
 pub const SERVICING_ACTIONS: &[&str] = &["run_sfc_dism", "run_winsxs_cleanup"];
+const POWER_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Power";
+
+/// Valor actual de `HiberbootEnabled` (inicio rapido); `None` si Windows no deja leerlo.
+pub fn read_hiberboot_enabled() -> Option<u32> {
+    read_reg_values(RegHive::HKLM, POWER_KEY)
+        .into_iter()
+        .find(|v| v.name.eq_ignore_ascii_case("HiberbootEnabled"))
+        .and_then(|v| v.value_str.trim().parse().ok())
+}
+
+/// Veredicto de "Desactivar inicio rapido": solo se da por hecho si el Registro lo confirma.
+pub fn fast_startup_result(outcome: ElevatedRun, hiberboot_now: Option<u32>) -> (bool, String) {
+    match outcome {
+        ElevatedRun::NotStarted => (false, "Operacion cancelada en solicitud UAC.".to_string()),
+        _ if hiberboot_now == Some(0) => (
+            true,
+            "Inicio rapido desactivado (aplica en el proximo apagado).".to_string(),
+        ),
+        ElevatedRun::Exited(0) => (
+            false,
+            "Windows no confirmo el cambio del inicio rapido; revisalo en Opciones de energia."
+                .to_string(),
+        ),
+        ElevatedRun::Exited(code) => (
+            false,
+            format!("reg.exe no pudo desactivar el inicio rapido (codigo {code})."),
+        ),
+        ElevatedRun::StillRunning => (
+            false,
+            "El cambio del inicio rapido sigue en proceso; vuelve a auditar en un momento."
+                .to_string(),
+        ),
+    }
+}
+
+/// Veredicto de "Reiniciar a UEFI/BIOS" segun el codigo real de `shutdown.exe /r /fw`.
+pub fn uefi_restart_result(outcome: ElevatedRun) -> (bool, String) {
+    match outcome {
+        ElevatedRun::Exited(0) => (
+            true,
+            "Reinicio a configuracion UEFI/BIOS programado en 5 segundos.".to_string(),
+        ),
+        ElevatedRun::NotStarted => (
+            false,
+            "Reinicio a UEFI cancelado en solicitud UAC.".to_string(),
+        ),
+        ElevatedRun::Exited(code) => (
+            false,
+            format!(
+                "Windows no programo el reinicio a UEFI (codigo {code}); este equipo puede no admitir el arranque directo al firmware."
+            ),
+        ),
+        ElevatedRun::StillRunning => (
+            true,
+            "Reinicio a UEFI solicitado; Windows aun lo esta procesando.".to_string(),
+        ),
+    }
+}
 pub const SERVICING_PROCESS_NAMES: &[&str] = &["dism.exe", "dismhost.exe", "sfc.exe"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,7 +123,14 @@ pub struct HardwareAuditReport {
     pub bios_age_years: Option<f64>,
     pub tpm_present: bool,
     pub tpm_ready: bool,
+    /// `false` si Windows no dejo leer el TPM (Get-Tpm exige administrador): se muestra
+    /// "Requiere admin" en vez de un "NO" falso.
+    #[serde(default)]
+    pub tpm_checked: bool,
     pub bitlocker_active: bool,
+    /// `false` si no se pudo leer el estado de BitLocker de C:.
+    #[serde(default)]
+    pub bitlocker_checked: bool,
     pub secure_boot_enabled: Option<bool>,
     pub hvci_enabled: Option<bool>,
     pub fast_startup_enabled: Option<bool>,
@@ -155,6 +225,13 @@ $hvci = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Sc
 $fastBoot = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name 'HiberbootEnabled' -ErrorAction SilentlyContinue).HiberbootEnabled
 $tpm = Get-Tpm -ErrorAction SilentlyContinue
 $bitlocker = (Get-BitLockerVolume -MountPoint 'C:' -ErrorAction SilentlyContinue).ProtectionStatus
+if ($null -eq $bitlocker) {
+    # Sin administrador: propiedad del Explorador (1 = protegido; 2 a 5 = sin proteccion activa).
+    try {
+        $blv = (New-Object -ComObject Shell.Application).NameSpace('C:').Self.ExtendedProperty('System.Volume.BitLockerProtection')
+        if ($null -ne $blv) { $bitlocker = if ([int]$blv -eq 1) { 1 } else { 0 } }
+    } catch {}
+}
 $bat = Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue | Select-Object -First 1
 $batStatic = Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue | Select-Object -First 1
 
@@ -312,7 +389,9 @@ pub fn parse_hardware_audit_json(
         bios_age_years: bios_age_years(&payload.bios_date),
         tpm_present: payload.tpm_present.unwrap_or(false),
         tpm_ready: payload.tpm_ready.unwrap_or(false),
+        tpm_checked: payload.tpm_present.is_some(),
         bitlocker_active: payload.bitlocker_c == Some(1),
+        bitlocker_checked: payload.bitlocker_c.is_some(),
         secure_boot_enabled: payload.secure_boot,
         hvci_enabled: payload.hvci.map(|v| v == 1),
         fast_startup_enabled: payload.fast_boot.map(|v| v == 1),
@@ -620,20 +699,11 @@ pub fn execute_audit_action(action_id: &str, engine: &mut SREPolicyEngine) -> (b
     match action_id {
         "apply_cool_profile" => apply_thermal_profile("cool", engine),
         "apply_balanced_profile" => apply_thermal_profile("balanced", engine),
-        "open_uefi_bios" => {
-            let ok = run_elevated_command("shutdown.exe", "/r /fw /t 5");
-            if ok {
-                (
-                    true,
-                    "Reinicio a configuracion UEFI/BIOS programado en 5 segundos.".to_string(),
-                )
-            } else {
-                (
-                    false,
-                    "Reinicio a UEFI cancelado en solicitud UAC.".to_string(),
-                )
-            }
-        }
+        "open_uefi_bios" => uefi_restart_result(run_elevated_command_wait(
+            "shutdown.exe",
+            "/r /fw /t 5",
+            Duration::from_secs(30),
+        )),
         "optimize_trim" => optimize_volume_elevated("C", "SSD"),
         "optimize_defrag" => optimize_volume_elevated("C", "HDD"),
         "update_intel_gpu" => {
@@ -716,18 +786,12 @@ pub fn execute_audit_action(action_id: &str, engine: &mut SREPolicyEngine) -> (b
             }
         }
         "disable_fast_startup" => {
-            let ok = run_elevated_command(
+            let outcome = run_elevated_command_wait(
                 "reg.exe",
-                r#"add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f"#,
+                &format!(r#"add "HKLM\{POWER_KEY}" /v HiberbootEnabled /t REG_DWORD /d 0 /f"#),
+                Duration::from_secs(60),
             );
-            if ok {
-                (
-                    true,
-                    "Inicio rapido desactivado (aplica en el proximo apagado).".to_string(),
-                )
-            } else {
-                (false, "Operacion cancelada en solicitud UAC.".to_string())
-            }
+            fast_startup_result(outcome, read_hiberboot_enabled())
         }
         "launch_lenovo_vantage" => {
             let ok = open_uri_or_tool("lenovo-vantage:")

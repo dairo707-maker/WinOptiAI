@@ -2,6 +2,39 @@
 
 Todos los cambios notables de **WinOptiAI** se documentan en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [1.0.0] - 2026-12-03
+
+WinOptiAI pasa a ser una aplicación nativa escrita en Rust: un solo ejecutable, sin Python ni archivos que se desempacan en la carpeta temporal en cada arranque. Conserva la configuración, el historial, los avisos y la Bóveda de Cuarentena de la versión 0.6.10, y mantiene todas sus reglas de seguridad.
+
+### Motor nativo en Rust
+- **Un solo ejecutable nativo** (egui y API de Windows). El instalador quita los restos de la versión anterior (carpeta `_internal`).
+- **Los mismos datos de siempre:** lee `config.json`, `metrics.sqlite`, los avisos y la Bóveda de `%LOCALAPPDATA%\WinOptiAI`; no hay que configurar nada de nuevo.
+- **Las mismas reglas de seguridad:** los archivos solo-nube de OneDrive nunca se abren, Duplicados no recorre carpetas de programas ni entornos, todo lo que se quita pasa por Cuarentena y siguen vigentes las reglas antivirus de la 0.6.10 (PowerShell legible, sin ventanas ocultas ni `taskkill`).
+- **Actualizador sin PowerShell:** descarga por HTTPS con la API nativa de Windows (WinHTTP) y solo instala si el SHA-256 publicado coincide.
+
+### Agregado
+- **Cola de tareas:** puedes lanzar varias acciones seguidas; corren hasta 3 a la vez (como máximo 2 que leen mucho disco) y las demás esperan su turno en orden. Las que chocan entre sí, como dos cambios en el Registro o dos operaciones de la Bóveda, nunca corren juntas.
+- **Tareas en el Centro de avisos:** lo que está en marcha y lo que espera en cola, con el tiempo transcurrido o el puesto en la fila, y botones para cancelar o quitar de la cola.
+- **Selección múltiple en todas las tablas:** Ctrl o Mayús para elegir varias filas y Ctrl+A para todas. El clic derecho ofrece solo lo que aplica a la selección: actualizar varias apps, activar o desactivar varios elementos de inicio, mover a Cuarentena, restaurar o copiar rutas.
+- **Columnas ajustables:** arrastra el borde de una columna para cambiar su ancho o haz doble clic para ajustarlo al contenido; los anchos se recuerdan.
+- **Tecla Supr en Almacenamiento:** en Top 100 y Residuos mueve lo seleccionado a Cuarentena al instante; en la Bóveda solo abre la confirmación del borrado definitivo.
+- **Novedades con formato de lectura:** después de cada actualización se abre una vez esta ventana con las notas de la versión, con títulos, listas y negritas; también desde Acerca de. Las notas del actualizador se ven igual, y el instalador agrega Novedades y la Guía de instalación en HTML, con acceso directo en el Menú Inicio.
+- **Tour al primer inicio:** en una instalación nueva el recorrido guiado se abre solo; cerrarlo cuenta como visto y se puede repetir desde el botón Tour.
+- **Vista previa de PDF e imágenes:** en Almacenamiento, al elegir un archivo aparece su miniatura. «Ver PDF» abre un visor página por página (Anterior y Siguiente) que se ajusta al ancho de la ventana, y «Ver en grande» muestra fotos JPEG, PNG, GIF, TIFF o WebP (HEIC si Windows tiene su extensión). Lo dibuja Windows sin abrir otra app, nunca abre archivos solo-nube de OneDrive ni rutas de red, y no deja el archivo bloqueado: se puede mover a Cuarentena enseguida.
+
+### Corregido
+- **Bóveda de Cuarentena:** dos operaciones al mismo tiempo ya no pueden perder registros de restauración. El registro se confirma por tramos y, si estuviera dañado, se respalda en lugar de sobrescribirlo.
+- **Deshacer y Optimizar unidad** ya no congelan la ventana: Deshacer pasa por la cola y la optimización espera el permiso de administrador (UAC) en segundo plano.
+- **Autolimpiar duplicados** vuelve a mostrar el resumen (copias, tamaño, carpetas y grupos protegidos) y pide confirmación antes de mover nada; con varios grupos seleccionados, actúa solo sobre esos.
+- **Resultados honestos en acciones con UAC:** desactivar el inicio rápido, reiniciar en la BIOS (UEFI), activar o quitar la hibernación, actualizar como administrador y desinstalar solo se dan por hechos si Windows lo confirma (código de salida real y nueva lectura del Registro).
+- **Perfiles térmicos:** un cambio pedido mientras otro estaba en curso ya no se pierde; espera su turno.
+- **Al salir**, la app espera hasta 5 segundos a que cada tarea llegue a un punto seguro (la Bóveda termina de registrar lo movido). Nunca cierra winget ni los instaladores.
+- **Limpiador de Registro:** nunca adivina carpetas, DLL ni lanzadores; reconoce los códigos de producto MSI y el programa real de cada entrada.
+- **AI Boost:** el alivio automático solo aplica el modo de eficiencia (EcoQoS); compactar memoria queda para el AI Boost manual, con al menos 2 minutos entre pasadas. Los agentes de IA y sus entornos nunca se tocan.
+- **Actualizar apps vuelve a pedir confirmación:** «Actualizar Seguras» muestra antes qué apps se actualizarán, cuáles se omiten y cuáles están abiertas; al elegir apps a mano avisa de los saltos de versión mayor y de los componentes compartidos (Visual C++, .NET).
+- **Textos sin recortes con la ventana pequeña:** los subtítulos, la tira GUÍA, los títulos de las tarjetas de Resumen y los avisos pasan a otra línea en lugar de quedar tapados por los botones. El tamaño mínimo de la ventana vuelve a ser 980 × 650.
+- **Nunca dos versiones abiertas a la vez:** si la versión anterior (0.6) sigue abierta en la bandeja, WinOptiAI 1.0 pide cerrarla antes de abrirse. Así no repiten acciones automáticas, como los AI Boost duplicados del 16 de noviembre.
+
 ## [0.6.10] - 2026-11-30
 
 ### Seguridad y compatibilidad con antivirus (incidente Bitdefender 30/11/2026)
@@ -26,7 +59,7 @@ Bitdefender (Advanced Threat Control) detecto a WinOptiAI por su comportamiento 
 
 ### Agregado
 - **Progreso por elemento:** los procesos agrupados (actualizar varias apps, cerrar apps, limpiar Registro) muestran una barra por elemento en un detalle desplegable del panel de tareas, y la pildora superior indica (k/n) y el elemento en curso. Cada app actualizada sale de la lista "por actualizar" en cuanto termina.
-- **Clic derecho > Informacion de la app:** que es (descripcion oficial del catalogo winget o del propio programa), editor, version, tamano, fechas, ultimo uso, carpeta, licencia y pagina oficial.
+- **Informacion de la app (clic derecho):** que es (descripcion oficial del catalogo winget o del propio programa), editor, version, tamano, fechas, ultimo uso, carpeta, licencia y pagina oficial.
 - **Apps en segundo plano (Procesos):** programas sin ventana que gastan memoria/CPU, con lo que liberan y aviso de efectos (OneDrive, WhatsApp, Teams); se cierran a mano. Nunca sistema, antivirus, instaladores ni agentes IA.
 - **Nueva pestana Mantenimiento:** Registro (solo entradas rotas que apuntan a archivos inexistentes, con copia .reg y Restaurar), Unidades y SSD (TRIM en SSD, desfragmentar solo HDD, salud y desgaste) y Espacio del sistema (componentes viejos de Windows, puntos de restauracion al 5 %, hibernacion, memoria virtual explicada).
 - **Enfriar en un clic (Resumen):** perfil termico Frio + modo eficiencia en segundo plano; pulsar de nuevo revierte.
@@ -281,7 +314,7 @@ Bitdefender (Advanced Threat Control) detecto a WinOptiAI por su comportamiento 
 
 ### Agregado
 - **Aviso "WinOptiAI se cerro inesperadamente" con envio de informe:** tras cualquier cierre inesperado (fallo nativo, bloqueo terminado por Windows o fin de tarea) aparece al abrir la app un dialogo tipo Windows que pregunta si enviar el informe. Errores de Python no controlados muestran el aviso en el acto (una vez por error, maximo 3 por sesion).
-- **Envio a GitHub Issues revisado por el usuario (`core/crash_reporter.py`):** el informe se anonimiza (usuario de Windows, equipo, organizacion de OneDrive, correos), se muestra completo en "Ver informe" y solo al pulsar "Enviar informe" se abre `github.com/dairo707-maker/WinOptiAI/issues/new` precargado; el texto completo queda en el portapapeles. Nada se envia automaticamente ni hay credenciales en el .exe. Tambien disponible en Diagnostico > "Enviar a GitHub".
+- **Envio a GitHub Issues revisado por el usuario (`core/crash_reporter.py`):** el informe se anonimiza (usuario de Windows, equipo, organizacion de OneDrive, correos), se muestra completo en "Ver informe" y solo al pulsar "Enviar informe" se abre `github.com/dairo707-maker/WinOptiAI/issues/new` precargado; el texto completo queda en el portapapeles. Nada se envia automaticamente ni hay credenciales en el .exe. Tambien disponible en Diagnostico, opcion "Enviar a GitHub".
 - **Reinicio automatico tipo Office (`RegisterApplicationRestart`):** en el .exe, si Windows termina la app tras al menos 60 s abierta, la reabre con `--crash-restart` y el aviso sale de inmediato (no se reinicia por actualizaciones ni reinicios del sistema).
 - **Vigilante de bloqueos (`crash_guard.py`):** si el hilo GUI no responde durante 8 s, vuelca las pilas de todos los hilos en `crash.log`; la consulta del Visor de eventos incluye ahora los bloqueos (ID 1002).
 
@@ -349,7 +382,7 @@ Bitdefender (Advanced Threat Control) detecto a WinOptiAI por su comportamiento 
 ### Corregido y Optimizado
 - **Eliminacion del Cuello de Botella Restart Manager en Limpieza Masiva (`junk_scanner.py`, `workers.py`):**
   - Se detecto que `_filter_unlocked_binary()` sobre 150,000+ archivos temporales ejecutaba miles de sesiones COM/RPC a `Rstrtmgr.dll` antes de mover el primer archivo y quedaba clavado en `5%` sin activar la ETA.
-  - Para directorios masivos (`> 400` archivos) ahora usa deteccion atomica nativa NTFS (`WinError 32` / `PermissionError` en microsegundos al intentar `os.replace`), reusa el indice escaneado reciente (`_cached_eligible`), excluye la propia carpeta temporal `_MEIPASS` activa de PyInstaller, poda subcarpetas temporales vacias y pondera el `%` por cantidad real de archivos (`6% -> 100%`) para mostrar tiempo restante real desde los primeros 2 segundos.
+  - Para directorios masivos (`> 400` archivos) ahora usa deteccion atomica nativa NTFS (`WinError 32` / `PermissionError` en microsegundos al intentar `os.replace`), reusa el indice escaneado reciente (`_cached_eligible`), excluye la propia carpeta temporal `_MEIPASS` activa de PyInstaller, poda subcarpetas temporales vacias y pondera el `%` por cantidad real de archivos (de `6%` a `100%`) para mostrar tiempo restante real desde los primeros 2 segundos.
 - **Oferta Directa de Elevacion Admin UAC en Limpieza Profunda (`storage_view.py`):** si la limpieza seleccionada incluye carpetas del sistema (`Windows\Temp`, `Minidump`, `WER`) en modo estandar, pregunta en 1 clic si se desea elevar por UAC o limpiar de inmediato las rutas de usuario.
 
 ## [0.4.1] - 2026-11-16
@@ -372,7 +405,7 @@ Bitdefender (Advanced Threat Control) detecto a WinOptiAI por su comportamiento 
 ### Corregido y Optimizado
 - **Limpieza Masiva de Temporales en Segundos (sin atasco al 5% ni esperas de horas) (`junk_scanner.py`, `safety_guard.py`):**
   - Se elimino la reescritura cuadratica $O(N^2)$ de `manifest.json` y el calculo redundante de SHA-256/Restart Manager archivo por archivo: ahora los temporales limpios se mueven en un unico lote reversible (`quarantine_batch_bundle`) con `os.replace` en NTFS y verificacion de bloqueos binaria divide-y-venceras (`_filter_unlocked_binary`), reduciendo decenas de miles de archivos de ~14 horas a segundos.
-  - Se agrego barra de progreso real (`5% -> 100%`) y tiempo restante estimado realista (`AsyncTask.eta_label()`) en todas las operaciones de Almacenamiento (temporales, duplicados, autolimpiador, hardlinks NTFS, arbol de carpetas, huerfanos y boveda de cuarentena).
+  - Se agrego barra de progreso real (de `5%` a `100%`) y tiempo restante estimado realista (`AsyncTask.eta_label()`) en todas las operaciones de Almacenamiento (temporales, duplicados, autolimpiador, hardlinks NTFS, arbol de carpetas, huerfanos y boveda de cuarentena).
 - **Depuracion y Vaciado de Boveda Cuarentena (`storage_view.py`, `safety_guard.py`):** nuevo boton **Depurar / Vaciar Boveda** con eliminacion por lote `O(N)`.
 - **Escaneo Rapido de Disco, Procesos y Hardware Real (`win32_bridge.py`, `process_manager.py`, `bios_auditor.py`):**
   - `os.scandir` de una sola llamada con `st_file_attributes` en los 4 motores de disco.
@@ -422,7 +455,7 @@ Bitdefender (Advanced Threat Control) detecto a WinOptiAI por su comportamiento 
 - **Vista Previa y Autolimpiador Inteligente de Duplicados (`storage_view.py`, `duplicate_finder.py`):** previsualizacion de imagenes, texto y binarios, selector automatico (*mas antiguo*, *mas reciente*, *ruta mas corta*, *fuera de Descargas*) y autolimpieza hacia Cuarentena.
 - **Vista Jerarquica por Carpetas y Formatos (`tree_analyzer.py`):** arbol expandible de carpetas por peso real y desglose por extension/categoria con envio directo del archivo mas pesado a Cuarentena.
 - **Acceso Directo al Explorador y Tablas Ordenables (`widgets.py`, `win32_bridge.py`):** ordenamiento numerico/alfabetico en todas las tablas y arboles, boton *Ver en Explorador*, doble clic y menu contextual para inspeccionar cualquier resultado antes de limpiar.
-- **Temas Claro / Oscuro, Multi-Idioma e Instalador Multilingue (`theme.py`, `i18n.py`, `installer.iss`):** conmutador *Obsidian Acrylic* (oscuro) <-> *Alabaster Frost* (claro) manteniendo `0px`, soporte **ES / EN / PT** en la app e instalador Inno Setup 6.
+- **Temas Claro / Oscuro, Multi-Idioma e Instalador Multilingue (`theme.py`, `i18n.py`, `installer.iss`):** conmutador entre *Obsidian Acrylic* (oscuro) y *Alabaster Frost* (claro) manteniendo `0px`, soporte **ES / EN / PT** en la app e instalador Inno Setup 6.
 - **Acerca de y Auto-Actualizador (`about_updater_dialog.py`, `updater.py`):** creditos de **Dairo (`dairo707-maker`)**, verificacion contra GitHub Releases y descarga/instalacion verificada por SHA-256.
 
 ## [0.1.0] - 2026-11-16

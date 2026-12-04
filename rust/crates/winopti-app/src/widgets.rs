@@ -19,6 +19,37 @@ pub enum ActionRole {
     ModeTab { selected: bool },
 }
 
+/// Pedido de subir una ventana egui al frente cuando la persona la abre a proposito.
+///
+/// egui sube sola una ventana que aparece, pero en el cuadro del clic tambien sube la ventana
+/// donde se hizo clic; si ambas lo piden a la vez, conserva el orden viejo (Novedades abierta
+/// desde Acerca de quedaba detras). Tampoco sube una ventana que ya estaba abierta y tapada.
+/// Por eso el pedido dura dos cuadros: en el segundo ya nadie compite.
+#[derive(Debug, Default)]
+pub struct RaiseRequest {
+    frames: u8,
+}
+
+impl RaiseRequest {
+    pub fn request(&mut self) {
+        self.frames = 2;
+    }
+
+    #[cfg(test)]
+    pub fn pending(&self) -> bool {
+        self.frames > 0
+    }
+
+    /// Llamar justo antes de `.show()`, con el mismo id de `Window::id`.
+    pub fn apply(&mut self, ctx: &egui::Context, window_id: egui::Id) {
+        if self.frames > 0 {
+            self.frames -= 1;
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, window_id));
+            ctx.request_repaint();
+        }
+    }
+}
+
 /// Dibuja el lienzo opaco TRODAI con brillo diagonal sutil y cuadricula arquitectonica cada 24 px.
 pub fn draw_acrylic_notebook_backdrop(painter: &egui::Painter, rect: Rect, pal: &TrodaiPalette) {
     painter.rect_filled(rect, Rounding::ZERO, pal.bg_window);
@@ -293,6 +324,8 @@ pub fn trodai_button(
 }
 
 /// Cabecera estandar de cada seccion: titulo 19px + subtitulo + accion(es) a la derecha.
+/// Los botones se colocan primero y el texto usa solo el ancho que queda: con la ventana angosta
+/// el subtitulo pasa a otra linea en vez de quedar tapado por los botones.
 pub fn draw_view_header(
     ui: &mut Ui,
     pal: &TrodaiPalette,
@@ -300,21 +333,32 @@ pub fn draw_view_header(
     subtitle: &str,
     right_actions: impl FnOnce(&mut Ui),
 ) {
+    // Alto del titulo con una linea de subtitulo: los botones quedan centrados en ese bloque.
+    let block_h = ui.fonts(|f| {
+        f.row_height(&FontId::proportional(19.0)) + f.row_height(&FontId::proportional(12.0))
+    }) + ui.spacing().item_spacing.y;
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(
-                egui::RichText::new(title)
-                    .size(19.0)
-                    .strong()
-                    .color(pal.text_primary),
-            );
-            ui.label(
-                egui::RichText::new(subtitle)
-                    .size(12.0)
-                    .color(pal.text_secondary),
-            );
+        ui.set_min_height(block_h);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            right_actions(ui);
+            ui.add_space(12.0);
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.label(
+                    egui::RichText::new(title)
+                        .size(19.0)
+                        .strong()
+                        .color(pal.text_primary),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(subtitle)
+                            .size(12.0)
+                            .color(pal.text_secondary),
+                    )
+                    .wrap(),
+                );
+            });
         });
-        ui.with_layout(Layout::right_to_left(Align::Center), right_actions);
     });
     ui.add_space(6.0);
 }
@@ -335,14 +379,11 @@ pub fn draw_guide_strip(
         .rounding(Rounding::ZERO)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                // Alto del boton: etiqueta, titulo y boton quedan centrados en la misma linea.
+                ui.set_min_height(27.0);
                 draw_status_tag(ui, "GUIA", TagTone::Neutral, pal);
                 ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(title)
-                        .size(12.0)
-                        .strong()
-                        .color(pal.text_primary),
-                );
+                // Primero el boton; el titulo usa el ancho que queda y pasa a otra linea si no cabe.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let toggle_lbl = if *expanded {
                         "Ocultar"
@@ -354,6 +395,18 @@ pub fn draw_guide_strip(
                     {
                         *expanded = !*expanded;
                     }
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(title)
+                                    .size(12.0)
+                                    .strong()
+                                    .color(pal.text_primary),
+                            )
+                            .wrap(),
+                        );
+                    });
                 });
             });
             if *expanded {
@@ -423,17 +476,25 @@ pub fn draw_kpi_card_v2(
         .rounding(Rounding::ZERO)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if let Some(tid) = icons.get(ui.ctx(), icon, IconTint::Secondary, pal) {
-                    ui.image((tid, Vec2::splat(13.0)));
-                }
-                draw_semaphore_dot(ui, tone, pal);
-                ui.label(
-                    egui::RichText::new(title)
-                        .font(FontId::monospace(10.5))
-                        .color(pal.text_secondary),
-                );
+                // Primero la etiqueta (derecha); el titulo usa el ancho que queda y pasa a otra
+                // linea si la tarjeta es angosta, en vez de quedar debajo de la etiqueta.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     draw_status_tag(ui, tag_text, tone, pal);
+                    ui.add_space(4.0);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        if let Some(tid) = icons.get(ui.ctx(), icon, IconTint::Secondary, pal) {
+                            ui.image((tid, Vec2::splat(13.0)));
+                        }
+                        draw_semaphore_dot(ui, tone, pal);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(title)
+                                    .font(FontId::monospace(10.5))
+                                    .color(pal.text_secondary),
+                            )
+                            .wrap(),
+                        );
+                    });
                 });
             });
             ui.add_space(4.0);

@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
@@ -233,6 +235,42 @@ pub struct RegVal {
     pub name: String,
     pub value_str: String,
     pub reg_type: u32,
+}
+
+/// Indica si sigue existiendo la clave `hive\\subkey` (o su valor `value_name`), solo lectura.
+/// Ante cualquier error distinto de "no existe" (p. ej. acceso denegado) responde `true`: se usa
+/// para confirmar borrados y nunca debe dar por borrado algo que no se pudo comprobar.
+pub fn reg_entry_exists(hive: RegHive, subkey: &str, value_name: Option<&str>) -> bool {
+    let subkey_w = to_wide_null(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        RegOpenKeyExW(
+            hive.as_hkey(),
+            PCWSTR(subkey_w.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if res == ERROR_FILE_NOT_FOUND {
+        return false;
+    }
+    if res != ERROR_SUCCESS {
+        return true;
+    }
+    let exists = match value_name {
+        None => true,
+        Some(name) => {
+            let name_w = to_wide_null(name);
+            let q =
+                unsafe { RegQueryValueExW(hkey, PCWSTR(name_w.as_ptr()), None, None, None, None) };
+            q != ERROR_FILE_NOT_FOUND
+        }
+    };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    exists
 }
 
 /// Lista los nombres de subclaves directas bajo `hive\\subkey` (solo lectura).

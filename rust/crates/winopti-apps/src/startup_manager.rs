@@ -12,7 +12,7 @@ use winopti_core::ps_runner::run_ps;
 use winopti_core::safety_guard::PreOpBackupManager;
 use winopti_core::sre_policy::SREPolicyEngine;
 use winopti_win32::{
-    is_user_admin, read_reg_raw_values, read_reg_values, run_elevated_command,
+    is_user_admin, read_reg_raw_values, read_reg_values, run_elevated_command_wait,
     set_reg_binary_value, RegHive,
 };
 
@@ -804,6 +804,14 @@ where
     items
 }
 
+/// Espera maxima de sc/schtasks/reg abiertos con UAC (terminan en menos de un segundo).
+const ELEVATED_TOOL_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Argumentos de `sc.exe config <servicio> start= <modo>`: "start=" y el modo van separados.
+pub fn sc_config_start_args<'a>(service: &'a str, mode: &'a str) -> [&'a str; 4] {
+    ["config", service, "start=", mode]
+}
+
 pub fn set_startup_item_enabled(
     item: &mut StartupItem,
     enable: bool,
@@ -843,10 +851,12 @@ pub fn set_startup_item_enabled(
             .unwrap_or(false);
         if ok_direct
             || (!is_user_admin()
-                && run_elevated_command(
+                && run_elevated_command_wait(
                     "schtasks.exe",
                     &format!(r#"/change /tn "{}" {flag}"#, item.entry_name),
-                ))
+                    ELEVATED_TOOL_WAIT,
+                )
+                .succeeded())
         {
             item.enabled = enable;
             let _ = engine.record_audit_event(
@@ -871,18 +881,22 @@ pub fn set_startup_item_enabled(
 
     if item.location_kind == "SERVICE" {
         let mode_str = if enable { "auto" } else { "demand" };
+        // sc.exe exige "start=" y el valor como argumentos separados: "start= auto" en un solo
+        // argumento (Rust lo entrecomilla) fallaba siempre con el codigo 1639.
         let ok_direct = Command::new("sc.exe")
-            .args(["config", &item.entry_name, &format!("start= {mode_str}")])
+            .args(sc_config_start_args(&item.entry_name, mode_str))
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false);
         if ok_direct
             || (!is_user_admin()
-                && run_elevated_command(
+                && run_elevated_command_wait(
                     "sc.exe",
                     &format!(r#"config "{}" start= {mode_str}"#, item.entry_name),
-                ))
+                    ELEVATED_TOOL_WAIT,
+                )
+                .succeeded())
         {
             item.enabled = enable;
             let _ = engine.record_audit_event(
@@ -934,7 +948,7 @@ pub fn set_startup_item_enabled(
                     r#"add "HKLM\{sub}" /v "{}" /t REG_BINARY /d {hex_str} /f"#,
                     item.entry_name
                 );
-                if run_elevated_command("reg.exe", &args) {
+                if run_elevated_command_wait("reg.exe", &args, ELEVATED_TOOL_WAIT).succeeded() {
                     item.enabled = enable;
                     let _ = engine.record_audit_event(
                         "USER",

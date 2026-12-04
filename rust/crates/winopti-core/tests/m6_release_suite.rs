@@ -120,3 +120,34 @@ fn updater_semver_release_json_sha256_and_setup_args() {
     assert!(args.contains("/CLOSEAPPLICATIONS"));
     assert!(args.contains("/RESTARTAPPLICATIONS"));
 }
+
+#[test]
+fn updater_requires_a_consistent_published_sha256() {
+    use winopti_core::updater::{parse_asset_digest, resolve_expected_sha256};
+
+    let hex = "a".repeat(64);
+    let other = "b".repeat(64);
+    assert_eq!(
+        parse_asset_digest(&format!("sha256:{}", hex.to_uppercase())),
+        Some(hex.clone())
+    );
+    assert_eq!(parse_asset_digest("sha256:1234"), None);
+    assert_eq!(parse_asset_digest(&format!("md5:{hex}")), None);
+    assert_eq!(parse_asset_digest(""), None);
+
+    assert_eq!(
+        resolve_expected_sha256(Some(hex.clone()), Some(hex.to_uppercase())),
+        Ok(hex.clone())
+    );
+    assert_eq!(
+        resolve_expected_sha256(Some(hex.clone()), None),
+        Ok(hex.clone())
+    );
+    assert_eq!(
+        resolve_expected_sha256(None, Some(other.clone())),
+        Ok(other.clone())
+    );
+    // Huellas distintas o ninguna huella publicada: nunca se instala.
+    assert!(resolve_expected_sha256(Some(hex), Some(other)).is_err());
+    assert!(resolve_expected_sha256(None, None).is_err());
+}

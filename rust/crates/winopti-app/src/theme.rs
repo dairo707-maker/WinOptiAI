@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use egui::{
-    Color32, ColorImage, Context, FontData, FontDefinitions, FontFamily, FontId, Rounding, Stroke,
-    Visuals,
+    Color32, ColorImage, Context, FontData, FontDefinitions, FontFamily, FontId, Rounding, Sense,
+    Stroke, Vec2, Visuals,
 };
 
 pub const LOGO_SVG: &[u8] = include_bytes!("../../../../assets/icons/winoptiai_logo.svg");
@@ -248,20 +248,41 @@ impl TagTone {
     }
 }
 
+const STATUS_TAG_MARGIN: Vec2 = Vec2::new(6.0, 2.0);
+
+/// Ancho de una etiqueta de estado en una sola linea (para saber si cabe antes de dibujarla).
+pub fn status_tag_width(ui: &egui::Ui, text: &str) -> f32 {
+    let w = ui.fonts(|f| {
+        f.layout_no_wrap(text.to_uppercase(), FontId::monospace(10.0), Color32::WHITE)
+            .size()
+            .x
+    });
+    w + STATUS_TAG_MARGIN.x * 2.0
+}
+
+/// Etiqueta de estado de tamano medido (como StatusTag con QSizePolicy.Fixed): nunca se aplasta
+/// contra el borde de la fila; en una fila que se ajusta pasa entera a la linea siguiente. Solo si
+/// no cabe ni en el ancho completo del contenedor se parte en varias lineas (nunca se recorta).
 pub fn draw_status_tag(ui: &mut egui::Ui, text: &str, tone: TagTone, p: &TrodaiPalette) {
     let (bg, bd, fg) = tone.colors(p);
-    egui::Frame::none()
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, bd))
-        .rounding(Rounding::ZERO)
-        .inner_margin(egui::Margin::symmetric(6.0, 2.0))
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(text.to_uppercase())
-                    .font(FontId::monospace(10.0))
-                    .color(fg),
-            );
-        });
+    let upper = text.to_uppercase();
+    let font = FontId::monospace(10.0);
+    let max_text_w = (ui.max_rect().width() - STATUS_TAG_MARGIN.x * 2.0).max(24.0);
+    let galley = ui.fonts(|f| {
+        let one_line = f.layout_no_wrap(upper.clone(), font.clone(), fg);
+        if one_line.size().x <= max_text_w {
+            one_line
+        } else {
+            f.layout(upper, font, fg, max_text_w)
+        }
+    });
+    let (rect, _) = ui.allocate_exact_size(galley.size() + STATUS_TAG_MARGIN * 2.0, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, Rounding::ZERO, bg);
+        painter.rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, bd));
+        painter.galley(rect.min + STATUS_TAG_MARGIN, galley, fg);
+    }
 }
 
 /// Rasteriza un SVG embebido en RGBA usando `resvg` (con tinte opcional para SVG monocromo).

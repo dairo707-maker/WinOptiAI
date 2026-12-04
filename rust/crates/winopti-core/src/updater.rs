@@ -1,16 +1,21 @@
-//! Auto-actualizador GitHub Releases con curl.exe TLS nativo, verificacion SHA-256 y lanzamiento visible.
+//! Auto-actualizador GitHub Releases: descarga HTTPS dentro del proceso (WinHTTP, sin curl.exe
+//! ni consolas ocultas), verificacion SHA-256 OBLIGATORIA y apertura visible del instalador.
 
 use std::fs;
-use std::os::windows::process::CommandExt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
-use winopti_win32::{launch_installer_visible, read_reg_values, RegHive};
+use winopti_win32::{
+    https_get, https_get_text, launch_installer_visible, read_reg_values, HttpGetOptions, RegHive,
+};
 
 use crate::safety_guard::compute_sha256;
 
-const CREATE_NO_WINDOW: u32 = 0x08000000;
+/// Nombre exacto del instalador adjunto a cada release (lo usan tambien las versiones Python).
+pub const SETUP_ASSET_NAME: &str = "WinOptiAI-Setup.exe";
+/// Tamano maximo aceptado del instalador descargado.
+const SETUP_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_OWNER: &str = "dairo707-maker";
@@ -28,6 +33,9 @@ pub struct ReleaseInfo {
     pub html_url: String,
     pub setup_url: Option<String>,
     pub checksums_url: Option<String>,
+    /// Huella que GitHub publica para el instalador (`digest: "sha256:..."`), si existe.
+    #[serde(default)]
+    pub setup_sha256: Option<String>,
     pub update_available: bool,
 }
 
@@ -36,6 +44,42 @@ pub struct ReleaseInfo {
 struct GhAsset {
     name: String,
     browser_download_url: String,
+    digest: String,
+}
+
+/// Extrae el hexadecimal de `"sha256:<64 hex>"` (campo `digest` de GitHub).
+pub fn parse_asset_digest(digest: &str) -> Option<String> {
+    let hex = digest
+        .trim()
+        .strip_prefix("sha256:")?
+        .trim()
+        .to_ascii_lowercase();
+    (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then_some(hex)
+}
+
+/// Huella esperada del instalador: la de SHA256SUMS.txt y/o la de GitHub. Si ambas existen y no
+/// coinciden, algo fue alterado y no se instala.
+pub fn resolve_expected_sha256(
+    from_sums: Option<String>,
+    from_digest: Option<String>,
+) -> Result<String, String> {
+    match (from_sums, from_digest) {
+        (Some(a), Some(b)) if !a.eq_ignore_ascii_case(&b) => Err(
+            "Las huellas SHA-256 publicadas no coinciden entre si: por seguridad no se instala."
+                .to_string(),
+        ),
+        (Some(a), _) => Ok(a),
+        (None, Some(b)) => Ok(b),
+        (None, None) => Err(
+            "El release no publica la huella SHA-256 del instalador: por seguridad no se instala. Descargalo desde la pagina oficial de GitHub."
+                .to_string(),
+        ),
+    }
+}
+
+/// Identificacion que GitHub exige en cada peticion (sin datos personales).
+fn user_agent() -> String {
+    format!("WinOptiAI/{APP_VERSION}")
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -80,10 +124,12 @@ pub fn parse_github_release_json(raw: &str, current_version: &str) -> Result<Rel
         .to_string();
     let mut setup_url = None;
     let mut checksums_url = None;
+    let mut setup_sha256 = None;
     for asset in parsed.assets {
         let low = asset.name.trim().to_ascii_lowercase();
-        if low == "winoptiai-setup.exe" && !asset.browser_download_url.is_empty() {
+        if low == SETUP_ASSET_NAME.to_ascii_lowercase() && !asset.browser_download_url.is_empty() {
             setup_url = Some(asset.browser_download_url);
+            setup_sha256 = parse_asset_digest(&asset.digest);
         } else if low == "sha256sums.txt" && !asset.browser_download_url.is_empty() {
             checksums_url = Some(asset.browser_download_url);
         }
@@ -105,6 +151,7 @@ pub fn parse_github_release_json(raw: &str, current_version: &str) -> Result<Rel
         html_url,
         setup_url,
         checksums_url,
+        setup_sha256,
         update_available: is_newer_version(&remote_ver, current_version),
     })
 }
@@ -160,72 +207,83 @@ pub fn build_setup_arguments(install_dir: &Path, log_path: &Path) -> String {
     )
 }
 
-fn curl_exe_path() -> PathBuf {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
-    PathBuf::from(windir).join("System32").join("curl.exe")
+fn get_text(
+    url: &str,
+    accept: Option<&str>,
+    timeout_ms: i32,
+    max_bytes: u64,
+) -> Result<String, String> {
+    let ua = user_agent();
+    https_get_text(
+        url,
+        HttpGetOptions {
+            user_agent: &ua,
+            accept,
+            timeout_ms,
+            max_bytes,
+        },
+    )
 }
 
-fn curl_get_text(url: &str, timeout_s: u32, accept: Option<&str>) -> Result<String, String> {
-    let curl = curl_exe_path();
-    if !curl.is_file() {
-        return Err("curl.exe no esta disponible en Windows\\System32".to_string());
+/// Descarga a `dest` (archivo temporal y luego renombrado) informando el porcentaje.
+fn download_file<F>(url: &str, dest: &Path, mut on_pct: F) -> Result<(), String>
+where
+    F: FnMut(u8),
+{
+    let partial = dest.with_extension("part");
+    let mut file = fs::File::create(&partial)
+        .map_err(|e| format!("No se pudo crear el archivo temporal: {e}"))?;
+    let ua = user_agent();
+    let mut last_pct = 0u8;
+    let mut write_err: Option<String> = None;
+    let result = https_get(
+        url,
+        HttpGetOptions {
+            user_agent: &ua,
+            accept: Some("application/octet-stream"),
+            timeout_ms: 60_000,
+            max_bytes: SETUP_MAX_BYTES,
+        },
+        |chunk, received, total| {
+            if let Err(e) = file.write_all(chunk) {
+                write_err = Some(e.to_string());
+                return false;
+            }
+            if let Some(t) = total.filter(|t| *t > 0) {
+                let pct = ((received * 100) / t).min(100) as u8;
+                if pct != last_pct {
+                    last_pct = pct;
+                    on_pct(pct);
+                }
+            }
+            true
+        },
+    );
+    let flushed = file.flush().and_then(|_| file.sync_all());
+    drop(file);
+    if let Some(e) = write_err {
+        let _ = fs::remove_file(&partial);
+        return Err(format!("No se pudo escribir la descarga: {e}"));
     }
-    let mut cmd = Command::new(&curl);
-    let ua = format!("WinOptiAI/{APP_VERSION}");
-    let t_str = timeout_s.to_string();
-    cmd.args(["-fsSL", "--max-time", &t_str, "-A", &ua]);
-    if let Some(acc) = accept {
-        cmd.args(["-H", &format!("Accept: {acc}")]);
+    if let Err(e) = result {
+        let _ = fs::remove_file(&partial);
+        return Err(e);
     }
-    cmd.arg(url).creation_flags(CREATE_NO_WINDOW);
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Error ejecutando curl.exe: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            format!("curl salio con codigo {:?}", out.status.code())
-        } else {
-            err
-        });
+    if let Err(e) = flushed {
+        let _ = fs::remove_file(&partial);
+        return Err(format!("No se pudo guardar la descarga: {e}"));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
-}
-
-fn curl_download_file(url: &str, dest: &Path, timeout_s: u32) -> Result<(), String> {
-    let curl = curl_exe_path();
-    if !curl.is_file() {
-        return Err("curl.exe no esta disponible en Windows\\System32".to_string());
-    }
-    let ua = format!("WinOptiAI/{APP_VERSION}");
-    let t_str = timeout_s.to_string();
-    let out = Command::new(&curl)
-        .args([
-            "-fsSL",
-            "--max-time",
-            &t_str,
-            "-A",
-            &ua,
-            "-o",
-            &dest.to_string_lossy(),
-            url,
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Error descargando con curl.exe: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            format!("Descarga fallida (codigo {:?})", out.status.code())
-        } else {
-            err
-        });
-    }
-    Ok(())
+    let _ = fs::remove_file(dest);
+    fs::rename(&partial, dest).map_err(|e| format!("No se pudo preparar el instalador: {e}"))
 }
 
 pub fn check_for_updates(current_version: &str) -> (bool, Option<ReleaseInfo>, String) {
-    let raw = match curl_get_text(RELEASES_API_URL, 12, Some("application/vnd.github+json")) {
+    let raw = match get_text(
+        RELEASES_API_URL,
+        Some("application/vnd.github+json"),
+        15_000,
+        4 * 1024 * 1024,
+    ) {
         Ok(s) => s,
         Err(err) => {
             if err.contains("404") {
@@ -272,39 +330,55 @@ where
     if let Err(e) = fs::create_dir_all(&dl_dir) {
         return (false, format!("No se pudo crear carpeta temporal: {e}"));
     }
-    let setup_path = dl_dir.join("WinOptiAI-Setup.exe");
+    let setup_path = dl_dir.join(SETUP_ASSET_NAME);
     let log_path = dl_dir.join("install.log");
 
-    progress_cb(10, "Conectando con GitHub Releases (TLS Windows)...");
-    if let Err(err) = curl_download_file(setup_url, &setup_path, 120) {
-        return (false, format!("Error descargando actualizacion: {err}"));
-    }
-
-    if let Some(ref sums_url) = info.checksums_url {
-        progress_cb(88, "Verificando integridad SHA-256 del instalador...");
-        match curl_get_text(sums_url, 15, None) {
-            Ok(txt) => {
-                if let Some(expected) = parse_expected_sha256(&txt, "WinOptiAI-Setup.exe") {
-                    match verify_file_sha256(&setup_path, &expected) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            let _ = fs::remove_file(&setup_path);
-                            return (
-                                false,
-                                "Error de integridad SHA-256: descarga posiblemente corrupta."
-                                    .to_string(),
-                            );
-                        }
-                        Err(e) => return (false, e),
-                    }
-                }
-            }
+    // 1) Huella esperada ANTES de descargar: sin huella publicada no se instala nada.
+    progress_cb(5, "Leyendo la huella SHA-256 publicada del instalador...");
+    let from_sums = match info.checksums_url {
+        Some(ref sums_url) => match get_text(sums_url, None, 15_000, 256 * 1024) {
+            Ok(txt) => parse_expected_sha256(&txt, SETUP_ASSET_NAME),
             Err(e) => {
                 return (
                     false,
-                    format!("No se pudo descargar SHA256SUMS.txt para verificar firma: {e}"),
+                    format!("No se pudo leer SHA256SUMS.txt para verificar el instalador: {e}"),
                 );
             }
+        },
+        None => None,
+    };
+    let expected = match resolve_expected_sha256(from_sums, info.setup_sha256.clone()) {
+        Ok(hex) => hex,
+        Err(msg) => return (false, msg),
+    };
+
+    // 2) Descarga dentro del proceso (WinHTTP, TLS de Windows).
+    progress_cb(10, "Descargando el instalador oficial desde GitHub...");
+    if let Err(err) = download_file(setup_url, &setup_path, |pct| {
+        let scaled = 10 + (pct as u32 * 75 / 100) as u8;
+        progress_cb(
+            scaled,
+            &format!("Descargando el instalador oficial... {pct} %"),
+        );
+    }) {
+        return (false, format!("Error descargando actualizacion: {err}"));
+    }
+
+    // 3) Verificacion obligatoria.
+    progress_cb(88, "Verificando integridad SHA-256 del instalador...");
+    match verify_file_sha256(&setup_path, &expected) {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = fs::remove_file(&setup_path);
+            return (
+                false,
+                "Error de integridad SHA-256: el instalador descargado no coincide con el publicado. Se borro y no se instalo."
+                    .to_string(),
+            );
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&setup_path);
+            return (false, e);
         }
     }
 

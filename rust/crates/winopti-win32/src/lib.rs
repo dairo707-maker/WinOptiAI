@@ -2,7 +2,10 @@
 //! Mantiene las mismas reglas de seguridad de `win32_bridge.py` (v0.6.10).
 
 pub mod fs;
+pub mod http;
 pub mod pdh;
+pub mod power;
+pub mod preview_render;
 pub mod process;
 pub mod registry;
 pub mod shell;
@@ -16,21 +19,30 @@ pub use fs::{
     is_cloud_only_file, is_fixed_drive_path, is_local_disk_path, is_reparse_or_system_file,
     LockingProcess, CLOUD_ONLY_DIR_MASK, CLOUD_ONLY_MASK,
 };
+pub use http::{https_get, https_get_text, split_https_url, HttpGetOptions};
 pub use pdh::{read_performance_info, PdhReader, PdhSnapshot, PerformanceInfoSnapshot};
+pub use power::{active_power_scheme, format_guid, parse_guid, read_power_setting};
+pub use preview_render::{
+    decode_image_scaled, preview_block_reason, render_pdf_page, PdfPageImage, RenderedImage,
+    WinRtThread,
+};
 pub use process::{
     get_foreground_pid, purge_standby_memory_list, set_focus_keep_awake, set_process_ecoqos,
     terminate_process_pid, trim_process_working_set, visible_window_pids,
 };
 pub use registry::{
     list_reg_subkeys, read_onedrive_accounts, read_reg_raw_values, read_reg_values,
-    read_uninstall_program_tokens, set_reg_binary_value, OneDriveRegistryAccount, RegHive,
-    RegRawVal, RegVal,
+    read_uninstall_program_tokens, reg_entry_exists, set_reg_binary_value, OneDriveRegistryAccount,
+    RegHive, RegRawVal, RegVal,
 };
 pub use shell::{
-    extract_file_icon_rgba, launch_installer_visible, open_uri_or_tool, open_with_default_app,
-    pick_folder_dialog, reveal_in_explorer, run_elevated_command, set_app_user_model_id,
+    cmd_shell_line, extract_file_icon_rgba, launch_installer_visible, open_uri_or_tool,
+    open_with_default_app, pick_folder_dialog, reveal_in_explorer, run_elevated_command,
+    run_elevated_command_wait, set_app_user_model_id, ElevatedRun,
 };
-pub use single_instance::SingleInstanceGuard;
+pub use single_instance::{
+    legacy_python_mutex_name, named_mutex_exists, show_info_message, SingleInstanceGuard,
+};
 pub use system::{
     apply_window_theme, apply_window_theme_for_current_thread, disk_usage_gb, get_memory_snapshot,
     is_battery_saver_active, is_user_admin, play_recycle_sound, primary_work_area,

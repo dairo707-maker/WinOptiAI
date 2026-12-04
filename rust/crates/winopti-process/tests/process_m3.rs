@@ -107,3 +107,34 @@ fn live_sampler_process_tracker_and_focus_cycle_run_cleanly() {
     let _exit = focus.exit();
     assert!(!focus.active);
 }
+
+#[test]
+fn boost_trim_rules_and_agent_runtimes_follow_v0610() {
+    use std::time::Duration;
+    use winopti_process::process_manager::{boost_allows_trim, BoostOrigin, TRIM_COOLDOWN_SECS};
+
+    // Solo el AI Boost manual compacta memoria, y con pausa entre compactaciones.
+    assert!(boost_allows_trim(BoostOrigin::Manual, None));
+    assert!(!boost_allows_trim(
+        BoostOrigin::Manual,
+        Some(Duration::from_secs(5))
+    ));
+    assert!(boost_allows_trim(
+        BoostOrigin::Manual,
+        Some(Duration::from_secs(TRIM_COOLDOWN_SECS))
+    ));
+    assert!(!boost_allows_trim(BoostOrigin::Auto, None));
+    assert!(!boost_allows_trim(BoostOrigin::Cool, None));
+
+    // Runtimes de agentes IA y herramientas de desarrollo: nunca se cierran ni se tocan.
+    for name in ["node.exe", "bash.exe", "git.exe", "agy.exe", "codex.exe"] {
+        assert!(
+            is_protected_or_agent(999_999, name, false).is_some(),
+            "{name}"
+        );
+        assert!(
+            is_excluded_background_process(name, &format!(r"C:\Herramientas\{name}")),
+            "{name}"
+        );
+    }
+}

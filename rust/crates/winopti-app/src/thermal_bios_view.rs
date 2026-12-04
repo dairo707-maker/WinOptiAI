@@ -1,8 +1,5 @@
 //! Vista nativa M4 homologada: Perfiles Termicos (powercfg), Auditoria Hardware/BIOS y Drivers WUA con DataTables.
 
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
-
 use egui::{Align, FontId, Layout, Rounding, Stroke, Vec2};
 use winopti_core::sre_policy::SREPolicyEngine;
 use winopti_system::bios_auditor::{
@@ -18,11 +15,39 @@ use winopti_system::thermal_controller::{
 
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
+use crate::task_queue::ViewTasks;
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
 use crate::treemap::format_bytes;
 use crate::widgets::{
     draw_guide_strip, draw_summary_bar, draw_view_header, trodai_button, ActionRole,
 };
+
+/// Estado del TPM sin falsos "NO": sin administrador Windows no deja leerlo.
+fn tpm_label(rep: &HardwareAuditReport) -> &'static str {
+    if !rep.tpm_checked {
+        "Requiere admin"
+    } else if rep.tpm_ready {
+        "OK"
+    } else if rep.tpm_present {
+        "Presente, no listo"
+    } else {
+        "NO"
+    }
+}
+
+/// Cambios del plan de energia: uno a la vez y en el orden pedido.
+const POWER_LANE: Option<&str> = Some("energia");
+
+/// Carril de cada accion de la auditoria: las de energia van en fila con los perfiles, las de
+/// disco y servicio de Windows con las mismas acciones de Mantenimiento.
+fn action_lane(action_id: &str) -> Option<&'static str> {
+    match action_id {
+        "apply_cool_profile" | "apply_balanced_profile" | "disable_fast_startup" => POWER_LANE,
+        "optimize_trim" | "optimize_defrag" => Some("disco"),
+        "run_chkdsk_scan" | "run_sfc_dism" | "run_winsxs_cleanup" => Some("servicio-windows"),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ThermalSubTab {
@@ -74,7 +99,7 @@ pub struct ThermalBiosViewState {
     rec_table: DataTableState,
     driver_table: DataTableState,
     status_banner: String,
-    bg_rx: Option<(String, Receiver<ThermalBgMsg>)>,
+    tasks: ViewTasks<ThermalBgMsg>,
     confirm_uefi_modal: bool,
     pub audit_dirty: bool,
 }
@@ -101,7 +126,7 @@ impl Default for ThermalBiosViewState {
             status_banner:
                 "Perfiles termicos powercfg.exe, auditoria WMI/BIOS y controladores WUA listos."
                     .to_string(),
-            bg_rx: None,
+            tasks: ViewTasks::new("Termica y BIOS"),
             confirm_uefi_modal: false,
             audit_dirty: false,
         }
@@ -109,12 +134,24 @@ impl Default for ThermalBiosViewState {
 }
 
 impl ThermalBiosViewState {
-    pub fn is_busy(&self) -> bool {
-        self.bg_rx.is_some()
+    pub fn busy_label(&self) -> Option<String> {
+        self.tasks.busy_label()
     }
 
-    pub fn busy_label(&self) -> Option<&str> {
-        self.bg_rx.as_ref().map(|(lbl, _)| lbl.as_str())
+    /// Hay un cambio de perfil (o una restauracion) en marcha o en cola.
+    pub fn profile_pending(&self) -> bool {
+        self.tasks.has_prefix("perfil:") || self.tasks.has("restaurar")
+    }
+
+    fn saved_profile_key() -> String {
+        let key = SREPolicyEngine::open_readonly(None)
+            .config
+            .active_thermal_profile;
+        if key.is_empty() {
+            "balanced".to_string()
+        } else {
+            key
+        }
     }
 
     pub fn active_profile_key(&self) -> &str {
@@ -126,10 +163,7 @@ impl ThermalBiosViewState {
     }
 
     pub fn poll_bg(&mut self) {
-        let Some((_, ref rx)) = self.bg_rx else {
-            return;
-        };
-        if let Ok(msg) = rx.try_recv() {
+        for msg in self.tasks.drain() {
             match msg {
                 ThermalBgMsg::PowerStatus(st) => {
                     self.power_status = st;
@@ -137,10 +171,9 @@ impl ThermalBiosViewState {
                 ThermalBgMsg::ProfileApplied { ok, msg, status } => {
                     self.power_status = status;
                     self.status_banner = msg;
+                    // Siempre lo que quedo guardado: si el cambio fallo, vuelve el anterior.
+                    self.active_profile_key = Self::saved_profile_key();
                     if ok {
-                        self.active_profile_key = SREPolicyEngine::open_readonly(None)
-                            .config
-                            .active_thermal_profile;
                         self.audit_dirty = true;
                     }
                 }
@@ -165,32 +198,32 @@ impl ThermalBiosViewState {
                 ThermalBgMsg::DriversChecked(res) => {
                     self.status_banner = res.status_text.clone();
                     self.drivers = Some(res);
+                    self.driver_table.clear_selection();
                 }
             }
-            self.bg_rx = None;
         }
     }
 
     fn spawn_power_refresh(&mut self) {
-        if self.is_busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some(("Consultando esquema activo powercfg...".to_string(), rx));
-        thread::spawn(move || {
-            let st = get_active_power_status();
-            let _ = tx.send(ThermalBgMsg::PowerStatus(st));
-        });
+        // En el carril de energia: nunca muestra un estado anterior a un cambio ya pedido.
+        self.tasks.spawn(
+            "estado",
+            "Consultando esquema activo powercfg...",
+            POWER_LANE,
+            false,
+            |tx| {
+                let st = get_active_power_status();
+                let _ = tx.send(ThermalBgMsg::PowerStatus(st));
+            },
+        );
     }
 
     fn spawn_apply_profile(&mut self, profile_key: String) {
-        if self.is_busy() {
-            return;
-        }
-        self.active_profile_key = profile_key.clone();
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((format!("Aplicando perfil '{profile_key}'..."), rx));
-        thread::spawn(move || {
+        let key = format!("perfil:{profile_key}");
+        let label = format!("Aplicando perfil '{profile_key}'...");
+        let pk = profile_key.clone();
+        let queued = self.tasks.spawn(key, label, POWER_LANE, false, move |tx| {
+            let profile_key = pk;
             let (ok, msg) = match SREPolicyEngine::new(None) {
                 Ok(mut eng) => apply_thermal_profile(&profile_key, &mut eng),
                 Err(e) => (false, format!("Error abriendo SREPolicyEngine: {e}")),
@@ -202,53 +235,51 @@ impl ThermalBiosViewState {
                 status: st,
             });
         });
+        if queued {
+            // Se marca de inmediato; al terminar se relee lo guardado (si falla, vuelve).
+            self.active_profile_key = profile_key;
+        }
     }
 
     fn spawn_restore_defaults(&mut self) {
-        if self.is_busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((
-            "Restaurando planes de energia de Windows...".to_string(),
-            rx,
-        ));
-        thread::spawn(move || {
-            let (ok, msg) = match SREPolicyEngine::new(None) {
-                Ok(mut eng) => restore_windows_power_defaults(&mut eng),
-                Err(e) => (false, format!("Error abriendo SREPolicyEngine: {e}")),
-            };
-            let st = get_active_power_status();
-            let _ = tx.send(ThermalBgMsg::ProfileApplied {
-                ok,
-                msg,
-                status: st,
-            });
-        });
+        self.tasks.spawn(
+            "restaurar",
+            "Restaurando planes de energia de Windows...",
+            POWER_LANE,
+            false,
+            |tx| {
+                let (ok, msg) = match SREPolicyEngine::new(None) {
+                    Ok(mut eng) => restore_windows_power_defaults(&mut eng),
+                    Err(e) => (false, format!("Error abriendo SREPolicyEngine: {e}")),
+                };
+                let st = get_active_power_status();
+                let _ = tx.send(ThermalBgMsg::ProfileApplied {
+                    ok,
+                    msg,
+                    status: st,
+                });
+            },
+        );
     }
 
     fn spawn_hardware_audit(&mut self) {
-        if self.is_busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((
-            "Auditando SMBIOS/BIOS, S.M.A.R.T., TPM/HVCI y eventos 14d...".to_string(),
-            rx,
-        ));
-        thread::spawn(move || {
-            let rep = audit_hardware_and_bios();
-            let _ = tx.send(ThermalBgMsg::AuditDone(Box::new(rep)));
-        });
+        self.tasks.spawn(
+            "auditoria",
+            "Auditando SMBIOS/BIOS, S.M.A.R.T., TPM/HVCI y eventos 14d...",
+            None,
+            false,
+            |tx| {
+                let rep = audit_hardware_and_bios();
+                let _ = tx.send(ThermalBgMsg::AuditDone(Box::new(rep)));
+            },
+        );
     }
 
     fn spawn_audit_action(&mut self, action_id: String) {
-        if self.is_busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((format!("Ejecutando accion {action_id}..."), rx));
-        thread::spawn(move || {
+        let key = format!("accion:{action_id}");
+        let label = format!("Ejecutando accion {action_id}...");
+        let lane = action_lane(&action_id);
+        self.tasks.spawn(key, label, lane, false, move |tx| {
             let (ok, msg) = match SREPolicyEngine::new(None) {
                 Ok(mut eng) => execute_audit_action(&action_id, &mut eng),
                 Err(e) => (false, format!("Error abriendo SREPolicyEngine: {e}")),
@@ -263,18 +294,16 @@ impl ThermalBiosViewState {
     }
 
     fn spawn_driver_check(&mut self) {
-        if self.is_busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.bg_rx = Some((
-            "Consultando Windows Update Agent (Drivers y Firmware)...".to_string(),
-            rx,
-        ));
-        thread::spawn(move || {
-            let res = check_pending_driver_updates();
-            let _ = tx.send(ThermalBgMsg::DriversChecked(res));
-        });
+        self.tasks.spawn(
+            "drivers",
+            "Consultando Windows Update Agent (Drivers y Firmware)...",
+            None,
+            false,
+            |tx| {
+                let res = check_pending_driver_updates();
+                let _ = tx.send(ThermalBgMsg::DriversChecked(res));
+            },
+        );
     }
 
     pub fn ui(
@@ -288,7 +317,8 @@ impl ThermalBiosViewState {
             self.loaded_once = true;
             self.spawn_power_refresh();
         }
-        let busy = self.is_busy();
+        let audit_pending = self.tasks.has("auditoria");
+        let drivers_pending = self.tasks.has("drivers");
 
         draw_view_header(
             ui,
@@ -296,9 +326,13 @@ impl ThermalBiosViewState {
             "Control Termico, BIOS y Hardware",
             "Perfiles powercfg reversibles, auditoria SMBIOS/TPM/S.M.A.R.T. y drivers oficiales WUA.",
             |ui| {
-                let primary_lbl = match self.sub_tab {
-                    ThermalSubTab::PerfilesAuditoria => "Auditar Hardware y BIOS",
-                    ThermalSubTab::DriversOpcionales => "Buscar Drivers / Firmware",
+                let (primary_lbl, primary_free) = match self.sub_tab {
+                    ThermalSubTab::PerfilesAuditoria => {
+                        ("Auditar Hardware y BIOS", !audit_pending)
+                    }
+                    ThermalSubTab::DriversOpcionales => {
+                        ("Buscar Drivers / Firmware", !drivers_pending)
+                    }
                 };
                 if trodai_button(
                     ui,
@@ -307,7 +341,7 @@ impl ThermalBiosViewState {
                     primary_lbl,
                     Some(IconId::Thermal),
                     ActionRole::Primary,
-                    !busy,
+                    primary_free,
                 )
                 .clicked()
                 {
@@ -367,7 +401,7 @@ impl ThermalBiosViewState {
             pal,
             TagTone::Neutral,
             &self.status_banner,
-            self.busy_label(),
+            self.busy_label().as_deref(),
         );
 
         match self.sub_tab {
@@ -386,7 +420,8 @@ impl ThermalBiosViewState {
         icons: &mut IconAtlas,
         pal: &TrodaiPalette,
     ) {
-        let busy = self.is_busy();
+        let restore_pending = self.tasks.has("restaurar");
+        let refresh_pending = self.tasks.has("estado");
         egui::Frame::none()
             .fill(pal.bg_glass)
             .stroke(Stroke::new(1.0_f32, pal.border_hairline))
@@ -408,7 +443,7 @@ impl ThermalBiosViewState {
                             "Restaurar Fabrica",
                             Some(IconId::Refresh),
                             ActionRole::Restore,
-                            !busy,
+                            !restore_pending,
                         )
                         .clicked()
                         {
@@ -421,7 +456,7 @@ impl ThermalBiosViewState {
                             "Refrescar powercfg",
                             None,
                             ActionRole::Ghost,
-                            !busy,
+                            !refresh_pending,
                         )
                         .clicked()
                         {
@@ -516,7 +551,9 @@ impl ThermalBiosViewState {
                                 } else {
                                     "Aplicar Perfil"
                                 };
-                                if trodai_button(ui, icons, pal, btn_lbl, None, btn_role, !busy)
+                                let pending = self.tasks.has(&format!("perfil:{}", prof.key));
+                                let btn_lbl = if pending { "Aplicando..." } else { btn_lbl };
+                                if trodai_button(ui, icons, pal, btn_lbl, None, btn_role, !pending)
                                     .clicked()
                                 {
                                     self.spawn_apply_profile(prof.key.to_string());
@@ -529,7 +566,7 @@ impl ThermalBiosViewState {
         ui.add_space(8.0);
 
         // Tabla de recomendaciones de auditoria BIOS / Hardware
-        let mut action_to_run: Option<String> = None;
+        let mut actions_to_run: Vec<String> = Vec::new();
         if let Some(rep) = self.audit_report.clone() {
             ui.columns(2, |cols| {
                 self.draw_kv_box(
@@ -554,8 +591,14 @@ impl ThermalBiosViewState {
                     "Seguridad y Telemetria 14d",
                     &format!(
                         "TPM: {} | BitLocker: {} | HVCI: {} | Disco: {}\nWHEA 14d: {} | DiskErr 14d: {} | BSOD 14d: {}",
-                        if rep.tpm_ready { "OK" } else { "NO" },
-                        if rep.bitlocker_active { "Activo" } else { "Off" },
+                        tpm_label(&rep),
+                        if !rep.bitlocker_checked {
+                            "N/D"
+                        } else if rep.bitlocker_active {
+                            "Activo"
+                        } else {
+                            "Off"
+                        },
                         rep.hvci_enabled.map(|b| if b { "ON" } else { "Off" }).unwrap_or("N/D"),
                         rep.boot_drive_type,
                         rep.whea_hardware_errors_14d,
@@ -566,25 +609,60 @@ impl ThermalBiosViewState {
             });
             ui.add_space(6.0);
 
-            let sel_rec = self
-                .rec_table
-                .selected_row
-                .and_then(|id| rep.recommendations.get(id).cloned());
-            ui.horizontal(|ui| {
-                if let Some(ref rec) = sel_rec {
+            let sel_ids = self.rec_table.selected_ids();
+            // Acciones de las filas elegidas (sin repetir); el reinicio a UEFI va aparte.
+            let runnable_for = |ids: &[usize]| -> Vec<String> {
+                let mut out: Vec<String> = Vec::new();
+                for rec in ids.iter().filter_map(|id| rep.recommendations.get(*id)) {
                     if !rec.action_id.is_empty()
-                        && trodai_button(
+                        && rec.action_id != "open_uefi_bios"
+                        && !out.contains(&rec.action_id)
+                    {
+                        out.push(rec.action_id.clone());
+                    }
+                }
+                out
+            };
+            let sel_runnable = runnable_for(&sel_ids);
+            let sel_rec = if sel_ids.len() == 1 {
+                rep.recommendations.get(sel_ids[0]).cloned()
+            } else {
+                None
+            };
+            let uefi_pending = self.tasks.has("accion:open_uefi_bios");
+            ui.horizontal(|ui| {
+                if sel_ids.len() > 1 {
+                    let n = sel_runnable.len();
+                    if trodai_button(
+                        ui,
+                        icons,
+                        pal,
+                        &format!("Ejecutar acciones seleccionadas ({n})"),
+                        Some(IconId::Check),
+                        ActionRole::Move,
+                        n > 0,
+                    )
+                    .on_hover_text("Cada accion entra en la cola de tareas (hasta 3 a la vez).")
+                    .clicked()
+                    {
+                        actions_to_run = sel_runnable.clone();
+                    }
+                } else if let Some(ref rec) = sel_rec {
+                    if !rec.action_id.is_empty() {
+                        let pending = self.tasks.has(&format!("accion:{}", rec.action_id));
+                        if trodai_button(
                             ui,
                             icons,
                             pal,
                             &rec.action_label,
                             Some(IconId::Check),
                             ActionRole::Move,
-                            !busy,
+                            !pending,
                         )
                         .clicked()
-                    {
-                        action_to_run = Some(rec.action_id.clone());
+                        {
+                            actions_to_run = vec![rec.action_id.clone()];
+                        }
                     }
                 }
                 if trodai_button(
@@ -594,7 +672,7 @@ impl ThermalBiosViewState {
                     "Reiniciar a UEFI/BIOS...",
                     Some(IconId::Power),
                     ActionRole::Risk,
-                    !busy,
+                    !uefi_pending,
                 )
                 .clicked()
                 {
@@ -648,14 +726,35 @@ impl ThermalBiosViewState {
                 190.0,
                 None,
                 "Sin hallazgos en esta auditoria.",
-                |menu_ui, row_id| {
-                    if let Some(rec) = rep.recommendations.get(row_id) {
-                        if !rec.action_id.is_empty()
+                |menu_ui, row_id, sel: &[usize]| {
+                    if sel.len() > 1 {
+                        let runnable = runnable_for(sel);
+                        if !runnable.is_empty()
                             && menu_ui
-                                .add_enabled(!busy, egui::Button::new(&rec.action_label))
+                                .button(format!("Ejecutar acciones ({})", runnable.len()))
                                 .clicked()
                         {
-                            action_to_run = Some(rec.action_id.clone());
+                            actions_to_run = runnable;
+                            menu_ui.close_menu();
+                        }
+                        if menu_ui
+                            .button(format!("Copiar diagnosticos ({})", sel.len()))
+                            .clicked()
+                        {
+                            let txt: Vec<String> = sel
+                                .iter()
+                                .filter_map(|id| rep.recommendations.get(*id))
+                                .map(|r| format!("[{}] {}: {}", r.category, r.title, r.detail))
+                                .collect();
+                            menu_ui.ctx().copy_text(txt.join("\n"));
+                            menu_ui.close_menu();
+                        }
+                        return;
+                    }
+                    if let Some(rec) = rep.recommendations.get(row_id) {
+                        if !rec.action_id.is_empty() && menu_ui.button(&rec.action_label).clicked()
+                        {
+                            actions_to_run = vec![rec.action_id.clone()];
                             menu_ui.close_menu();
                         }
                         if menu_ui.button("Copiar diagnostico").clicked() {
@@ -677,7 +776,7 @@ impl ThermalBiosViewState {
                     "Reiniciar a UEFI/BIOS...",
                     Some(IconId::Power),
                     ActionRole::Ghost,
-                    !busy,
+                    !self.tasks.has("accion:open_uefi_bios"),
                 )
                 .clicked()
                 {
@@ -695,11 +794,11 @@ impl ThermalBiosViewState {
                 200.0,
                 None,
                 "Pulsa 'Auditar Hardware y BIOS' para inspeccionar SMBIOS, S.M.A.R.T., TPM, BitLocker, HVCI y eventos 14d.",
-                |_, _| {},
+                |_, _, _sel: &[usize]| {},
             );
         }
 
-        if let Some(act) = action_to_run {
+        for act in actions_to_run {
             self.spawn_audit_action(act);
         }
     }
@@ -775,7 +874,22 @@ impl ThermalBiosViewState {
             240.0,
             None,
             empty,
-            |menu_ui, row_id| {
+            |menu_ui, row_id, sel: &[usize]| {
+                if sel.len() > 1 {
+                    if menu_ui
+                        .button(format!("Copiar nombres ({})", sel.len()))
+                        .clicked()
+                    {
+                        let names: Vec<&str> = sel
+                            .iter()
+                            .filter_map(|id| items.get(*id))
+                            .map(|it| it.title.as_str())
+                            .collect();
+                        menu_ui.ctx().copy_text(names.join("\n"));
+                        menu_ui.close_menu();
+                    }
+                    return;
+                }
                 if let Some(it) = items.get(row_id) {
                     if menu_ui.button("Copiar nombre del driver").clicked() {
                         menu_ui.ctx().copy_text(it.title.clone());

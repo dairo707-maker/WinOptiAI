@@ -1,10 +1,12 @@
-//! Controlador termico y de planes de energia via `powercfg.exe` (sin PowerShell).
+//! Controlador termico y de planes de energia: escribe con `powercfg.exe` (sin PowerShell) y
+//! lee con la API nativa de Windows (`powrprof.dll`), que ve los ajustes ocultos en cualquier idioma.
 
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use winopti_core::sre_policy::SREPolicyEngine;
+use winopti_win32::{active_power_scheme, read_power_setting};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
@@ -148,16 +150,19 @@ pub fn parse_powercfg_indices(stdout: &str) -> (Option<u32>, Option<u32>) {
     for raw_line in stdout.lines() {
         let line = raw_line.trim();
         let lower = line.to_ascii_lowercase();
+        // Windows en espanol: "Indice de configuracion de corriente alterna/continua actual".
         let is_ac = lower.contains(" ac ")
             || lower.contains(" ca ")
             || lower.contains("ac power setting")
             || lower.contains("alimentacion de ca")
-            || lower.contains("alimentación de ca");
+            || lower.contains("alimentación de ca")
+            || lower.contains("corriente alterna");
         let is_dc = lower.contains(" dc ")
             || lower.contains(" cc ")
             || lower.contains("dc power setting")
             || lower.contains("alimentacion de cc")
-            || lower.contains("alimentación de cc");
+            || lower.contains("alimentación de cc")
+            || lower.contains("corriente continua");
         if (is_ac || is_dc) && lower.contains("0x") {
             if let Some(pos) = lower.rfind("0x") {
                 let hex_part: String = lower[pos + 2..]
@@ -181,6 +186,11 @@ fn query_power_setting(scheme_guid: &str, setting_guid: &str) -> (Option<u32>, O
     if scheme_guid.is_empty() {
         return (None, None);
     }
+    // Lectura nativa primero: `powercfg /q` no muestra los ajustes ocultos (impulso, EPP).
+    let native = read_power_setting(scheme_guid, SUB_PROCESSOR, setting_guid);
+    if native.0.is_some() || native.1.is_some() {
+        return native;
+    }
     match run_powercfg(&["/q", scheme_guid, SUB_PROCESSOR, setting_guid]) {
         Ok(out) => parse_powercfg_indices(&out),
         Err(_) => (None, None),
@@ -189,7 +199,10 @@ fn query_power_setting(scheme_guid: &str, setting_guid: &str) -> (Option<u32>, O
 
 pub fn get_active_power_status() -> ActivePowerStatus {
     let mut status = ActivePowerStatus::default();
-    if let Ok(out) = run_powercfg(&["/getactivescheme"]) {
+    if let Some((guid, name)) = active_power_scheme() {
+        status.active_scheme_guid = guid;
+        status.active_scheme_name = name;
+    } else if let Ok(out) = run_powercfg(&["/getactivescheme"]) {
         let (guid, name) = parse_active_scheme_output(&out);
         status.active_scheme_guid = guid;
         status.active_scheme_name = name;
@@ -249,6 +262,20 @@ pub fn apply_thermal_profile(profile_key: &str, engine: &mut SREPolicyEngine) ->
         );
     }
 
+    // Verificacion por lectura (regla de la app): el perfil solo cuenta como aplicado si Windows
+    // devuelve exactamente los valores escritos.
+    let mismatches = verify_profile_applied(spec, &get_active_power_status());
+    if !mismatches.is_empty() {
+        return (
+            false,
+            format!(
+                "Windows no conservo todos los valores del perfil '{}' ({}). Puede que una directiva de la organizacion los bloquee.",
+                spec.label,
+                mismatches.join(", ")
+            ),
+        );
+    }
+
     engine.config.active_thermal_profile = spec.key.to_string();
     let _ = engine.save_config();
     let _ = engine.record_audit_event(
@@ -268,6 +295,29 @@ pub fn apply_thermal_profile(profile_key: &str, engine: &mut SREPolicyEngine) ->
             spec.label, spec.epp_ac, spec.boost_ac, spec.max_freq_pct_ac
         ),
     )
+}
+
+/// Ajustes del perfil que Windows no devolvio con el valor escrito (vacio = todo aplicado).
+pub fn verify_profile_applied(
+    spec: &ThermalProfileSpec,
+    status: &ActivePowerStatus,
+) -> Vec<String> {
+    let checks = [
+        ("impulso CA", status.boost_ac, spec.boost_ac),
+        ("impulso bateria", status.boost_dc, spec.boost_dc),
+        ("EPP CA", status.epp_ac, spec.epp_ac),
+        ("EPP bateria", status.epp_dc, spec.epp_dc),
+        ("CPU max. CA", status.max_ac, spec.max_freq_pct_ac),
+        ("CPU max. bateria", status.max_dc, spec.max_freq_pct_dc),
+    ];
+    checks
+        .iter()
+        .filter(|(_, read, want)| *read != Some(*want))
+        .map(|(label, read, want)| match read {
+            Some(v) => format!("{label}: {v} en vez de {want}"),
+            None => format!("{label}: sin lectura"),
+        })
+        .collect()
 }
 
 pub fn restore_windows_power_defaults(engine: &mut SREPolicyEngine) -> (bool, String) {

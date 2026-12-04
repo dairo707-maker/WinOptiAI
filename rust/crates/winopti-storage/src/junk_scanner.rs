@@ -1,12 +1,13 @@
 //! Escaner y limpiador seguro de archivos temporales y caches (paridad v0.6.10).
 
 use std::fs;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use winopti_core::safety_guard::{is_protected_path, QuarantineVault};
-use winopti_win32::{attrs_skip_entry, get_file_attributes, get_locking_processes};
+use winopti_win32::{attrs_skip_entry, get_locking_processes};
 
 use crate::ProgressCallback;
 
@@ -285,12 +286,14 @@ fn scan_eligible_with_sizes(
         };
         for entry in rd.flatten() {
             let ep = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&ep) else {
+            // Datos del propio listado (FindNextFileW): sin abrir cada archivo ni seguir enlaces.
+            let Ok(meta) = entry.metadata() else {
                 continue;
             };
             let is_dir = meta.file_type().is_dir();
-            let attrs = get_file_attributes(&ep);
-            if attrs_skip_entry(attrs, is_dir) || meta.file_type().is_symlink() {
+            if attrs_skip_entry(Some(meta.file_attributes()), is_dir)
+                || meta.file_type().is_symlink()
+            {
                 continue;
             }
             if is_dir {

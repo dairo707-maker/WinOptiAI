@@ -186,3 +186,50 @@ fn startup_classifier_payload_schtasks_and_services_behave_accurately() {
     assert_eq!(svcs.len(), 1);
     assert_eq!(svcs[0].name, "Ollama Local");
 }
+
+#[test]
+fn uninstall_and_service_commands_are_safe_and_verdicts_honest() {
+    use winopti_apps::app_manager::{
+        cmd_shell_line, normalize_uninstall_command, uninstall_verdict,
+    };
+    use winopti_apps::startup_manager::sc_config_start_args;
+
+    // cmd.exe /d /s /c "<linea>": se conservan las comillas de las rutas con espacios.
+    assert_eq!(
+        cmd_shell_line(r#"  "C:\Program Files\App\unins000.exe" /SILENT  "#),
+        r#"/d /s /c ""C:\Program Files\App\unins000.exe" /SILENT""#
+    );
+    // MsiExec /I abre Reparar o Modificar: se cambia por /X sin tocar el resto.
+    assert_eq!(
+        normalize_uninstall_command("MsiExec.exe /I{12345678-1234-1234-1234-1234567890AB}"),
+        "MsiExec.exe /X{12345678-1234-1234-1234-1234567890AB}"
+    );
+    assert_eq!(
+        normalize_uninstall_command("msiexec /i {ABC}"),
+        "msiexec /X {ABC}"
+    );
+    assert_eq!(
+        normalize_uninstall_command(r#" "C:\Program Files\App\uninstall.exe" /S "#),
+        r#""C:\Program Files\App\uninstall.exe" /S"#
+    );
+    assert_eq!(
+        normalize_uninstall_command(r"msiexec /i C:\paquetes\app.msi"),
+        r"msiexec /i C:\paquetes\app.msi"
+    );
+
+    // Solo es exito si la app desaparecio del Registro.
+    let (ok, msg) = uninstall_verdict("Demo", Some(0), false);
+    assert!(ok && msg.contains("desinstalado"));
+    let (ok, msg) = uninstall_verdict("Demo", Some(0), true);
+    assert!(!ok && msg.contains("sigue registrada"));
+    let (ok, msg) = uninstall_verdict("Demo", None, true);
+    assert!(!ok && msg.contains("sigue abierto"));
+    let (ok, msg) = uninstall_verdict("Demo", Some(1603), true);
+    assert!(!ok && msg.contains("1603"));
+
+    // sc.exe exige "start=" y el valor como argumentos separados.
+    assert_eq!(
+        sc_config_start_args("Spooler", "demand"),
+        ["config", "Spooler", "start=", "demand"]
+    );
+}

@@ -17,9 +17,10 @@ use winopti_core::safety_guard::{
 };
 use winopti_core::sre_policy::SREPolicyEngine;
 use winopti_core::task_control::TaskControl;
+pub use winopti_win32::cmd_shell_line;
 use winopti_win32::{
-    is_local_disk_path, is_user_admin, list_reg_subkeys, read_reg_values, run_elevated_command,
-    RegHive,
+    is_local_disk_path, is_user_admin, list_reg_subkeys, read_reg_values,
+    run_elevated_command_wait, ElevatedRun, RegHive,
 };
 
 use crate::usage_telemetry::{lookup_usage_ts, norm_alnum, read_windows_app_usage_map};
@@ -1281,21 +1282,60 @@ pub fn upgrade_app_winget_elevated(app: &mut InstalledApp) -> (bool, String) {
     let args = format!(
         "upgrade {target_arg} --silent --accept-source-agreements --accept-package-agreements --disable-interactivity"
     );
-    if !run_elevated_command(&winget_exe(), &args) {
-        return (
+    // Se espera el resultado real (codigo de salida de winget): nunca se da por hecho.
+    let outcome = run_elevated_command_wait(
+        &winget_exe(),
+        &args,
+        Duration::from_secs(WINGET_UPGRADE_MAX_WAIT_SECS),
+    );
+    elevated_upgrade_verdict(app, outcome)
+}
+
+/// Resultado honesto de `winget upgrade` abierto con UAC segun su codigo de salida.
+pub fn elevated_upgrade_verdict(app: &mut InstalledApp, outcome: ElevatedRun) -> (bool, String) {
+    match outcome {
+        ElevatedRun::NotStarted => (
             false,
             format!("Elevacion UAC cancelada o rechazada para {}.", app.name),
-        );
-    }
-    app.upgrade_status.clear();
-    app.upgrade_note = "Instalacion elevada UAC iniciada en Windows.".to_string();
-    (
-        true,
-        format!(
-            "{}: actualizacion lanzada con permisos de Administrador (UAC).",
-            app.name
         ),
-    )
+        ElevatedRun::StillRunning => {
+            app.upgrade_note = "Instalacion elevada UAC en curso.".to_string();
+            (
+                false,
+                format!(
+                    "{} lleva mas de {} min instalandose con permisos de Administrador: sigue en segundo plano.",
+                    app.name,
+                    WINGET_UPGRADE_MAX_WAIT_SECS / 60
+                ),
+            )
+        }
+        ElevatedRun::Exited(code) => {
+            let (category, detail, _) = classify_winget_failure(code as i32, "");
+            match category {
+                "ok" | "ok_restart" => {
+                    app.upgrade_status.clear();
+                    app.upgrade_note.clear();
+                    (
+                        true,
+                        format!("{} actualizado con permisos de Administrador.", app.name),
+                    )
+                }
+                "al_dia" => {
+                    app.upgrade_status.clear();
+                    app.upgrade_note.clear();
+                    (
+                        true,
+                        format!("{} ya estaba en la ultima version.", app.name),
+                    )
+                }
+                _ => {
+                    app.upgrade_status = category.to_string();
+                    app.upgrade_note = detail.clone();
+                    (false, format!("{}: {detail}", app.name))
+                }
+            }
+        }
+    }
 }
 
 pub fn upgrade_app_winget_interactive(app: &mut InstalledApp) -> (bool, String) {
@@ -1371,7 +1411,7 @@ pub fn bulk_upgrade_skip_reason(app: &InstalledApp) -> String {
         major_version(&app.available_version),
     ) {
         if cur < 1000 && new > cur {
-            return format!("Salto de version mayor ({cur} -> {new}): revisar antes");
+            return format!("Salto de version mayor (de {cur} a {new}): revisar antes");
         }
     }
     String::new()
@@ -1507,6 +1547,29 @@ pub fn winget_package_info(app: &InstalledApp) -> WingetPackageInfo {
     parse_winget_show(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// `MsiExec.exe /I{GUID}` abre Reparar/Modificar en vez de desinstalar: se cambia por `/X{GUID}`.
+pub fn normalize_uninstall_command(cmd: &str) -> String {
+    let trimmed = cmd.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.contains("msiexec") {
+        return trimmed.to_string();
+    }
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        if bytes[i] == b'/' && bytes[i + 1] == b'i' {
+            let rest = lower[i + 2..].trim_start();
+            if rest.starts_with('{') {
+                let mut out = String::with_capacity(trimmed.len());
+                out.push_str(&trimmed[..i + 1]);
+                out.push('X');
+                out.push_str(&trimmed[i + 2..]);
+                return out;
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
 pub fn uninstall_installed_app(app: &InstalledApp, engine: &mut SREPolicyEngine) -> (bool, String) {
     if !app.protected_reason.is_empty() {
         return (false, format!("Protegida: {}", app.protected_reason));
@@ -1539,11 +1602,13 @@ pub fn uninstall_installed_app(app: &InstalledApp, engine: &mut SREPolicyEngine)
         }
     }
 
-    let cmd_str = if !app.quiet_uninstall.is_empty() {
+    let raw_cmd = if !app.quiet_uninstall.is_empty() {
         app.quiet_uninstall.trim()
     } else {
         app.uninstall_command.trim()
     };
+    let cmd_str = normalize_uninstall_command(raw_cmd);
+    let cmd_str = cmd_str.as_str();
     if cmd_str.is_empty() {
         return (
             false,
@@ -1554,56 +1619,137 @@ pub fn uninstall_installed_app(app: &InstalledApp, engine: &mut SREPolicyEngine)
         );
     }
 
-    if app.scope == "Sistema" && !is_user_admin() {
-        let ok = run_elevated_command("cmd.exe", &format!("/c {cmd_str}"));
-        if ok {
-            let _ = engine.record_audit_event(
-                "USER",
-                "APP_UNINSTALL",
-                &format!("Desinstalador de '{}' ejecutado con UAC", app.name),
-                0.0,
-            );
-            return (
-                true,
-                format!(
-                    "Desinstalador de '{}' ejecutado con permisos de Administrador.",
-                    app.name
-                ),
-            );
+    let outcome = if app.scope == "Sistema" && !is_user_admin() {
+        // Con UAC se espera al desinstalador y se lee su codigo real (antes se anunciaba exito
+        // apenas se aceptaba el UAC, aunque el desinstalador fallara o se cancelara).
+        match run_elevated_command_wait("cmd.exe", &cmd_shell_line(cmd_str), UNINSTALL_MAX_WAIT) {
+            ElevatedRun::NotStarted => {
+                return (
+                    false,
+                    format!(
+                        "No se pudo elevar permisos para desinstalar '{}' (UAC cancelado).",
+                        app.name
+                    ),
+                );
+            }
+            ElevatedRun::Exited(code) => Some(code as i64),
+            ElevatedRun::StillRunning => None,
         }
+    } else {
+        // raw_arg: `Command::arg` escaparia las comillas como \" y cmd.exe no lo entiende (la
+        // ruta "C:\Program Files\..." fallaba con "no se reconoce como un comando").
+        match Command::new("cmd.exe")
+            .raw_arg(cmd_shell_line(cmd_str))
+            .output()
+        {
+            Ok(out) => Some(out.status.code().unwrap_or(-1) as i64),
+            Err(e) => return (false, format!("Error lanzando desinstalador: {e}")),
+        }
+    };
+
+    if matches!(outcome, Some(1602) | Some(1223)) {
         return (
             false,
-            format!(
-                "No se pudo elevar permisos para desinstalar '{}'.",
-                app.name
-            ),
+            format!("Desinstalacion de '{}' cancelada por el usuario.", app.name),
         );
     }
+    // Muchos desinstaladores (NSIS, Inno) se copian a %TEMP% y siguen trabajando despues de que
+    // su primer proceso termina: el exito se confirma en el Registro, no solo por el codigo.
+    let still_registered = app_still_registered_after(app, UNINSTALL_CONFIRM_WINDOW);
+    let verdict = uninstall_verdict(&app.name, outcome, still_registered);
+    if verdict.0 {
+        let _ = engine.record_audit_event(
+            "USER",
+            "APP_UNINSTALL",
+            &format!("Desinstalada '{}'", app.name),
+            0.0,
+        );
+    }
+    verdict
+}
 
-    match Command::new("cmd.exe").args(["/c", cmd_str]).output() {
-        Ok(out) => {
-            let code = out.status.code().unwrap_or(-1);
-            if code == 0 {
-                let _ = engine.record_audit_event(
-                    "USER",
-                    "APP_UNINSTALL",
-                    &format!("Desinstalada '{}'", app.name),
-                    0.0,
-                );
-                (true, format!("{} desinstalado correctamente.", app.name))
-            } else if code == 1602 || code == 1223 {
-                (
-                    false,
-                    format!("Desinstalacion de '{}' cancelada por el usuario.", app.name),
-                )
-            } else {
-                (
-                    false,
-                    format!("El desinstalador finalizo con codigo {code}."),
-                )
-            }
+/// Espera maxima a un desinstalador abierto con UAC (algunos piden confirmacion en su ventana).
+const UNINSTALL_MAX_WAIT: Duration = Duration::from_secs(30 * 60);
+/// Tiempo para ver desaparecer la app del Registro despues de que termina el desinstalador.
+const UNINSTALL_CONFIRM_WINDOW: Duration = Duration::from_secs(20);
+
+/// Raices Uninstall donde puede estar registrada una app segun su `app_id` (`scope:subclave`).
+fn uninstall_roots_for(app: &InstalledApp) -> Option<(&'static [(RegHive, &'static str)], String)> {
+    const SYSTEM: &[(RegHive, &str)] = &[
+        (
+            RegHive::HKLM,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            RegHive::HKLM,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+    ];
+    const USER: &[(RegHive, &str)] = &[(
+        RegHive::HKCU,
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+    )];
+    let (scope, sub) = app.app_id.split_once(':')?;
+    if sub.trim().is_empty() {
+        return None;
+    }
+    match scope {
+        "Sistema" => Some((SYSTEM, sub.to_string())),
+        "Usuario" => Some((USER, sub.to_string())),
+        _ => None,
+    }
+}
+
+/// `true` si la app sigue en Uninstall al cabo de `window` (consulta cada segundo). Si no se puede
+/// comprobar (apps solo de winget) responde `true`: nunca se da por desinstalado sin confirmarlo.
+fn app_still_registered_after(app: &InstalledApp, window: Duration) -> bool {
+    let Some((roots, sub)) = uninstall_roots_for(app) else {
+        return true;
+    };
+    let registered = || {
+        roots.iter().any(|(hive, base)| {
+            winopti_win32::reg_entry_exists(*hive, &format!("{base}\\{sub}"), None)
+        })
+    };
+    let started = Instant::now();
+    loop {
+        if !registered() {
+            return false;
         }
-        Err(e) => (false, format!("Error lanzando desinstalador: {e}")),
+        if started.elapsed() >= window {
+            return true;
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Mensaje honesto de una desinstalacion: `outcome` es el codigo del desinstalador (`None` si
+/// sigue abierto al vencer la espera) y `still_registered` si la app sigue en el Registro.
+pub fn uninstall_verdict(
+    name: &str,
+    outcome: Option<i64>,
+    still_registered: bool,
+) -> (bool, String) {
+    if !still_registered {
+        return (true, format!("{name} desinstalado correctamente."));
+    }
+    match outcome {
+        None => (
+            false,
+            format!(
+                "El desinstalador de '{name}' sigue abierto: terminalo en su ventana y vuelve a escanear."
+            ),
+        ),
+        Some(0) => (
+            false,
+            format!(
+                "El desinstalador de '{name}' termino, pero la app sigue registrada. Si quedo una ventana del desinstalador abierta, completala y vuelve a escanear."
+            ),
+        ),
+        Some(code) => (
+            false,
+            format!("El desinstalador de '{name}' finalizo con codigo {code}: la app sigue instalada."),
+        ),
     }
 }
 

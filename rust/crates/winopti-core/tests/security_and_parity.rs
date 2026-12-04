@@ -264,3 +264,94 @@ fn ps_runner_blocks_evasion_and_executes_clean_script() {
     assert_eq!(res.returncode, 0);
     assert_eq!(res.stdout, "ok_rust");
 }
+
+#[test]
+fn quarantine_many_commits_in_steps_and_never_overwrites_a_bad_manifest() {
+    use winopti_core::safety_guard::{BUNDLE_COMMIT_EVERY, MANIFEST_COMMIT_EVERY};
+    assert_eq!(MANIFEST_COMMIT_EVERY, 50);
+    assert_eq!(BUNDLE_COMMIT_EVERY, 500);
+
+    // 1) manifest.json danado: se guarda una copia y el lote queda registrado completo
+    //    (120 elementos = confirmaciones de 50 + 50 + 20).
+    let dir = tempdir().unwrap();
+    let vault = QuarantineVault::new(Some(dir.path())).unwrap();
+    fs::write(&vault.manifest_path, "{ esto no es json").unwrap();
+    let src = dir.path().join("lote");
+    fs::create_dir_all(&src).unwrap();
+    let entries: Vec<(std::path::PathBuf, String)> = (0..120)
+        .map(|i| {
+            let p = src.join(format!("residuo_{i:03}.tmp"));
+            fs::write(&p, format!("dato {i}")).unwrap();
+            (p, "Basura:Prueba".to_string())
+        })
+        .collect();
+    let res = vault.quarantine_many(&entries, false, None, None);
+    assert_eq!(res.moved, 120);
+    assert!(!res.interrupted);
+    assert_eq!(vault.list_items().len(), 120);
+    assert!(entries.iter().all(|(p, _)| !p.exists()));
+    let backups: Vec<_> = fs::read_dir(&vault.root_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("manifest.corrupt-")
+        })
+        .collect();
+    assert!(!backups.is_empty());
+    assert_eq!(
+        fs::read_to_string(backups[0].path()).unwrap(),
+        "{ esto no es json"
+    );
+
+    // 2) manifest.json ilegible (una carpeta en su lugar): no se mueve nada, porque nada debe
+    //    quedar en la Boveda sin registro de restauracion.
+    let dir2 = tempdir().unwrap();
+    let vault2 = QuarantineVault::new(Some(dir2.path())).unwrap();
+    fs::create_dir_all(&vault2.manifest_path).unwrap();
+    let keep = dir2.path().join("intacto.tmp");
+    fs::write(&keep, b"no tocar").unwrap();
+    let res2 = vault2.quarantine_many(
+        &[(keep.clone(), "Basura:Prueba".to_string())],
+        false,
+        None,
+        None,
+    );
+    assert_eq!(res2.moved, 0);
+    assert!(res2.interrupted);
+    assert_eq!(res2.remaining.len(), 1);
+    assert!(keep.exists());
+}
+
+#[test]
+fn two_vault_instances_writing_at_once_never_lose_restore_records() {
+    // La interfaz y una tarea abren cada una su QuarantineVault sobre la misma carpeta.
+    let tmp = tempdir().unwrap();
+    let base = tmp.path().to_path_buf();
+    let src_dir = base.join("origen");
+    fs::create_dir_all(&src_dir).unwrap();
+    let mut handles = Vec::new();
+    for worker in 0..4 {
+        let base = base.clone();
+        let src_dir = src_dir.clone();
+        handles.push(std::thread::spawn(move || {
+            let vault = QuarantineVault::new(Some(&base)).unwrap();
+            for i in 0..15 {
+                let f = src_dir.join(format!("w{worker}_{i}.txt"));
+                fs::write(&f, format!("contenido {worker} {i}")).unwrap();
+                let (ok, msg, _) = vault.quarantine_path(&f, "Prueba:Concurrente", true, true);
+                assert!(ok, "{msg}");
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let records = QuarantineVault::new(Some(&base)).unwrap().list_items();
+    assert_eq!(
+        records.len(),
+        60,
+        "cada archivo movido debe conservar su registro"
+    );
+}

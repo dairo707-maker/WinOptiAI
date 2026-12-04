@@ -9,6 +9,7 @@ mod floating_hud;
 mod fx;
 mod icons;
 mod maintenance_view;
+mod markdown_view;
 mod motion;
 mod notifications_drawer;
 mod preview;
@@ -16,10 +17,12 @@ mod processes_view;
 mod startup_view;
 mod storage_view;
 mod table;
+mod task_queue;
 mod theme;
 mod thermal_bios_view;
 mod tour_dialog;
 mod treemap;
+mod whats_new_dialog;
 mod widgets;
 
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -39,12 +42,13 @@ use winopti_core::daily_watch::{
     build_digest, digest_signature, due_slot, should_send, WatchFindings, JUNK_MIN_BYTES,
 };
 use winopti_core::i18n::{detect_default_language, tr, Lang};
+use winopti_core::markdown::should_show_whats_new;
 use winopti_core::metrics_history::{
     epoch_now, load_audit_events, AuditEvent, MetricSample, MetricsStore, MinuteAggregator,
     RANGE_24H, RANGE_7D,
 };
 use winopti_core::notifications::NotificationCenter;
-use winopti_core::safety_guard::{default_app_data_dir, QuarantineVault};
+use winopti_core::safety_guard::default_app_data_dir;
 use winopti_core::sre_policy::{AuditRecord, SREPolicyConfig, SREPolicyEngine};
 use winopti_core::updater::APP_VERSION;
 use winopti_process::telemetry::{
@@ -54,8 +58,9 @@ use winopti_process::telemetry::{
 use winopti_storage::junk_scanner::scan_junk_targets;
 use winopti_win32::{
     apply_window_theme_for_current_thread, disk_usage_gb, get_memory_snapshot, is_user_admin,
-    notify_existing_instance, primary_work_area, run_elevated_command, set_app_user_model_id,
-    MemorySnapshot, SingleInstanceGuard, SystemTrayHandle, TrayCommand, TrayMenuState,
+    legacy_python_mutex_name, named_mutex_exists, notify_existing_instance, primary_work_area,
+    run_elevated_command, set_app_user_model_id, show_info_message, MemorySnapshot,
+    SingleInstanceGuard, SystemTrayHandle, TrayCommand, TrayMenuState,
 };
 
 use crate::about_updater_dialog::AboutUpdaterDialogState;
@@ -76,13 +81,14 @@ use crate::storage_view::StorageViewState;
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
 use crate::theme::{
     apply_trodai_style, draw_status_tag, get_palette, install_embedded_fonts, rasterize_svg,
-    TagTone, TrodaiPalette, LOGO_SVG,
+    status_tag_width, TagTone, TrodaiPalette, LOGO_SVG,
 };
 use crate::thermal_bios_view::ThermalBiosViewState;
 use crate::tour_dialog::TourDialogState;
+use crate::whats_new_dialog::WhatsNewState;
 use crate::widgets::{
     draw_acrylic_notebook_backdrop, draw_guide_strip, draw_kpi_card_v2, draw_semaphore_dot,
-    trodai_button, ActionRole,
+    draw_view_header, trodai_button, ActionRole,
 };
 
 const AUDIT_COLUMNS: &[TableColumn] = &[
@@ -153,6 +159,13 @@ enum MonitorSubTab {
 
 type WatchResult = (SREPolicyConfig, Option<(String, String)>);
 
+/// Minimo entre avisos del alivio automatico de RAM (la accion se registra igual en auditoria).
+const RELIEF_NOTICE_EVERY_SECS: u64 = 3600;
+/// Nombre del mutex de instancia unica (debe coincidir con `AppMutex` de installer_rust.iss).
+const SINGLE_INSTANCE_MUTEX: &str = "Local\\TRODAI_WinOptiAI_Rust_Instance";
+/// Argumento con el que "Elevar" relanza la app como administradora.
+const ELEVATED_RELAUNCH_ARG: &str = "--elevated-relaunch";
+
 struct WinOptiRustApp {
     policy_ro: SREPolicyEngine,
     sre_guard: SREPolicyEngine,
@@ -169,6 +182,7 @@ struct WinOptiRustApp {
     profile_before_cool: String,
     profile_before_focus: String,
     force_quit: bool,
+    exit_after_elevation: bool,
     tray_hint_shown: bool,
     main_window_hidden: bool,
     hud_visible: bool,
@@ -191,6 +205,7 @@ struct WinOptiRustApp {
 
     metrics_agg: MinuteAggregator,
     metrics_tx: Sender<MetricSample>,
+    last_relief_notice: Option<Instant>,
     last_watch_check: Instant,
     watch_rx: Option<Receiver<WatchResult>>,
 
@@ -214,6 +229,7 @@ struct WinOptiRustApp {
     lang: Lang,
     tour: TourDialogState,
     about_updater: AboutUpdaterDialogState,
+    whats_new: WhatsNewState,
     notifications: NotificationsDrawerState,
     tray: Option<SystemTrayHandle>,
     tray_rx: Option<Receiver<TrayCommand>>,
@@ -226,6 +242,7 @@ impl WinOptiRustApp {
         let sre_guard =
             SREPolicyEngine::new(None).unwrap_or_else(|_| SREPolicyEngine::open_readonly(None));
         let config = policy_ro.config.clone();
+        table::load_saved_column_widths(&config.table_column_widths);
         let dark_mode = config.theme_mode != "light";
         let lang = if config.language.trim().is_empty() {
             detect_default_language()
@@ -277,7 +294,11 @@ impl WinOptiRustApp {
                     wctx.request_repaint();
                     thread::spawn(|| {
                         thread::sleep(Duration::from_millis(450));
-                        let _ = winopti_win32::set_focus_keep_awake(false);
+                        // Cada tarea se detiene en su punto seguro antes de salir.
+                        let _ = task_queue::shutdown(Duration::from_secs(5));
+                        // Si la ventana estaba oculta, update() puede no correr: devolver a la
+                        // normalidad lo que Modo Enfoque puso en EcoQoS antes de salir.
+                        let _ = winopti_process::process_manager::emergency_restore_focus();
                         std::process::exit(0);
                     });
                 }
@@ -312,6 +333,18 @@ impl WinOptiRustApp {
             (live.net_rx_mb_s + live.net_tx_mb_s) as f32,
         );
 
+        // Instalacion nueva: el Tour presenta la app. Tras una actualizacion: Novedades, una vez.
+        let mut tour = TourDialogState::default();
+        if !config.onboarding_completed && !start_minimized {
+            tour.show_from_start();
+        }
+        let mut whats_new = WhatsNewState::default();
+        let whats_new_pending = should_show_whats_new(
+            config.onboarding_completed,
+            &config.last_seen_version,
+            APP_VERSION,
+        ) && whats_new.open_since(&config.last_seen_version);
+
         let mut app = Self {
             policy_ro,
             sre_guard,
@@ -327,6 +360,7 @@ impl WinOptiRustApp {
             profile_before_cool: "balanced".to_string(),
             profile_before_focus: prev_prof,
             force_quit: false,
+            exit_after_elevation: false,
             tray_hint_shown: false,
             main_window_hidden: start_minimized,
             hud_visible: start_minimized && config.floating_hud_enabled,
@@ -347,6 +381,7 @@ impl WinOptiRustApp {
             metrics_status: String::new(),
             metrics_agg: MinuteAggregator::new(60.0, Some(10.0)),
             metrics_tx,
+            last_relief_notice: None,
             // Primera comprobacion del Vigia Diario ~45 s tras el arranque (cadencia 300 s)
             last_watch_check: Instant::now() - Duration::from_secs(255),
             watch_rx: None,
@@ -367,28 +402,26 @@ impl WinOptiRustApp {
             startup: StartupViewState::default(),
             maintenance: MaintenanceViewState::default(),
             lang,
-            tour: TourDialogState::default(),
+            tour,
             about_updater: AboutUpdaterDialogState::default(),
+            whats_new,
             notifications: NotificationsDrawerState::default(),
             tray: tray_handle,
             tray_rx,
         };
+        if !whats_new_pending {
+            // Nada que mostrar (instalacion nueva o version ya vista): queda registrada igual.
+            app.mark_whats_new_seen();
+        }
         app.notifications.ensure_loaded_ro();
         app.reload_history_ro();
         app.sync_tray_state();
         app
     }
 
+    /// Resumen de la cola global: la primera tarea en marcha y cuantas mas hay.
     fn current_task_summary(&self) -> Option<String> {
-        let lbl = self
-            .storage
-            .busy_label()
-            .or_else(|| self.processes.busy_label())
-            .or_else(|| self.thermal_bios.busy_label())
-            .or_else(|| self.apps.busy_label())
-            .or_else(|| self.startup.busy_label())
-            .or_else(|| self.maintenance.busy_label());
-        lbl.map(|s| s.to_string())
+        task_queue::summary_label(&task_queue::hub().snapshot())
     }
 
     fn sync_tray_state(&self) {
@@ -435,7 +468,8 @@ impl WinOptiRustApp {
                 cur
             };
             self.thermal_bios.apply_profile("cool");
-            self.processes.trigger_ai_boost();
+            // Enfriar no compacta memoria de otros programas (solo EcoQoS), como en Python.
+            self.processes.trigger_cool_boost();
             self.cool_active = true;
         } else {
             let restore = if self.profile_before_cool.is_empty() {
@@ -497,8 +531,38 @@ impl WinOptiRustApp {
         self.sync_tray_state();
     }
 
+    /// Guarda en la configuracion los anchos de columna que cambio la persona.
+    /// Registra que la persona ya vio las Novedades de la version instalada.
+    fn mark_whats_new_seen(&mut self) {
+        if self.config.last_seen_version == APP_VERSION {
+            return;
+        }
+        if let Ok(mut eng) = SREPolicyEngine::new(None) {
+            eng.config.last_seen_version = APP_VERSION.to_string();
+            if eng.save_config().is_ok() {
+                self.config = eng.config.clone();
+                self.sre_guard.config = eng.config;
+            }
+        }
+    }
+
+    fn save_column_widths(&mut self, widths: std::collections::HashMap<String, Vec<i32>>) {
+        if let Ok(mut eng) = SREPolicyEngine::new(None) {
+            eng.config.table_column_widths = widths;
+            let _ = eng.save_config();
+            self.config = eng.config.clone();
+            self.sre_guard.config = eng.config;
+        }
+    }
+
     fn perform_clean_exit(&mut self, ctx: &egui::Context) -> ! {
         self.force_quit = true;
+        if let Some(widths) = table::take_changed_column_widths() {
+            self.save_column_widths(widths);
+        }
+        // Las tareas se detienen en su punto seguro (la Boveda confirma su registro) antes de
+        // salir; nunca se matan winget ni los instaladores, que siguen por su cuenta.
+        let _ = task_queue::shutdown(Duration::from_secs(5));
         self.hud_visible = false;
         self.processes.cleanup_on_exit();
         if let Some(tray) = self.tray.take() {
@@ -513,10 +577,15 @@ impl WinOptiRustApp {
         std::process::exit(0);
     }
 
-    fn request_admin_relaunch(&self) {
-        if let Ok(exe) = std::env::current_exe() {
-            let exe_str = exe.to_string_lossy();
-            let _ = run_elevated_command(&exe_str, "--elevated-relaunch");
+    /// Windows no permite elevar un proceso abierto: se abre una copia como administradora y esta
+    /// ventana se cierra en el siguiente cuadro para liberar la instancia unica (la copia espera 30 s).
+    fn request_admin_relaunch(&mut self, ctx: &egui::Context) {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        if run_elevated_command(&exe.to_string_lossy(), ELEVATED_RELAUNCH_ARG) {
+            self.exit_after_elevation = true;
+            ctx.request_repaint();
         }
     }
 
@@ -559,24 +628,34 @@ impl WinOptiRustApp {
         if self
             .sre_guard
             .evaluate_ram_pressure(self.mem.free_gb, Some(now_secs))
-            && !self.processes.is_busy()
+            && !self.processes.boost_pending()
         {
-            self.processes.trigger_ai_boost();
-            let detail = format!(
-                "RAM libre bajo umbral ({:.2} GB < {:.1} GB). Se ejecuto alivio automatico.",
-                self.mem.free_gb, self.config.ram_threshold_gb
-            );
-            if let Ok(mut nc) = NotificationCenter::new(None, 80) {
-                let _ = nc.add(
-                    "COMPLETADO",
-                    "Guardia SRE: Alivio automatico RAM",
-                    &detail,
-                    Some(2),
+            // Regla antivirus v0.6.10: el alivio automatico solo aplica EcoQoS (nunca compacta
+            // memoria de otros programas ni crea copias). Queda en el registro de auditoria.
+            self.processes.trigger_auto_relief();
+            // Aviso como maximo una vez por hora: antes llenaba el Centro de avisos cada 5 min
+            // y desplazaba los avisos utiles del Vigia diario.
+            let notice_due = self
+                .last_relief_notice
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(RELIEF_NOTICE_EVERY_SECS));
+            if notice_due {
+                self.last_relief_notice = Some(Instant::now());
+                let detail = format!(
+                    "RAM libre bajo el umbral ({:.2} GB de {:.1} GB). Se puso en modo eficiencia (EcoQoS) a las apps de segundo plano.",
+                    self.mem.free_gb, self.config.ram_threshold_gb
                 );
-            }
-            self.notifications.reload_ro();
-            if let Some(ref tray) = self.tray {
-                tray.show_balloon("Guardia SRE Activo", &detail);
+                if let Ok(mut nc) = NotificationCenter::new(None, 80) {
+                    let _ = nc.add(
+                        "COMPLETADO",
+                        "Guardia SRE: Alivio automatico RAM",
+                        &detail,
+                        Some(2),
+                    );
+                }
+                self.notifications.reload_ro();
+                if let Some(ref tray) = self.tray {
+                    tray.show_balloon("Guardia SRE activa", &detail);
+                }
             }
         }
 
@@ -725,6 +804,9 @@ impl eframe::App for WinOptiRustApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.exit_after_elevation {
+            self.perform_clean_exit(ctx);
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.force_quit && self.tray.is_some()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -746,6 +828,10 @@ impl eframe::App for WinOptiRustApp {
             }
         }
 
+        // Anchos de columna cambiados (arrastre o doble clic): se guardan en la configuracion.
+        if let Some(widths) = table::take_changed_column_widths() {
+            self.save_column_widths(widths);
+        }
         self.storage.poll_bg();
         if let Some((msg, ids)) = self.storage.take_pending_toast() {
             self.undo_toast.show(msg, ids);
@@ -795,7 +881,7 @@ impl eframe::App for WinOptiRustApp {
                 }
                 TrayCommand::CheckUpdates => {
                     self.restore_from_tray_or_hud(ctx);
-                    self.about_updater.open = true;
+                    self.about_updater.show();
                     self.about_updater.spawn_check();
                 }
                 TrayCommand::Quit => {
@@ -1070,7 +1156,7 @@ impl eframe::App for WinOptiRustApp {
                                         .stroke(Stroke::new(1.0_f32, pal.border_strong))
                                         .rounding(Rounding::ZERO);
                                         if ui.add(elev_btn).clicked() {
-                                            self.request_admin_relaunch();
+                                            self.request_admin_relaunch(ctx);
                                         }
                                     });
                                 }
@@ -1119,7 +1205,7 @@ impl eframe::App for WinOptiRustApp {
                         .stroke(Stroke::new(1.0_f32, pal.border_hairline))
                         .rounding(Rounding::ZERO);
                         if ui.add(about_btn).clicked() {
-                            self.about_updater.open = true;
+                            self.about_updater.show();
                         }
                     });
 
@@ -1325,13 +1411,8 @@ impl eframe::App for WinOptiRustApp {
             });
 
         if let Some(undo_ids) = self.undo_toast.ui(ctx, &mut self.icons, &pal, animate) {
-            if let Ok(vault) = QuarantineVault::new(None) {
-                for id in undo_ids {
-                    let _ = vault.restore_item(&id);
-                }
-            }
-            self.storage.invalidate_quarantine_cache();
-            self.reload_history_ro();
+            // Se restaura en la fila de la Boveda, sin congelar la ventana.
+            self.storage.undo_quarantine(undo_ids);
         }
 
         if self.hud_visible {
@@ -1403,7 +1484,7 @@ impl eframe::App for WinOptiRustApp {
                     self.sync_tray_state();
                 }
                 HudAction::TriggerAiBoost => {
-                    if !self.processes.is_busy() {
+                    if !self.processes.boost_pending() {
                         self.processes.trigger_ai_boost();
                     }
                 }
@@ -1415,13 +1496,22 @@ impl eframe::App for WinOptiRustApp {
         if let Some(t_idx) = tour_tab {
             self.active_tab = NavTab::from_index(t_idx);
         }
-        if tour_done {
+        if tour_done && !self.config.onboarding_completed {
             if let Ok(mut eng) = SREPolicyEngine::new(None) {
                 eng.config.onboarding_completed = true;
-                let _ = eng.save_config();
+                if eng.save_config().is_ok() {
+                    self.config = eng.config.clone();
+                    self.sre_guard.config = eng.config;
+                }
             }
         }
         self.about_updater.ui(ctx, &pal, self.lang);
+        if std::mem::take(&mut self.about_updater.request_whats_new) {
+            self.whats_new.open_version(APP_VERSION);
+        }
+        if self.whats_new.ui(ctx, &pal, self.lang) {
+            self.mark_whats_new_seen();
+        }
         if let Some(n_tab) = self.notifications.ui(ctx, &pal, self.lang) {
             self.active_tab = NavTab::from_index(n_tab);
         }
@@ -1452,23 +1542,13 @@ impl WinOptiRustApp {
         let mut want_toggle_cool = false;
         let mut want_boost = false;
 
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new("Resumen del Sistema")
-                        .size(19.0)
-                        .strong()
-                        .color(pal.text_primary),
-                );
-                ui.label(
-                    egui::RichText::new(
-                        "Telemetria en vivo · semaforo de salud · guardrails TRODAI SRE.",
-                    )
-                    .size(12.0)
-                    .color(pal.text_secondary),
-                );
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        // Cabecera comun: los botones primero y el subtitulo en el ancho que queda.
+        draw_view_header(
+            ui,
+            pal,
+            "Resumen del Sistema",
+            "Telemetria en vivo · semaforo de salud · guardrails TRODAI SRE.",
+            |ui| {
                 if trodai_button(
                     ui,
                     &mut self.icons,
@@ -1476,7 +1556,7 @@ impl WinOptiRustApp {
                     "AI Boost",
                     Some(IconId::Process),
                     ActionRole::Primary,
-                    !self.processes.is_busy(),
+                    !self.processes.boost_pending(),
                 )
                 .clicked()
                 {
@@ -1499,7 +1579,7 @@ impl WinOptiRustApp {
                     },
                     Some(IconId::Thermal),
                     cool_role,
-                    !self.thermal_bios.is_busy(),
+                    !self.thermal_bios.profile_pending(),
                 )
                 .clicked()
                 {
@@ -1538,8 +1618,8 @@ impl WinOptiRustApp {
                 if trodai_button(ui, &mut self.icons, pal, "?", None, q_role, true).clicked() {
                     self.overview_guide_expanded = !self.overview_guide_expanded;
                 }
-            });
-        });
+            },
+        );
 
         if want_boost {
             self.processes.trigger_ai_boost();
@@ -1550,8 +1630,6 @@ impl WinOptiRustApp {
         if want_toggle_cool {
             self.toggle_cool_mode();
         }
-
-        ui.add_space(6.0);
 
         if self.overview_guide_expanded {
             draw_guide_strip(
@@ -1765,30 +1843,40 @@ impl WinOptiRustApp {
                         }
                     }
 
-                    if let Some(alert) = &self.sustained_alert {
-                        if let Some(tid) =
-                            self.icons.get(ui.ctx(), IconId::Alert, IconTint::Risk, pal)
-                        {
-                            ui.image((tid, Vec2::splat(13.0)));
-                        }
-                        draw_status_tag(
-                            ui,
-                            &format!("SOSTENIDO >30s: {}", alert.label),
+                    // Icono y aviso van juntos: si no caben en lo que queda de la fila, pasan
+                    // enteros a la siguiente (antes el aviso se aplastaba contra el borde).
+                    let alert = if let Some(alert) = &self.sustained_alert {
+                        Some((
+                            format!("SOSTENIDO >30s: {}", alert.label),
                             TagTone::Risk,
-                            pal,
-                        );
+                            IconTint::Risk,
+                        ))
                     } else if diag.tone != BottleneckTone::Ok {
                         let tint = if diag.tone == BottleneckTone::Risk {
                             IconTint::Risk
                         } else {
                             IconTint::Warn
                         };
+                        Some((diag.label.to_string(), diag_tone, tint))
+                    } else {
+                        None
+                    };
+                    if let Some((label, tone, tint)) = alert {
+                        let need =
+                            13.0 + ui.spacing().item_spacing.x + status_tag_width(ui, &label);
+                        if ui.available_size_before_wrap().x < need {
+                            ui.end_row();
+                        }
                         if let Some(tid) = self.icons.get(ui.ctx(), IconId::Alert, tint, pal) {
                             ui.image((tid, Vec2::splat(13.0)));
                         }
-                        draw_status_tag(ui, diag.label, diag_tone, pal);
+                        draw_status_tag(ui, &label, tone, pal);
                     }
 
+                    if ui.available_size_before_wrap().x < status_tag_width(ui, "TRODAI SRE") + 8.0
+                    {
+                        ui.end_row();
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         draw_status_tag(ui, "TRODAI SRE", TagTone::Neutral, pal);
                     });
@@ -2070,7 +2158,7 @@ impl WinOptiRustApp {
                             200.0,
                             None,
                             "Sin registros recientes en audit.jsonl.",
-                            |menu_ui, row_id| {
+                            |menu_ui, row_id, _sel: &[usize]| {
                                 if let Some(rec) = audit_copy.get(row_id) {
                                     if menu_ui.button("Copiar fila").clicked() {
                                         menu_ui.ctx().copy_text(format!(
@@ -2108,7 +2196,7 @@ fn run_self_check() -> i32 {
     let report = serde_json::json!({
         "status": "ok",
         "version": APP_VERSION,
-        "runtime": "winoptiai-rust-v1.0.0",
+        "runtime": format!("winoptiai-rust-v{APP_VERSION}"),
         "app_dir": app_dir.display().to_string(),
         "theme_mode": policy.config.theme_mode,
         "language": policy.config.language,
@@ -2140,6 +2228,16 @@ fn load_viewport_icon() -> Option<egui::IconData> {
     })
 }
 
+/// Idioma de los avisos previos a la ventana (la misma regla que `WinOptiRustApp::new`).
+fn startup_language() -> Lang {
+    let config = SREPolicyEngine::open_readonly(None).config;
+    if config.language.trim().is_empty() {
+        detect_default_language()
+    } else {
+        Lang::from_code(&config.language)
+    }
+}
+
 fn main() -> eframe::Result<()> {
     if std::env::args().any(|a| a == "--self-check") {
         let code = run_self_check();
@@ -2147,16 +2245,31 @@ fn main() -> eframe::Result<()> {
     }
 
     let _ = set_app_user_model_id("TRODAI.WinOptiAI");
-    let _single_guard = SingleInstanceGuard::try_acquire("Local\\TRODAI_WinOptiAI_Rust_Instance");
+    // "Elevar" abre esta copia como administradora mientras la ventana anterior se cierra:
+    // se espera hasta 30 s a que libere la instancia unica (leccion v0.6.2 de la version Python).
+    let _single_guard = if std::env::args().any(|a| a == ELEVATED_RELAUNCH_ARG) {
+        SingleInstanceGuard::acquire_with_wait(SINGLE_INSTANCE_MUTEX, Duration::from_secs(30))
+    } else {
+        SingleInstanceGuard::try_acquire(SINGLE_INSTANCE_MUTEX)
+    };
     if !_single_guard.acquired {
         let _ = notify_existing_instance();
         return Ok(());
     }
+    // La version Python (0.6.x) usa otro mutex. Si sigue abierta (por ejemplo en la bandeja),
+    // las dos correrian a la vez y repetirian acciones automaticas, como los AI Boost
+    // duplicados del 16/11/2026: se pide cerrarla antes de abrir esta.
+    if legacy_python_mutex_name().is_some_and(|name| named_mutex_exists(&name)) {
+        show_info_message("WinOptiAI", tr(startup_language(), "legacy_running_body"));
+        return Ok(());
+    }
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1140.0, 620.0])
-        .with_min_inner_size([860.0, 520.0])
-        .with_title("WinOptiAI 1.0.0");
+        // Alto inicial = alto minimo: cabe en pantallas de 1366x768 con la barra de tareas.
+        .with_inner_size([1140.0, 650.0])
+        // Minimo validado (igual que la version Python): todas las vistas caben sin recortes.
+        .with_min_inner_size([980.0, 650.0])
+        .with_title(format!("WinOptiAI {APP_VERSION}"));
     if std::env::args().any(|a| a == "--minimized") {
         viewport = viewport.with_visible(false);
     }

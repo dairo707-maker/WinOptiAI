@@ -1,8 +1,5 @@
 //! Vista nativa M3 homologada: Procesos y Optimizacion IA con tablas estructuradas y Modo Enfoque sincronizado.
 
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
-
 use egui::{Color32, Rounding, Stroke, Vec2};
 use winopti_core::sre_policy::SREPolicyEngine;
 use winopti_process::background_apps::{
@@ -10,13 +7,14 @@ use winopti_process::background_apps::{
     MIN_BG_RAM_MB,
 };
 use winopti_process::process_manager::{
-    run_ai_boost, terminate_zombie_worker, FocusModeManager, ProcessEntry, ProcessTracker,
-    ZombieWorker,
+    run_ai_boost_for, terminate_zombie_worker, AiBoostReport, BoostOrigin, FocusModeManager,
+    ProcessEntry, ProcessTracker, ZombieWorker,
 };
 use winopti_win32::purge_standby_memory_list;
 
 use crate::icons::{IconAtlas, IconId};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
+use crate::task_queue::ViewTasks;
 use crate::theme::{TagTone, TrodaiPalette};
 use crate::widgets::{
     draw_guide_strip, draw_summary_bar, draw_view_header, trodai_button, ActionRole,
@@ -30,9 +28,12 @@ enum BottomSubTab {
 
 #[derive(Debug, Clone)]
 enum ConfirmCloseTarget {
-    BgApp(BackgroundApp),
-    Zombie(ZombieWorker),
+    BgApps(Vec<BackgroundApp>),
+    Zombies(Vec<ZombieWorker>),
 }
+
+/// EcoQoS y compactacion de memoria: un AI Boost a la vez.
+const MEMORY_LANE: Option<&str> = Some("memoria");
 
 enum ProcBgMsg {
     AiBoostDone(String),
@@ -81,18 +82,15 @@ pub struct ProcessesViewState {
     bg_apps: Vec<BackgroundApp>,
     zombies: Vec<ZombieWorker>,
     status_banner: String,
-    bg_rx: Option<(String, Receiver<ProcBgMsg>)>,
+    tasks: ViewTasks<ProcBgMsg>,
     confirm_modal: Option<ConfirmCloseTarget>,
     pub audit_dirty: bool,
 }
 
 impl Default for ProcessesViewState {
     fn default() -> Self {
-        let proc_table = DataTableState {
-            sort_col: Some(5), // RAM (MB) desc por defecto
-            sort_asc: false,
-            ..Default::default()
-        };
+        // RAM (MB) de mayor a menor por defecto.
+        let proc_table = DataTableState::sorted_by(5, false);
         Self {
             tracker: ProcessTracker::new(),
             focus: FocusModeManager::default(),
@@ -108,7 +106,7 @@ impl Default for ProcessesViewState {
             zombies: Vec::new(),
             status_banner: "Telemetria PDH de procesos activa (EcoQoS, Standby y Cazador MCP)."
                 .to_string(),
-            bg_rx: None,
+            tasks: ViewTasks::new("Procesos"),
             confirm_modal: None,
             audit_dirty: false,
         }
@@ -116,12 +114,13 @@ impl Default for ProcessesViewState {
 }
 
 impl ProcessesViewState {
-    pub fn is_busy(&self) -> bool {
-        self.bg_rx.is_some()
+    pub fn busy_label(&self) -> Option<String> {
+        self.tasks.busy_label()
     }
 
-    pub fn busy_label(&self) -> Option<&str> {
-        self.bg_rx.as_ref().map(|(lbl, _)| lbl.as_str())
+    /// Hay un AI Boost (manual, automatico o Enfriar) en marcha o en cola.
+    pub fn boost_pending(&self) -> bool {
+        self.tasks.has("boost")
     }
 
     pub fn focus_active(&self) -> bool {
@@ -139,19 +138,39 @@ impl ProcessesViewState {
         self.loaded_once = true;
     }
 
+    /// AI Boost manual (boton o bandeja): EcoQoS + compactacion acotada, con pausa de 2 min.
     pub fn trigger_ai_boost(&mut self) {
-        if self.bg_rx.is_some() {
-            return;
-        }
-        self.start_bg("Aplicando AI Boost (RAM + EcoQoS)...", |tx| {
-            let rep = run_ai_boost(true, true, 120.0);
-            let msg = format!(
-                "AI Boost: {:.1} MB liberados | EcoQoS en {} apps | {} compactados.",
-                rep.freed_mb, rep.ecoqos_applied, rep.trimmed_processes
-            );
-            record_proc_audit("IA Boost", "ai_boost", &msg, rep.freed_mb);
-            let _ = tx.send(ProcBgMsg::AiBoostDone(msg));
-        });
+        self.trigger_boost(BoostOrigin::Manual);
+    }
+
+    /// Alivio automatico SRE por RAM baja: solo EcoQoS, sin compactar (regla antivirus v0.6.10).
+    pub fn trigger_auto_relief(&mut self) {
+        self.trigger_boost(BoostOrigin::Auto);
+    }
+
+    /// Modo Enfriar: solo EcoQoS en apps de segundo plano (sin compactar memoria).
+    pub fn trigger_cool_boost(&mut self) {
+        self.trigger_boost(BoostOrigin::Cool);
+    }
+
+    fn trigger_boost(&mut self, origin: BoostOrigin) {
+        let title = match origin {
+            BoostOrigin::Manual => "Aplicando AI Boost (RAM + EcoQoS)...",
+            BoostOrigin::Auto => "Alivio automatico de RAM (EcoQoS)...",
+            BoostOrigin::Cool => "Enfriar: EcoQoS en apps de segundo plano...",
+        };
+        self.tasks
+            .spawn("boost", title, MEMORY_LANE, false, move |tx| {
+                let rep = run_ai_boost_for(origin);
+                let msg = boost_summary(origin, &rep);
+                let (actor, action) = match origin {
+                    BoostOrigin::Manual => ("IA Boost", "ai_boost"),
+                    BoostOrigin::Auto => ("SRE Auto", "sre_auto"),
+                    BoostOrigin::Cool => ("Enfriar", "cool_ecoqos"),
+                };
+                record_proc_audit(actor, action, &msg, rep.freed_mb);
+                let _ = tx.send(ProcBgMsg::AiBoostDone(msg));
+            });
     }
 
     /// Cambia el estado reversible de Modo Enfoque (EcoQoS + KeepAwake).
@@ -180,18 +199,13 @@ impl ProcessesViewState {
     }
 
     pub fn poll_bg(&mut self) {
-        let Some((_, rx)) = self.bg_rx.as_ref() else {
-            return;
-        };
-        let mut done = false;
         let mut need_proc_refresh = false;
-        while let Ok(msg) = rx.try_recv() {
+        for msg in self.tasks.drain() {
             match msg {
                 ProcBgMsg::AiBoostDone(m) => {
                     self.status_banner = m;
                     self.audit_dirty = true;
                     need_proc_refresh = true;
-                    done = true;
                 }
                 ProcBgMsg::BgAppsScanned(apps) => {
                     self.status_banner = format!(
@@ -199,47 +213,108 @@ impl ProcessesViewState {
                         apps.len()
                     );
                     self.bg_apps = apps;
-                    done = true;
+                    self.bg_table.clear_selection();
                 }
                 ProcBgMsg::BgAppClosed(m) => {
                     self.status_banner = m;
                     self.audit_dirty = true;
                     need_proc_refresh = true;
-                    done = true;
                 }
                 ProcBgMsg::ZombiesScanned(list) => {
                     self.status_banner =
                         format!("Workers IA huerfanos detectados: {}.", list.len());
                     self.zombies = list;
-                    done = true;
                 }
                 ProcBgMsg::ZombieClosed(m) => {
                     self.status_banner = m;
                     self.audit_dirty = true;
                     need_proc_refresh = true;
-                    done = true;
                 }
             }
-        }
-        if done {
-            self.bg_rx = None;
         }
         if need_proc_refresh {
             self.refresh_processes();
         }
     }
 
-    fn start_bg<F>(&mut self, title: &str, f: F)
-    where
-        F: FnOnce(mpsc::Sender<ProcBgMsg>) + Send + 'static,
-    {
-        if self.bg_rx.is_some() {
+    fn proc_by_pid(&self, pid: usize) -> Option<&ProcessEntry> {
+        self.processes.iter().find(|p| p.pid as usize == pid)
+    }
+
+    /// Cierra varias apps de segundo plano en una sola tarea de la cola.
+    fn spawn_close_bg_apps(&mut self, apps: Vec<BackgroundApp>) {
+        if apps.is_empty() {
             return;
         }
-        let (tx, rx) = mpsc::channel();
-        self.status_banner = title.to_string();
-        self.bg_rx = Some((title.to_string(), rx));
-        thread::spawn(move || f(tx));
+        let names: Vec<String> = apps.iter().map(|a| a.name.clone()).collect();
+        self.bg_apps.retain(|a| !names.contains(&a.name));
+        self.bg_table.clear_selection();
+        let label = match apps.as_slice() {
+            [one] => format!("Cerrando {}...", one.display),
+            many => format!("Cerrando {} apps en segundo plano...", many.len()),
+        };
+        self.tasks.spawn(
+            format!("cerrar:{}", names.join("|")),
+            label,
+            None,
+            false,
+            move |tx| {
+                let mut ok_n = 0usize;
+                let mut last = String::new();
+                for app in &apps {
+                    let (ok, msg) = close_background_app(app);
+                    if ok {
+                        ok_n += 1;
+                        record_proc_audit("Procesos", "close_bg_app", &msg, app.ram_mb);
+                    }
+                    last = msg;
+                }
+                let summary = if apps.len() == 1 {
+                    last
+                } else {
+                    format!("{ok_n} de {} apps en segundo plano cerradas.", apps.len())
+                };
+                let _ = tx.send(ProcBgMsg::BgAppClosed(summary));
+            },
+        );
+    }
+
+    /// Finaliza varios workers huerfanos en una sola tarea de la cola.
+    fn spawn_close_zombies(&mut self, workers: Vec<ZombieWorker>) {
+        if workers.is_empty() {
+            return;
+        }
+        let pids: Vec<u32> = workers.iter().map(|z| z.pid).collect();
+        self.zombies.retain(|z| !pids.contains(&z.pid));
+        let key = format!(
+            "finalizar:{}",
+            pids.iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join("|")
+        );
+        let label = match workers.as_slice() {
+            [one] => format!("Finalizando {} (PID {})...", one.name, one.pid),
+            many => format!("Finalizando {} workers huerfanos...", many.len()),
+        };
+        self.tasks.spawn(key, label, None, false, move |tx| {
+            let mut ok_n = 0usize;
+            let mut last = String::new();
+            for z in &workers {
+                let (ok, msg) = terminate_zombie_worker(z.pid);
+                if ok {
+                    ok_n += 1;
+                    record_proc_audit("Procesos", "terminate_zombie", &msg, z.ram_mb);
+                }
+                last = msg;
+            }
+            let summary = if workers.len() == 1 {
+                last
+            } else {
+                format!("{ok_n} de {} workers huerfanos finalizados.", workers.len())
+            };
+            let _ = tx.send(ProcBgMsg::ZombieClosed(summary));
+        });
     }
 
     pub fn ui(
@@ -252,7 +327,6 @@ impl ProcessesViewState {
         if !self.loaded_once {
             self.refresh_processes();
         }
-        let busy = self.is_busy();
 
         draw_view_header(
             ui,
@@ -267,7 +341,7 @@ impl ProcessesViewState {
                     "AI Boost (RAM + EcoQoS)",
                     Some(IconId::Process),
                     ActionRole::Primary,
-                    !busy,
+                    !self.boost_pending(),
                 )
                 .clicked()
                 {
@@ -289,11 +363,14 @@ impl ProcessesViewState {
             &mut self.guide_expanded,
         );
 
-        let selected_proc = self
+        // Las filas de procesos se identifican por PID: la seleccion sobrevive al refresco.
+        let selected_procs: Vec<ProcessEntry> = self
             .proc_table
-            .selected_row
-            .and_then(|id| self.processes.get(id).cloned());
-        let mut toggle_ecoqos_target: Option<ProcessEntry> = None;
+            .selected_ids()
+            .into_iter()
+            .filter_map(|pid| self.proc_by_pid(pid).cloned())
+            .collect();
+        let mut ecoqos_targets: Vec<(ProcessEntry, bool)> = Vec::new();
 
         ui.horizontal_wrapped(|ui| {
             let focus_role = if self.focus.active {
@@ -339,22 +416,36 @@ impl ProcessesViewState {
                 self.status_banner = msg;
             }
 
-            let eco_lbl = match &selected_proc {
-                Some(p) if p.ecoqos_active => "Quitar EcoQoS Sel.",
-                _ => "Aplicar EcoQoS Sel.",
+            // Si todas las elegidas ya tienen EcoQoS se quita; si no, se aplica a las que faltan.
+            let all_eco =
+                !selected_procs.is_empty() && selected_procs.iter().all(|p| p.ecoqos_active);
+            let eco_count = if all_eco {
+                selected_procs.len()
+            } else {
+                selected_procs.iter().filter(|p| !p.ecoqos_active).count()
+            };
+            let eco_lbl = match (all_eco, eco_count) {
+                (true, n) if n > 1 => format!("Quitar EcoQoS ({n})"),
+                (true, _) => "Quitar EcoQoS Sel.".to_string(),
+                (false, n) if n > 1 => format!("Aplicar EcoQoS ({n})"),
+                (false, _) => "Aplicar EcoQoS Sel.".to_string(),
             };
             if trodai_button(
                 ui,
                 icons,
                 pal,
-                eco_lbl,
+                &eco_lbl,
                 None,
                 ActionRole::Move,
-                selected_proc.is_some(),
+                eco_count > 0,
             )
             .clicked()
             {
-                toggle_ecoqos_target = selected_proc.clone();
+                ecoqos_targets = selected_procs
+                    .iter()
+                    .filter(|p| all_eco || !p.ecoqos_active)
+                    .map(|p| (p.clone(), !all_eco))
+                    .collect();
             }
 
             if trodai_button(
@@ -384,6 +475,7 @@ impl ProcessesViewState {
         } else {
             TagTone::Neutral
         };
+        let busy_lbl = self.busy_label();
         draw_summary_bar(
             ui,
             pal,
@@ -393,7 +485,7 @@ impl ProcessesViewState {
                 self.processes.len(),
                 self.status_banner
             ),
-            self.busy_label(),
+            busy_lbl.as_deref(),
         );
 
         let needle = self.search.trim().to_ascii_lowercase();
@@ -455,7 +547,7 @@ impl ProcessesViewState {
                     pal.text_muted
                 };
                 TableRow {
-                    id: idx,
+                    id: p.pid as usize,
                     cells: vec![
                         TableCell::mono(p.pid.to_string()).with_color(pal.text_secondary),
                         TableCell::text(&p.name),
@@ -483,8 +575,59 @@ impl ProcessesViewState {
             175.0,
             Some(top_h),
             "No hay procesos que coincidan con el filtro.",
-            |menu_ui, row_id| {
-                let Some(p) = self.processes.get(row_id).cloned() else {
+            |menu_ui, row_id, sel: &[usize]| {
+                if sel.len() > 1 {
+                    let picked: Vec<ProcessEntry> = sel
+                        .iter()
+                        .filter_map(|pid| self.processes.iter().find(|p| p.pid as usize == *pid))
+                        .cloned()
+                        .collect();
+                    let without: Vec<(ProcessEntry, bool)> = picked
+                        .iter()
+                        .filter(|p| !p.ecoqos_active)
+                        .map(|p| (p.clone(), true))
+                        .collect();
+                    let with: Vec<(ProcessEntry, bool)> = picked
+                        .iter()
+                        .filter(|p| p.ecoqos_active)
+                        .map(|p| (p.clone(), false))
+                        .collect();
+                    if !without.is_empty()
+                        && menu_ui
+                            .button(format!("Activar EcoQoS ({})", without.len()))
+                            .clicked()
+                    {
+                        ecoqos_targets = without;
+                        menu_ui.close_menu();
+                    }
+                    if !with.is_empty()
+                        && menu_ui
+                            .button(format!("Quitar EcoQoS ({})", with.len()))
+                            .clicked()
+                    {
+                        ecoqos_targets = with;
+                        menu_ui.close_menu();
+                    }
+                    if menu_ui
+                        .button(format!("Copiar {} PID y nombres", picked.len()))
+                        .clicked()
+                    {
+                        let text = picked
+                            .iter()
+                            .map(|p| format!("{} (PID {})", p.name, p.pid))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        menu_ui.ctx().copy_text(text);
+                        menu_ui.close_menu();
+                    }
+                    return;
+                }
+                let Some(p) = self
+                    .processes
+                    .iter()
+                    .find(|p| p.pid as usize == row_id)
+                    .cloned()
+                else {
                     return;
                 };
                 let lbl = if p.ecoqos_active {
@@ -493,7 +636,8 @@ impl ProcessesViewState {
                     "Activar EcoQoS (Eficiencia)"
                 };
                 if menu_ui.button(lbl).clicked() {
-                    toggle_ecoqos_target = Some(p.clone());
+                    let enable = !p.ecoqos_active;
+                    ecoqos_targets = vec![(p.clone(), enable)];
                     menu_ui.close_menu();
                 }
                 if menu_ui.button("Copiar PID y nombre").clicked() {
@@ -505,10 +649,22 @@ impl ProcessesViewState {
             },
         );
 
-        if let Some(p) = toggle_ecoqos_target {
-            let enable = !p.ecoqos_active;
-            let (_, msg) = self.tracker.apply_manual_ecoqos(p.pid, &p.name, enable);
-            self.status_banner = msg;
+        if !ecoqos_targets.is_empty() {
+            let total = ecoqos_targets.len();
+            let mut ok_n = 0usize;
+            let mut last = String::new();
+            for (p, enable) in &ecoqos_targets {
+                let (ok, msg) = self.tracker.apply_manual_ecoqos(p.pid, &p.name, *enable);
+                if ok {
+                    ok_n += 1;
+                }
+                last = msg;
+            }
+            self.status_banner = if total == 1 {
+                last
+            } else {
+                format!("EcoQoS cambiado en {ok_n} de {total} procesos.")
+            };
             self.refresh_processes();
         }
 
@@ -537,24 +693,28 @@ impl ProcessesViewState {
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| match self.bottom_tab {
                             BottomSubTab::BgApps => {
-                                let sel_bg = self
+                                let sel_bg: Vec<BackgroundApp> = self
                                     .bg_table
-                                    .selected_row
-                                    .and_then(|id| self.bg_apps.get(id).cloned());
+                                    .selected_ids()
+                                    .into_iter()
+                                    .filter_map(|id| self.bg_apps.get(id).cloned())
+                                    .collect();
+                                let close_lbl = match sel_bg.len() {
+                                    0 | 1 => "Cerrar Seleccionado".to_string(),
+                                    n => format!("Cerrar Seleccionadas ({n})"),
+                                };
                                 if trodai_button(
                                     ui,
                                     icons,
                                     pal,
-                                    "Cerrar Seleccionado",
+                                    &close_lbl,
                                     Some(IconId::Close),
                                     ActionRole::Risk,
-                                    !busy && sel_bg.is_some(),
+                                    !sel_bg.is_empty(),
                                 )
                                 .clicked()
                                 {
-                                    if let Some(app) = sel_bg {
-                                        self.confirm_modal = Some(ConfirmCloseTarget::BgApp(app));
-                                    }
+                                    self.confirm_modal = Some(ConfirmCloseTarget::BgApps(sel_bg));
                                 }
                                 if trodai_button(
                                     ui,
@@ -563,12 +723,15 @@ impl ProcessesViewState {
                                     "Buscar Apps 2do Plano",
                                     Some(IconId::Refresh),
                                     ActionRole::Ghost,
-                                    !busy,
+                                    !self.tasks.has("buscar-2do-plano"),
                                 )
                                 .clicked()
                                 {
-                                    self.start_bg(
+                                    self.tasks.spawn(
+                                        "buscar-2do-plano",
                                         "Buscando apps sin ventana en segundo plano...",
+                                        None,
+                                        false,
                                         |tx| {
                                             let apps = list_closable_background_apps(
                                                 MIN_BG_RAM_MB,
@@ -580,24 +743,30 @@ impl ProcessesViewState {
                                 }
                             }
                             BottomSubTab::Zombies => {
-                                let sel_z = self
+                                let sel_z: Vec<ZombieWorker> = self
                                     .zombie_table
-                                    .selected_row
-                                    .and_then(|id| self.zombies.get(id).cloned());
+                                    .selected_ids()
+                                    .into_iter()
+                                    .filter_map(|pid| {
+                                        self.zombies.iter().find(|z| z.pid as usize == pid).cloned()
+                                    })
+                                    .collect();
+                                let fin_lbl = match sel_z.len() {
+                                    0 | 1 => "Finalizar Worker Sel.".to_string(),
+                                    n => format!("Finalizar Workers ({n})"),
+                                };
                                 if trodai_button(
                                     ui,
                                     icons,
                                     pal,
-                                    "Finalizar Worker Sel.",
+                                    &fin_lbl,
                                     Some(IconId::Close),
                                     ActionRole::Risk,
-                                    !busy && sel_z.is_some(),
+                                    !sel_z.is_empty(),
                                 )
                                 .clicked()
                                 {
-                                    if let Some(z) = sel_z {
-                                        self.confirm_modal = Some(ConfirmCloseTarget::Zombie(z));
-                                    }
+                                    self.confirm_modal = Some(ConfirmCloseTarget::Zombies(sel_z));
                                 }
                                 if trodai_button(
                                     ui,
@@ -606,12 +775,15 @@ impl ProcessesViewState {
                                     "Buscar Workers MCP",
                                     Some(IconId::Refresh),
                                     ActionRole::Ghost,
-                                    !busy,
+                                    !self.tasks.has("buscar-workers"),
                                 )
                                 .clicked()
                                 {
-                                    self.start_bg(
+                                    self.tasks.spawn(
+                                        "buscar-workers",
                                         "Buscando workers Node/Python/uv huerfanos...",
+                                        None,
+                                        false,
                                         |tx| {
                                             let mut trk = ProcessTracker::new();
                                             let z = trk.detect_orphan_ai_workers(35.0);
@@ -642,7 +814,7 @@ impl ProcessesViewState {
                                 ],
                             })
                             .collect();
-                        let mut ctx_bg: Option<BackgroundApp> = None;
+                        let mut ctx_bg: Vec<BackgroundApp> = Vec::new();
                         draw_data_table(
                             ui,
                             "proc_bg_table",
@@ -653,29 +825,32 @@ impl ProcessesViewState {
                             88.0,
                             Some(bottom_tbl_h),
                             "Pulsa 'Buscar Apps 2do Plano' para detectar programas sin ventana.",
-                            |menu_ui, row_id| {
-                                if let Some(app) = self.bg_apps.get(row_id).cloned() {
-                                    if menu_ui
-                                        .add_enabled(!busy, egui::Button::new("Cerrar app..."))
-                                        .clicked()
-                                    {
-                                        ctx_bg = Some(app);
-                                        menu_ui.close_menu();
-                                    }
+                            |menu_ui, _row_id, sel: &[usize]| {
+                                let picked: Vec<BackgroundApp> = sel
+                                    .iter()
+                                    .filter_map(|id| self.bg_apps.get(*id).cloned())
+                                    .collect();
+                                let lbl = match picked.len() {
+                                    0 => return,
+                                    1 => "Cerrar app...".to_string(),
+                                    n => format!("Cerrar {n} apps..."),
+                                };
+                                if menu_ui.button(lbl).clicked() {
+                                    ctx_bg = picked;
+                                    menu_ui.close_menu();
                                 }
                             },
                         );
-                        if let Some(app) = ctx_bg {
-                            self.confirm_modal = Some(ConfirmCloseTarget::BgApp(app));
+                        if !ctx_bg.is_empty() {
+                            self.confirm_modal = Some(ConfirmCloseTarget::BgApps(ctx_bg));
                         }
                     }
                     BottomSubTab::Zombies => {
                         let z_rows: Vec<TableRow> = self
                             .zombies
                             .iter()
-                            .enumerate()
-                            .map(|(idx, z)| TableRow {
-                                id: idx,
+                            .map(|z| TableRow {
+                                id: z.pid as usize,
                                 cells: vec![
                                     TableCell::mono(z.pid.to_string()),
                                     TableCell::text(&z.name),
@@ -686,7 +861,7 @@ impl ProcessesViewState {
                                 ],
                             })
                             .collect();
-                        let mut ctx_z: Option<ZombieWorker> = None;
+                        let mut ctx_z: Vec<ZombieWorker> = Vec::new();
                         draw_data_table(
                             ui,
                             "proc_zombie_table",
@@ -697,23 +872,29 @@ impl ProcessesViewState {
                             88.0,
                             Some(bottom_tbl_h),
                             "Sin workers Node/Python/uv huerfanos detectados.",
-                            |menu_ui, row_id| {
-                                if let Some(z) = self.zombies.get(row_id).cloned() {
-                                    if menu_ui
-                                        .add_enabled(
-                                            !busy,
-                                            egui::Button::new("Finalizar worker..."),
-                                        )
-                                        .clicked()
-                                    {
-                                        ctx_z = Some(z);
-                                        menu_ui.close_menu();
-                                    }
+                            |menu_ui, _row_id, sel: &[usize]| {
+                                let picked: Vec<ZombieWorker> = sel
+                                    .iter()
+                                    .filter_map(|pid| {
+                                        self.zombies
+                                            .iter()
+                                            .find(|z| z.pid as usize == *pid)
+                                            .cloned()
+                                    })
+                                    .collect();
+                                let lbl = match picked.len() {
+                                    0 => return,
+                                    1 => "Finalizar worker...".to_string(),
+                                    n => format!("Finalizar {n} workers..."),
+                                };
+                                if menu_ui.button(lbl).clicked() {
+                                    ctx_z = picked;
+                                    menu_ui.close_menu();
                                 }
                             },
                         );
-                        if let Some(z) = ctx_z {
-                            self.confirm_modal = Some(ConfirmCloseTarget::Zombie(z));
+                        if !ctx_z.is_empty() {
+                            self.confirm_modal = Some(ConfirmCloseTarget::Zombies(ctx_z));
                         }
                     }
                 }
@@ -733,17 +914,38 @@ impl ProcessesViewState {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 let text = match &target {
-                    ConfirmCloseTarget::BgApp(app) => format!(
-                        "Se cerrara '{}' ({} procesos, ~{:.0} MB).\n{}",
-                        app.display,
-                        app.pids.len(),
-                        app.ram_mb,
-                        app.caution
-                    ),
-                    ConfirmCloseTarget::Zombie(z) => format!(
-                        "Se finalizara el worker huerfano '{}' (PID {}, {:.1} MB).\n{}",
-                        z.name, z.pid, z.ram_mb, z.cmdline
-                    ),
+                    ConfirmCloseTarget::BgApps(apps) => match apps.as_slice() {
+                        [app] => format!(
+                            "Se cerrara '{}' ({} procesos, ~{:.0} MB).\n{}",
+                            app.display,
+                            app.pids.len(),
+                            app.ram_mb,
+                            app.caution
+                        ),
+                        many => {
+                            let ram: f64 = many.iter().map(|a| a.ram_mb).sum();
+                            let names: Vec<&str> =
+                                many.iter().map(|a| a.display.as_str()).collect();
+                            format!(
+                                "Se cerraran {} apps en segundo plano (~{ram:.0} MB):\n{}",
+                                many.len(),
+                                names.join(", ")
+                            )
+                        }
+                    },
+                    ConfirmCloseTarget::Zombies(list) => match list.as_slice() {
+                        [z] => format!(
+                            "Se finalizara el worker huerfano '{}' (PID {}, {:.1} MB).\n{}",
+                            z.name, z.pid, z.ram_mb, z.cmdline
+                        ),
+                        many => {
+                            let ram: f64 = many.iter().map(|z| z.ram_mb).sum();
+                            format!(
+                                "Se finalizaran {} workers huerfanos (~{ram:.0} MB).",
+                                many.len()
+                            )
+                        }
+                    },
                 };
                 ui.label(egui::RichText::new(text).color(pal.text_primary));
                 ui.add_space(10.0);
@@ -760,37 +962,11 @@ impl ProcessesViewState {
                         .clicked()
                     {
                         match &target {
-                            ConfirmCloseTarget::BgApp(app) => {
-                                let app_c = app.clone();
-                                self.bg_apps.retain(|a| a.name != app_c.name);
-                                self.start_bg("Cerrando app en segundo plano...", move |tx| {
-                                    let (ok, msg) = close_background_app(&app_c);
-                                    if ok {
-                                        record_proc_audit(
-                                            "Procesos",
-                                            "close_bg_app",
-                                            &msg,
-                                            app_c.ram_mb,
-                                        );
-                                    }
-                                    let _ = tx.send(ProcBgMsg::BgAppClosed(msg));
-                                });
+                            ConfirmCloseTarget::BgApps(apps) => {
+                                self.spawn_close_bg_apps(apps.clone());
                             }
-                            ConfirmCloseTarget::Zombie(z) => {
-                                let z_c = z.clone();
-                                self.zombies.retain(|it| it.pid != z_c.pid);
-                                self.start_bg("Finalizando worker huerfano...", move |tx| {
-                                    let (ok, msg) = terminate_zombie_worker(z_c.pid);
-                                    if ok {
-                                        record_proc_audit(
-                                            "Procesos",
-                                            "terminate_zombie",
-                                            &msg,
-                                            z_c.ram_mb,
-                                        );
-                                    }
-                                    let _ = tx.send(ProcBgMsg::ZombieClosed(msg));
-                                });
+                            ConfirmCloseTarget::Zombies(list) => {
+                                self.spawn_close_zombies(list.clone());
                             }
                         }
                         close = true;
@@ -811,6 +987,27 @@ impl ProcessesViewState {
         if close {
             self.confirm_modal = None;
         }
+    }
+}
+
+fn boost_summary(origin: BoostOrigin, rep: &AiBoostReport) -> String {
+    match origin {
+        BoostOrigin::Manual if rep.trim_paused => format!(
+            "AI Boost: EcoQoS en {} apps | compactacion en pausa: la ultima fue hace menos de 2 min (proteccion antivirus).",
+            rep.ecoqos_applied
+        ),
+        BoostOrigin::Manual => format!(
+            "AI Boost: {:.1} MB liberados | EcoQoS en {} apps | {} compactados.",
+            rep.freed_mb, rep.ecoqos_applied, rep.trimmed_processes
+        ),
+        BoostOrigin::Auto => format!(
+            "Alivio automatico: EcoQoS en {} apps de segundo plano (sin compactar memoria).",
+            rep.ecoqos_applied
+        ),
+        BoostOrigin::Cool => format!(
+            "Enfriar: EcoQoS en {} apps de segundo plano (sin compactar memoria).",
+            rep.ecoqos_applied
+        ),
     }
 }
 

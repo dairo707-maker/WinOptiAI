@@ -3,6 +3,7 @@
 
 pub mod daily_watch;
 pub mod i18n;
+pub mod markdown;
 pub mod metrics_history;
 pub mod notifications;
 pub mod ps_runner;

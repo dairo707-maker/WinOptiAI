@@ -4,7 +4,9 @@ use std::fs;
 
 use serde::{Deserialize, Serialize};
 use winopti_core::ps_runner::run_ps;
-use winopti_win32::{is_user_admin, open_uri_or_tool, run_elevated_command};
+use winopti_win32::{
+    is_user_admin, open_uri_or_tool, run_elevated_command, run_elevated_command_wait, ElevatedRun,
+};
 
 const PS_VOLUMES: &str = r#"
 $vols = Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' }
@@ -297,26 +299,41 @@ pub fn run_space_action(item_id: &str) -> (bool, String) {
                 )
             }
         }
-        "hiber_off" => {
-            let ok = run_elevated_command("powercfg.exe", "/hibernate off");
-            if ok {
-                (
-                    true,
-                    "Hibernacion desactivada: hiberfil.sys se borra en unos segundos.".to_string(),
-                )
-            } else {
-                (false, "Operacion cancelada (UAC).".to_string())
-            }
-        }
-        "hiber_on" => {
-            let ok = run_elevated_command("powercfg.exe", "/hibernate on");
-            if ok {
-                (true, "Hibernacion reactivada.".to_string())
-            } else {
-                (false, "Operacion cancelada (UAC).".to_string())
-            }
-        }
+        "hiber_off" => hibernation_result(
+            run_elevated_command_wait("powercfg.exe", "/hibernate off", POWERCFG_WAIT),
+            false,
+        ),
+        "hiber_on" => hibernation_result(
+            run_elevated_command_wait("powercfg.exe", "/hibernate on", POWERCFG_WAIT),
+            true,
+        ),
         _ => (false, "Elemento solo informativo.".to_string()),
+    }
+}
+
+/// Espera maxima de `powercfg /hibernate` abierto con UAC (termina en un par de segundos).
+const POWERCFG_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Mensaje honesto de `powercfg /hibernate on|off` segun su codigo de salida real.
+pub fn hibernation_result(outcome: ElevatedRun, enable: bool) -> (bool, String) {
+    match outcome {
+        ElevatedRun::NotStarted => (false, "Operacion cancelada (UAC).".to_string()),
+        ElevatedRun::Exited(0) if enable => (
+            true,
+            "Hibernacion reactivada: Windows volvio a crear hiberfil.sys.".to_string(),
+        ),
+        ElevatedRun::Exited(0) => (
+            true,
+            "Hibernacion desactivada: Windows borro hiberfil.sys y libero ese espacio.".to_string(),
+        ),
+        ElevatedRun::Exited(code) => (
+            false,
+            format!("Windows no pudo cambiar la hibernacion (powercfg termino con codigo {code})."),
+        ),
+        ElevatedRun::StillRunning => (
+            false,
+            "powercfg sigue trabajando: revisa de nuevo en unos segundos.".to_string(),
+        ),
     }
 }
 

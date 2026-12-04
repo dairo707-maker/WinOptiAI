@@ -1,4 +1,5 @@
-; Inno Setup 6 script for WinOptiAI v1.0.0 (100% Rust + egui) — sin taskkill, cierre ordenado por Restart Manager
+; Inno Setup 6 script for WinOptiAI (100% Rust + egui) — sin taskkill, cierre ordenado por Restart Manager.
+; La version llega desde rust/scripts/build_rust_release.ps1 (/DMyAppVersion=, tomada de rust/Cargo.toml).
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
 #endif
@@ -74,6 +75,16 @@ en.SreGroup=SRE Automation:
 pt_br.SreGroup=Automacao SRE:
 pt.SreGroup=Automacao SRE:
 
+es.WhatsNewShortcut=Novedades de WinOptiAI
+en.WhatsNewShortcut=What's new in WinOptiAI
+pt_br.WhatsNewShortcut=Novidades do WinOptiAI
+pt.WhatsNewShortcut=Novidades do WinOptiAI
+
+es.InstallGuideShortcut=Guía de instalación
+en.InstallGuideShortcut=Installation guide (Spanish)
+pt_br.InstallGuideShortcut=Guia de instalação (espanhol)
+pt.InstallGuideShortcut=Guia de instalação (espanhol)
+
 es.LaunchNow=Ejecutar {#MyAppName} ahora
 en.LaunchNow=Launch {#MyAppName} now
 pt_br.LaunchNow=Executar {#MyAppName} agora
@@ -86,18 +97,25 @@ Name: "autostart"; Description: "{cm:AutoStartTask}"; GroupDescription: "{cm:Sre
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\_internal"
+; Las notas y guias ya no van en Markdown (se abrian como texto plano): ahora son HTML con formato.
+Type: files; Name: "{app}\README.md"
+Type: files; Name: "{app}\CHANGELOG.md"
+Type: files; Name: "{app}\docs\INSTALL_GUIDE.md"
+Type: files; Name: "{app}\docs\BIOS_AND_THERMAL_GUIDE_LENOVO_82FE.md"
+Type: files; Name: "{group}\INSTALL_GUIDE.lnk"
 
 [Files]
 Source: "{#RustReleaseExe}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\docs\INSTALL_GUIDE.md"; DestDir: "{app}\docs"; Flags: ignoreversion
-Source: "..\docs\BIOS_AND_THERMAL_GUIDE_LENOVO_82FE.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+; HTML generado por rust/scripts/build_rust_release.ps1 (ejemplo export_notes de winopti-core).
+Source: "..\dist_rust\docs\Novedades.html"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\dist_rust\docs\Guia-de-instalacion.html"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\dist_rust\docs\Guia-termica-BIOS-Lenovo-82FE.html"; DestDir: "{app}\docs"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "TRODAI.WinOptiAI"
-Name: "{group}\INSTALL_GUIDE"; Filename: "{app}\docs\INSTALL_GUIDE.md"
+Name: "{group}\{cm:WhatsNewShortcut}"; Filename: "{app}\docs\Novedades.html"
+Name: "{group}\{cm:InstallGuideShortcut}"; Filename: "{app}\docs\Guia-de-instalacion.html"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "TRODAI.WinOptiAI"; Tasks: desktopicon
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "TRODAI.WinOptiAI"; Tasks: startmenuicon

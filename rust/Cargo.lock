@@ -4300,7 +4300,6 @@ dependencies = [
  "chrono",
  "eframe",
  "egui",
- "image",
  "resvg",
  "serde_json",
  "winopti-apps",

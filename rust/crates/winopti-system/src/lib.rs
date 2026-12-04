@@ -21,11 +21,12 @@ pub use drives::{
     ssd_health_summary, system_space_items, SpaceItem, VolumeInfo,
 };
 pub use registry_cleaner::{
-    backup_entries, backups_root, clean_entries, elevated_delete_command, extract_command_path,
-    list_backups, path_is_missing, restore_backup, scan_registry, BackupMeta, BrokenEntry,
+    backup_entries, backups_root, clean_entries, clean_hklm_entries_elevated,
+    elevated_delete_command, entry_still_present, extract_command_path, list_backups,
+    path_is_missing, reg_file_targets_hklm, restore_backup, scan_registry, BackupMeta, BrokenEntry,
 };
 pub use thermal_controller::{
     all_profiles, apply_thermal_profile, get_active_power_status, get_profile_spec,
     parse_active_scheme_output, parse_powercfg_indices, restore_windows_power_defaults,
-    ActivePowerStatus, ThermalProfileSpec,
+    verify_profile_applied, ActivePowerStatus, ThermalProfileSpec,
 };

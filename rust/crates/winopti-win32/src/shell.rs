@@ -96,12 +96,41 @@ pub fn open_uri_or_tool(target: &str) -> bool {
     (res.0 as usize) > 32
 }
 
+/// Inicializa COM en el hilo actual mientras viva (ShellExecute con UAC desde un hilo trabajador
+/// lo necesita, igual que `CoInitializeEx` en `win32_bridge.run_elevated_command` de Python).
+struct ComApartment {
+    need_uninit: bool,
+}
+
+impl ComApartment {
+    fn enter() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // S_OK y S_FALSE se equilibran con CoUninitialize; RPC_E_CHANGED_MODE (hilo MTA) no.
+        Self {
+            need_uninit: hr.is_ok(),
+        }
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        if self.need_uninit {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 /// Ejecuta una herramienta del sistema con elevacion UAC (`ShellExecuteW` verbo `"runas"`).
+///
+/// Devuelve `true` apenas Windows abre la herramienta (la persona acepto el UAC); NO espera su
+/// resultado. Para acciones que deben confirmar exito (servicios, Registro, hibernacion...) usar
+/// [`run_elevated_command_wait`].
 pub fn run_elevated_command(exe: &str, args: &str) -> bool {
     let exe_t = exe.trim();
     if exe_t.is_empty() || exe_t.contains('\0') || args.contains('\0') {
         return false;
     }
+    let _com = ComApartment::enter();
     let exe_w = to_wide_null(exe_t);
     let args_w = to_wide_null(args.trim());
     let params = if args.trim().is_empty() {
@@ -120,6 +149,84 @@ pub fn run_elevated_command(exe: &str, args: &str) -> bool {
         )
     };
     (res.0 as usize) > 32
+}
+
+/// Resultado de una herramienta abierta con UAC y esperada hasta que termine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElevatedRun {
+    /// La persona rechazo el UAC o Windows no pudo abrir la herramienta.
+    NotStarted,
+    /// La herramienta termino con este codigo de salida (0 = correcto en sc/schtasks/reg/powercfg).
+    Exited(u32),
+    /// Sigue trabajando al vencer la espera: no se cierra (queda visible para la persona).
+    StillRunning,
+}
+
+impl ElevatedRun {
+    pub fn succeeded(self) -> bool {
+        self == ElevatedRun::Exited(0)
+    }
+}
+
+/// Como [`run_elevated_command`], pero espera hasta `timeout` y devuelve el codigo de salida real.
+/// Nunca termina la herramienta si se vence la espera. Llamar desde un hilo trabajador: bloquea.
+pub fn run_elevated_command_wait(
+    exe: &str,
+    args: &str,
+    timeout: std::time::Duration,
+) -> ElevatedRun {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
+
+    let exe_t = exe.trim();
+    if exe_t.is_empty() || exe_t.contains('\0') || args.contains('\0') {
+        return ElevatedRun::NotStarted;
+    }
+    let _com = ComApartment::enter();
+    let exe_w = to_wide_null(exe_t);
+    let args_w = to_wide_null(args.trim());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(exe_w.as_ptr()),
+        lpParameters: if args.trim().is_empty() {
+            PCWSTR::null()
+        } else {
+            PCWSTR(args_w.as_ptr())
+        },
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    if unsafe { ShellExecuteExW(&mut info) }.is_err() || info.hProcess.is_invalid() {
+        return ElevatedRun::NotStarted;
+    }
+    let handle = info.hProcess;
+    let wait_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+    let outcome = if unsafe { WaitForSingleObject(handle, wait_ms) } == WAIT_OBJECT_0 {
+        let mut code = 0u32;
+        if unsafe { GetExitCodeProcess(handle, &mut code) }.is_ok() {
+            ElevatedRun::Exited(code)
+        } else {
+            ElevatedRun::StillRunning
+        }
+    } else {
+        ElevatedRun::StillRunning
+    };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    outcome
+}
+
+/// Linea para `cmd.exe` que conserva las comillas de `command` tal cual: `/d /s /c "<command>"`.
+/// Con `/s`, cmd quita solo la primera y la ultima comilla; sin el, una linea que empieza con
+/// comillas ("C:\Program Files\...") llega rota. `/d` evita los AutoRun del Registro.
+pub fn cmd_shell_line(command: &str) -> String {
+    format!("/d /s /c \"{}\"", command.trim())
 }
 
 /// Abre el selector nativo de carpetas de Windows (`IFileOpenDialog`).

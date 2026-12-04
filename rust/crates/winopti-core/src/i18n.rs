@@ -127,6 +127,40 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "about_install_update") => "Download & Install",
         (Lang::Pt, "about_install_update") => "Baixar e Instalar",
 
+        // Novedades (notas del CHANGELOG con formato de lectura)
+        (Lang::Es, "whats_new_title") => "Novedades de WinOptiAI",
+        (Lang::En, "whats_new_title") => "What's new in WinOptiAI",
+        (Lang::Pt, "whats_new_title") => "Novidades do WinOptiAI",
+
+        (Lang::Es, "whats_new_btn") => "Novedades",
+        (Lang::En, "whats_new_btn") => "What's new",
+        (Lang::Pt, "whats_new_btn") => "Novidades",
+
+        (Lang::Es, "whats_new_since") => "Desde tu versión anterior",
+        (Lang::En, "whats_new_since") => "Since your previous version",
+        (Lang::Pt, "whats_new_since") => "Desde a sua versão anterior",
+
+        (Lang::Es, "whats_new_from") => "Venías de",
+        (Lang::En, "whats_new_from") => "Updated from",
+        (Lang::Pt, "whats_new_from") => "Atualizado de",
+
+        (Lang::Es, "whats_new_version") => "Versión",
+        (Lang::En, "whats_new_version") => "Version",
+        (Lang::Pt, "whats_new_version") => "Versão",
+
+        (Lang::Es, "whats_new_github") => "Ver todas en GitHub",
+        (Lang::En, "whats_new_github") => "See all on GitHub",
+        (Lang::Pt, "whats_new_github") => "Ver todas no GitHub",
+
+        (Lang::Es, "whats_new_spanish_only") => "",
+        (Lang::En, "whats_new_spanish_only") => "Release notes are written in Spanish.",
+        (Lang::Pt, "whats_new_spanish_only") => "As notas de versão estão em espanhol.",
+
+        // Aviso de arranque: la version Python (0.6) sigue abierta
+        (Lang::Es, "legacy_running_body") => "La versión anterior de WinOptiAI (0.6) sigue abierta.\n\nCiérrala desde su icono en la bandeja de Windows (clic derecho, «Salir de WinOptiAI») y vuelve a abrir WinOptiAI 1.0. Así no quedan las dos abiertas a la vez repitiendo acciones automáticas.",
+        (Lang::En, "legacy_running_body") => "The previous version of WinOptiAI (0.6) is still open.\n\nClose it from its icon in the Windows notification area (right-click, \"Salir de WinOptiAI\") and open WinOptiAI 1.0 again. This way both versions are never open at the same time repeating automatic actions.",
+        (Lang::Pt, "legacy_running_body") => "A versão anterior do WinOptiAI (0.6) ainda está aberta.\n\nFeche-a pelo ícone na área de notificação do Windows (clique com o botão direito, «Salir de WinOptiAI») e abra o WinOptiAI 1.0 novamente. Assim as duas não ficam abertas ao mesmo tempo repetindo ações automáticas.",
+
         // Notificaciones
         (Lang::Es, "notif_title") => "Centro de Avisos",
         (Lang::En, "notif_title") => "Notification Center",
@@ -137,9 +171,9 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::Pt, "notif_empty") => "Nenhum aviso pendente.",
 
         // Tour 7 pasos
-        (Lang::Es, "tour_title") => "Recorrido guiado WinOptiAI v1.0.0",
-        (Lang::En, "tour_title") => "WinOptiAI v1.0.0 Guided Tour",
-        (Lang::Pt, "tour_title") => "Tour guiado WinOptiAI v1.0.0",
+        (Lang::Es, "tour_title") => "Recorrido guiado de WinOptiAI",
+        (Lang::En, "tour_title") => "WinOptiAI Guided Tour",
+        (Lang::Pt, "tour_title") => "Tour guiado do WinOptiAI",
 
         (Lang::Es, "tour_next") => "Siguiente",
         (Lang::En, "tour_next") => "Next",

@@ -6,13 +6,13 @@ pub mod usage_telemetry;
 
 pub use app_manager::{
     bulk_upgrade_skip_reason, can_upgrade, check_app_updates_winget, classify_winget_failure,
-    ensure_winget_direct_download, extract_safe_https_url, find_app_leftovers,
-    installer_blocking_processes, is_protected_application, is_winget_available,
-    list_installed_apps, msi_packed_guid, parse_display_icon, parse_winget_show,
-    parse_winget_upgrade_output, retired_reason, running_app_processes, uninstall_installed_app,
-    upgrade_app_winget, upgrade_app_winget_elevated, upgrade_app_winget_interactive,
-    upgrade_apps_winget, upgrade_block_reason, winget_exe, winget_package_info, winget_phase,
-    InstalledApp, WingetPackageInfo, WingetUpgradeRow,
+    elevated_upgrade_verdict, ensure_winget_direct_download, extract_safe_https_url,
+    find_app_leftovers, installer_blocking_processes, is_protected_application,
+    is_winget_available, list_installed_apps, msi_packed_guid, parse_display_icon,
+    parse_winget_show, parse_winget_upgrade_output, retired_reason, running_app_processes,
+    uninstall_installed_app, upgrade_app_winget, upgrade_app_winget_elevated,
+    upgrade_app_winget_interactive, upgrade_apps_winget, upgrade_block_reason, winget_exe,
+    winget_package_info, winget_phase, InstalledApp, WingetPackageInfo, WingetUpgradeRow,
 };
 pub use startup_manager::{
     classify_startup_item, classify_third_party_services, parse_schtasks_logon_csv,
