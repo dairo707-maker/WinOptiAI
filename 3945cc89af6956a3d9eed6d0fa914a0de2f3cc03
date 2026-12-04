@@ -1,0 +1,9 @@
+Verificacion (04/12/2026, Claude Code)
+- cargo fmt --all --check, clippy --workspace --all-targets -D warnings y cargo test --workspace --offline: 90/90.
+- Instalacion real sobre la carpeta instalada de la 0.6.10 con los mismos argumentos del actualizador
+  (/SP- /SILENT /CURRENTUSER /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /DIR /LOG): exit 0 en 8,5 s,
+  DisplayVersion 1.0.0, sin _internal ni README/CHANGELOG .md, docs\Novedades.html y guias HTML,
+  accesos "Novedades de WinOptiAI" y "Guia de instalacion" en el menu Inicio. La app se abrio sola
+  (skipifnotsilent) y mostro Novedades 1.0.0 en formato de lectura (captura con PrintWindow).
+- Hallazgos de esa prueba corregidos en el commit siguiente: el pie de la ventana quedaba detras de
+  la barra de tareas (y=78 en 1366x768) y quedaban dos accesos viejos en el menu Inicio.
