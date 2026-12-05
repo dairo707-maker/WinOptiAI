@@ -1,0 +1,12 @@
+Verificacion (05/12/2026, Claude Code):
+- cargo test --workspace --offline -j 2 --no-fail-fast: 153 aprobadas, 2 ignoradas a
+  proposito (descarga real y otra que se corre a mano). Pruebas nuevas: errores en
+  pantalla y cierre (crash_guard), informe de un error, looks_like_error con hallazgos
+  reales del equipo, Reportar unico por pedido, Acerca de con error y con hilo caido,
+  informe de un error en la ventana, Registro REG_SZ escribir/leer/borrar en una clave
+  propia de prueba (se borra), comando de inicio igual al del instalador, alerta de
+  disco (un dia, apagada, reloj atrasado), config.json viejo con las claves nuevas,
+  regla EcoQoS por origen, horas del Vigia, numeros con coma, ayudas de cada control e
+  instalador (casilla solo en instalacion nueva y limpieza al desinstalar).
+- cargo clippy --workspace --all-targets -- -D warnings: sin avisos. cargo fmt --all.
+- Pendiente: probarlo en pantalla con el release instalado.
