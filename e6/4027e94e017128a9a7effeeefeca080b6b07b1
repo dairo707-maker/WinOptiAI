@@ -5,3 +5,5 @@ Verificacion (05/12/2026, Claude Code):
 - Contrastes nuevos (WCAG): claro 1,83 sobre dialogo y 2,0 sobre blanco; oscuro 1,54
   sobre dialogo y 1,85 sobre la ventana. Con el color anterior el contraste era 1,0.
 - cargo test -p winopti-app: 56 aprobadas. clippy -D warnings y fmt --check sin avisos.
+
+En pantalla (05/12/2026, copia instalada con este commit y los siguientes): casillas, circulos de opciones y rieles de deslizadores visibles desmarcados en Configuracion, en tema claro y oscuro (se probo Oscuro y se volvio a Claro).
