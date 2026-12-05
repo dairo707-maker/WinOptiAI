@@ -1,0 +1,6 @@
+Verificacion (05/12/2026, Claude Code):
+- git grep sin referencias del codigo Rust ni del instalador a los archivos
+  Python quitados (iconos .ico/.bmp y fuentes siguen en assets/).
+- cargo test --workspace --offline: 157 aprobadas, 0 fallidas, 2 ignoradas
+  (usan Internet). clippy --workspace --all-targets -D warnings y
+  fmt --all --check sin avisos.
