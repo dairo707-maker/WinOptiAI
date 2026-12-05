@@ -2,7 +2,7 @@
 
 Todos los cambios notables de **WinOptiAI** se documentan en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
-## [1.0.0] - 2026-12-03
+## [1.0.0] - 2026-12-05
 
 WinOptiAI pasa a ser una aplicación nativa escrita en Rust: un solo ejecutable, sin Python ni archivos que se desempacan en la carpeta temporal en cada arranque. Conserva la configuración, el historial, los avisos y la Bóveda de Cuarentena de la versión 0.6.10, y mantiene todas sus reglas de seguridad.
 

@@ -1,6 +1,6 @@
 # CLAUDE.md — Contexto de Ingenieria para Agentes (Claude Code / Antigravity / Codex)
 
-Este archivo contiene el contexto operativo, arquitectonico y de diseno actual de **WinOptiAI · by TRODAI** para garantizar continuidad exacta entre sesiones de agentes y desarrolladores. En esta rama (`rust-v1`) la app es **WinOptiAI 1.0.0, reescrita en Rust + egui**; las secciones `v0.6.x` describen la version Python (publicada hasta `v0.6.10`) y sus reglas de seguridad y de diseno siguen vigentes: el port Rust las mantiene con los mismos nombres de modulo (`safety_guard`, `program_guard`, `ps_runner`, `app_manager`...).
+Este archivo contiene el contexto operativo, arquitectonico y de diseno actual de **WinOptiAI · by TRODAI** para garantizar continuidad exacta entre sesiones de agentes y desarrolladores. En esta rama (`rust-v1`) la app es **WinOptiAI 1.0.0, reescrita en Rust + egui**; el codigo Python se quito del arbol al publicar la 1.0.0 (queda en la etiqueta `v0.6.10`); las secciones `v0.6.x` describen esa version y sus reglas de seguridad y de diseno siguen vigentes: el port Rust las mantiene con los mismos nombres de modulo (`safety_guard`, `program_guard`, `ps_runner`, `app_manager`...).
 
 ## Perfil del Proyecto y Propietario
 
@@ -10,7 +10,7 @@ Este archivo contiene el contexto operativo, arquitectonico y de diseno actual d
 ## WinOptiAI 1.0.0 (Rust + egui) — rama `rust-v1` (revisada por Claude Code el 04-05/12/2026)
 
 - **Estado:** otra IA migro la app completa a Rust; Claude Code la reviso accion por accion y corrigio lo encontrado. Worktree `C:\Users\datg2\dev\WinOptiAI-Rust` (fuera de OneDrive), rama `rust-v1`, todavia sin publicar ni fusionar con `main`. Commit, push, release e instalacion solo con el "si" explicito del propietario para esa accion.
-- **Version unica:** `[workspace.package] version` de `rust/Cargo.toml` (hoy `1.0.0`). La leen la app (`env!("CARGO_PKG_VERSION")`), el instalador (`build_rust_release.ps1` pasa `/DMyAppVersion`) y `export_notes`, que falla si la primera version del `CHANGELOG.md` no es la que se empaqueta. `VERSION` y `pyproject.toml` siguen en `0.6.10` mientras el codigo Python viva en el arbol.
+- **Version unica:** `[workspace.package] version` de `rust/Cargo.toml` (hoy `1.0.0`). La leen la app (`env!("CARGO_PKG_VERSION")`), el instalador (`build_rust_release.ps1` pasa `/DMyAppVersion`) y `export_notes`, que falla si la primera version del `CHANGELOG.md` no es la que se empaqueta.
 - **Crates (`rust/crates/`, mapa completo en `AGENTS.md`):** `winopti-win32` (puente Win32 con el crate `windows` 0.58: registro, procesos, PDH, energia, bandeja, instancia unica, WinHTTP, vista previa WinRT), `winopti-core` (Boveda/`safety_guard`, `sre_policy`, `ps_runner`, actualizador, i18n, avisos, historial SQLite, Markdown), `winopti-storage`, `winopti-process`, `winopti-system`, `winopti-apps` y `winopti-app` (interfaz egui/eframe 0.30).
 - **Datos compatibles con Python:** misma carpeta `%LOCALAPPDATA%\WinOptiAI\` (`config.json`, `notifications.json`, `metrics.sqlite`, `hash_cache.sqlite`, Boveda y `manifest.json`). El instalador Rust (`packaging/installer_rust.iss`) usa el mismo `AppId` que el de Python: actualiza encima y borra `{app}\_internal` y los `.md` viejos en `[InstallDelete]`. Instancia unica: mutex `Local\TRODAI_WinOptiAI_Rust_Instance`. El instalador ya no usa `AppMutex` (Inno avisaba "cierrelo ahora" aunque la app se estuviera cerrando para actualizar): su `[Code]` (`InitializeSetup`/`InitializeUninstall`) espera hasta 30 s en modo silencioso a que la app suelte ese mutex y solo entonces pregunta; abierto a mano pregunta de una vez. Al arrancar, si existe el mutex de la version Python (`legacy_python_mutex_name`: `Local\WinOptiAI-<sha1("WinOptiAI|usuario")[:12]>`, SHA-1 con `BCryptHash`), avisa y sale para que nunca corran las dos. El instalador no mata procesos: cierra la app vieja con Restart Manager (`CloseApplications`).
 - **Notas en formato de lectura (decision del propietario):** `winopti-core/src/markdown.rs` (lector acotado) alimenta tres salidas. (1) App: `whats_new_dialog.rs` incluye el `CHANGELOG.md` con `include_str!` y se abre sola una vez tras cada actualizacion (`config.last_seen_version`) y siempre desde Acerca de; `markdown_view.rs` dibuja titulos, vinetas cuadradas, negritas, codigo, citas y enlaces. (2) Actualizador: las notas del release de GitHub se ven igual. (3) Instalador: `cargo run -p winopti-core --example export_notes` genera `Novedades.html` y las guias HTML que el instalador deja en el menu Inicio.
@@ -225,27 +225,11 @@ cargo run -p winopti-app --offline
 powershell -NoProfile -File scripts\build_rust_release.ps1
 ```
 
-Python (version `v0.6.x`, siempre con `uv`; en carpeta OneDrive usar `--no-sync`):
-
-```powershell
-# Ejecutar pruebas automatizadas (NUNCA declarar validado sin correr esto)
-uv run --no-sync pytest -v
-
-# Sincronizar entorno solo si se cambiaron dependencias en pyproject.toml
-uv sync --extra dev --link-mode=copy
-
-# Ejecutar la aplicacion en modo desarrollo
-uv run --no-sync python -m winoptiai.app
-
-# Compilar WinOptiAI-Portable.exe y WinOptiAI-Setup.exe (esperar exit code 0 antes de leer dist\)
-uv run --no-sync python scripts/build_exe.py
-```
-
 ## Convenciones de Git, Versionado y Notas
 
 - Rama principal: `main`.
 - **Rust:** version unica en `rust/Cargo.toml` (`[workspace.package] version`, hoy `1.0.0`) y primera entrada de `CHANGELOG.md`; la prueba `whats_new_dialog::tests` y `export_notes` fallan si no coinciden.
-- **Python:** version en `VERSION` (actualmente `0.6.10`), sincronizada con `pyproject.toml`, `packaging/installer.iss`, `tests/test_sre_and_hardware.py` y `CHANGELOG.md`.
+- **Python (historico):** la `v0.6.10` y su codigo quedan en la etiqueta `v0.6.10`.
 - En Windows con `gh release create`, escribir notas en archivo temporal y pasar `--notes-file`.
 - Usar commits semanticos descriptivos en espanol (`feat(core): ...`, `fix(ui): ...`, `docs: ...`).
 - Adjuntar `git notes` tecnicas con contexto de verificacion a los commits principales (`git log --show-notes`, `git push origin main "refs/notes/*"`).
