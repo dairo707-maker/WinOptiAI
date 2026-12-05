@@ -1457,6 +1457,7 @@ impl eframe::App for WinOptiRustApp {
                         ui.painter(),
                         line,
                         first.pct,
+                        first.stalled,
                         time,
                         None,
                         pal.accent,

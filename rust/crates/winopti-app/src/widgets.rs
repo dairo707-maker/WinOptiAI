@@ -544,11 +544,32 @@ pub fn progress_span(w: f32, pct: Option<u8>, time: f64, animate: bool) -> (f32,
     }
 }
 
+/// Tramo tenue que recorre la parte sin llenar cuando el porcentaje real lleva un rato quieto,
+/// como (desde, hasta) en pixeles: un 30 % de lo que falta (minimo 12 px) cada 1,6 s. `None` sin
+/// porcentaje (ya se ve el tramo animado normal), con la barra llena o si falta muy poco.
+pub fn stalled_span(w: f32, pct: Option<u8>, time: f64) -> Option<(f32, f32)> {
+    let p = pct?;
+    let w = w.max(0.0);
+    let start = w * f32::from(p.min(100)) / 100.0;
+    let rest = w - start;
+    if rest < 4.0 {
+        return None;
+    }
+    let seg = (rest * 0.3).max(12.0).min(rest);
+    let x = start + (time / 1.6).fract() as f32 * (rest + seg) - seg;
+    let (a, b) = (x.max(start), (x + seg).min(w));
+    (b > a).then_some((a, b))
+}
+
 /// Pinta una barra de avance en `rect`: pista opcional y tramo relleno (ver [`progress_span`]).
+/// Con `stalled` (el porcentaje real no se mueve hace un rato) un tramo tenue recorre lo que
+/// falta, para que una etapa larga no parezca congelada; con las animaciones de Windows apagadas
+/// no se pinta (el texto de la etapa sigue cambiando).
 pub fn paint_progress(
     painter: &egui::Painter,
     rect: Rect,
     pct: Option<u8>,
+    stalled: bool,
     time: f64,
     track: Option<Color32>,
     fill: Color32,
@@ -556,27 +577,38 @@ pub fn paint_progress(
     if let Some(track) = track {
         painter.rect_filled(rect, Rounding::ZERO, track);
     }
-    let (a, b) = progress_span(rect.width(), pct, time, windows_animations_cached());
+    let part = |(a, b): (f32, f32)| {
+        Rect::from_min_max(
+            Pos2::new(rect.left() + a, rect.top()),
+            Pos2::new(rect.left() + b, rect.bottom()),
+        )
+    };
+    let animate = windows_animations_cached();
+    let (a, b) = progress_span(rect.width(), pct, time, animate);
     if b > a {
-        painter.rect_filled(
-            Rect::from_min_max(
-                Pos2::new(rect.left() + a, rect.top()),
-                Pos2::new(rect.left() + b, rect.bottom()),
-            ),
-            Rounding::ZERO,
-            fill,
-        );
+        painter.rect_filled(part((a, b)), Rounding::ZERO, fill);
+    }
+    if stalled && animate {
+        if let Some(seg) = stalled_span(rect.width(), pct, time) {
+            painter.rect_filled(part(seg), Rounding::ZERO, fill.gamma_multiply(0.45));
+        }
     }
 }
 
 /// Barra de avance de 4 px a todo el ancho disponible (Centro de avisos y listas de tareas).
-pub fn task_progress_bar(ui: &mut Ui, pal: &TrodaiPalette, pct: Option<u8>) -> Response {
+pub fn task_progress_bar(
+    ui: &mut Ui,
+    pal: &TrodaiPalette,
+    pct: Option<u8>,
+    stalled: bool,
+) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
     let time = ui.input(|i| i.time);
     paint_progress(
         ui.painter(),
         rect,
         pct,
+        stalled,
         time,
         Some(pal.bg_track),
         pal.accent,
@@ -610,5 +642,26 @@ mod tests {
             let (x0, x1) = progress_span(200.0, None, f64::from(i) * 0.1, true);
             assert!((0.0..=200.0).contains(&x0) && (0.0..=200.0).contains(&x1) && x0 <= x1);
         }
+    }
+
+    #[test]
+    fn stalled_bar_keeps_its_fill_and_moves_only_over_what_is_left() {
+        // Sin porcentaje (ya hay tramo animado) o con la barra llena no hay tramo extra.
+        assert_eq!(stalled_span(200.0, None, 0.5), None);
+        assert_eq!(stalled_span(200.0, Some(100), 0.5), None);
+        assert_eq!(stalled_span(200.0, Some(99), 0.5), None);
+        // Con 18 % (caso real: indexando temporales) el tramo vive entre el relleno (36 px) y el
+        // final, y avanza con el tiempo; el relleno real no cambia.
+        let mut starts = Vec::new();
+        for i in 0..32 {
+            if let Some((a, b)) = stalled_span(200.0, Some(18), f64::from(i) * 0.05) {
+                assert!(a >= 36.0 && b <= 200.0 && a < b, "{a} {b}");
+                starts.push(a);
+            }
+        }
+        assert!(starts.len() > 20, "{starts:?}");
+        assert!(starts.windows(2).all(|w| w[1] >= w[0]), "{starts:?}");
+        assert!(starts.last() > starts.first(), "{starts:?}");
+        assert_eq!(progress_span(200.0, Some(18), 0.7, true), (0.0, 36.0));
     }
 }

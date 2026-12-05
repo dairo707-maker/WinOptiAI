@@ -52,8 +52,20 @@ pub struct TaskInfo {
     pub cancellable: bool,
     /// Porcentaje real que informo la tarea en marcha (`None`: sin dato; se ve una barra animada).
     pub pct: Option<u8>,
+    /// El porcentaje real lleva [`STALL_AFTER`] sin moverse (una etapa larga, como indexar miles
+    /// de archivos): la barra conserva su relleno y un tramo recorre lo que falta, para que no
+    /// parezca congelada.
+    pub stalled: bool,
     /// Ultima etapa que informo ("Inspeccionando Documentos...").
     pub detail: String,
+}
+
+/// Tiempo sin que cambie el porcentaje real para que la barra muestre que la tarea sigue viva.
+pub const STALL_AFTER: Duration = Duration::from_secs(2);
+
+/// `true` si hay porcentaje real y no se ha movido en [`STALL_AFTER`].
+pub fn progress_stalled(pct: Option<u8>, unchanged_for: Duration) -> bool {
+    pct.is_some() && unchanged_for >= STALL_AFTER
 }
 
 /// Avance que informa una tarea: el porcentaje solo si es real (nunca uno calculado por el
@@ -86,6 +98,8 @@ struct Running {
     since: Instant,
     ctrl: Option<TaskControl>,
     progress: Progress,
+    /// Desde cuando el porcentaje real no cambia.
+    pct_since: Instant,
 }
 
 #[derive(Default)]
@@ -172,6 +186,7 @@ impl TaskHub {
                 since: Instant::now(),
                 ctrl: q.ctrl,
                 progress: Progress::default(),
+                pct_since: Instant::now(),
             });
             out.push((q.id, q.job));
         }
@@ -280,11 +295,26 @@ impl TaskHub {
     /// Guarda el ultimo avance de una tarea en marcha (si ya termino, no hace nada).
     pub fn set_progress(&self, id: u64, progress: Progress) {
         if let Some(r) = self.lock().running.iter_mut().find(|r| r.id == id) {
+            let pct = progress.pct.map(|p| p.min(100));
+            // Solo un porcentaje distinto reinicia la cuenta: una etapa nueva con el mismo
+            // porcentaje sigue contando como "sin moverse".
+            if pct != r.progress.pct {
+                r.pct_since = Instant::now();
+            }
             r.progress = Progress {
-                pct: progress.pct.map(|p| p.min(100)),
+                pct,
                 detail: progress.detail,
             };
         }
+    }
+
+    /// `true` si la tarea esta en marcha con un porcentaje real que no cambia hace un rato.
+    pub fn is_stalled(&self, id: u64) -> bool {
+        self.lock()
+            .running
+            .iter()
+            .find(|r| r.id == id)
+            .is_some_and(|r| progress_stalled(r.progress.pct, r.pct_since.elapsed()))
     }
 
     /// Tareas en marcha (primero) y en cola (en orden).
@@ -298,6 +328,7 @@ impl TaskHub {
             secs: r.since.elapsed().as_secs(),
             cancellable: r.ctrl.is_some(),
             pct: r.progress.pct,
+            stalled: progress_stalled(r.progress.pct, r.pct_since.elapsed()),
             detail: r.progress.detail.clone(),
         });
         let queued = st.queue.iter().map(|q| TaskInfo {
@@ -308,6 +339,7 @@ impl TaskHub {
             secs: q.since.elapsed().as_secs(),
             cancellable: true,
             pct: None,
+            stalled: false,
             detail: String::new(),
         });
         running.chain(queued).collect()
@@ -380,6 +412,8 @@ pub struct ViewTaskState {
     pub running: bool,
     /// Posicion en la cola (1 = la siguiente), si aun espera.
     pub queue_pos: Option<usize>,
+    /// En marcha con un porcentaje real que no se mueve hace un rato (ver [`TaskInfo::stalled`]).
+    pub stalled: bool,
 }
 
 pub struct ViewTasks<M> {
@@ -546,6 +580,7 @@ impl<M: TaskMessage + Send + 'static> ViewTasks<M> {
                     } else {
                         self.hub.queue_position(t.id)
                     },
+                    stalled: running && self.hub.is_stalled(t.id),
                 }
             })
             .collect()
@@ -706,6 +741,7 @@ mod tests {
             secs: 0,
             cancellable: true,
             pct: None,
+            stalled: false,
             detail: String::new(),
         };
         assert_eq!(summary_label(&[]), None);
@@ -767,6 +803,61 @@ mod tests {
             },
         );
         assert_eq!(hub.snapshot()[0].pct, Some(100));
+        let _ = go_tx.send(());
+    }
+
+    #[test]
+    fn a_percent_that_stays_still_marks_the_task_as_still_working() {
+        // Sin porcentaje nunca cuenta como quieta: ya se ve el tramo animado normal.
+        assert!(!progress_stalled(None, Duration::from_secs(60)));
+        assert!(!progress_stalled(Some(18), Duration::from_millis(1900)));
+        assert!(progress_stalled(Some(18), STALL_AFTER));
+
+        let hub = test_hub();
+        let (go_tx, go_rx) = channel::<()>();
+        let mut tasks: ViewTasks<usize> = ViewTasks::with_hub("prueba-quieta", hub);
+        tasks.spawn("t", "Analizando temporales...", None, false, move |_tx| {
+            let _ = go_rx.recv_timeout(Duration::from_secs(10));
+        });
+        let id = tasks.tasks[0].id;
+        assert!(hub.is_running(id));
+        let step = |pct: Option<u8>, detail: &str| Progress {
+            pct,
+            detail: detail.to_string(),
+        };
+        let since = || hub.lock().running[0].pct_since;
+
+        // Caso real: el motor repite 18 % mientras indexa miles de archivos.
+        hub.set_progress(
+            id,
+            step(Some(18), "Indexando Temporales (1000 elegibles)..."),
+        );
+        let first = since();
+        assert!(!hub.snapshot()[0].stalled);
+        std::thread::sleep(Duration::from_millis(15));
+        hub.set_progress(
+            id,
+            step(Some(18), "Indexando Temporales (2000 elegibles)..."),
+        );
+        assert_eq!(
+            since(),
+            first,
+            "la misma cifra con otra etapa no reinicia la cuenta"
+        );
+
+        // Pasados 2 s con la misma cifra, la vista y el Centro de avisos lo marcan.
+        if let Some(back) = first.checked_sub(Duration::from_secs(3)) {
+            hub.lock().running[0].pct_since = back;
+            assert!(hub.snapshot()[0].stalled);
+            assert!(hub.is_stalled(id));
+            assert!(tasks.entries()[0].stalled);
+        }
+
+        // Una cifra nueva reinicia la cuenta.
+        hub.set_progress(id, step(Some(19), "Calculando tamaños..."));
+        assert!(since() > first);
+        assert!(!hub.snapshot()[0].stalled);
+        assert!(!tasks.entries()[0].stalled);
         let _ = go_tx.send(());
     }
 

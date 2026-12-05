@@ -144,9 +144,11 @@ impl NotificationsDrawerState {
                                     );
                                 });
                                 if t.running {
-                                    // Porcentaje real o, sin dato, un tramo que se mueve.
+                                    // Porcentaje real o, sin dato, un tramo que se mueve (si la
+                                    // cifra se queda quieta en una etapa larga, un tramo tenue
+                                    // recorre lo que falta).
                                     ui.add_space(3.0);
-                                    crate::widgets::task_progress_bar(ui, pal, t.pct);
+                                    crate::widgets::task_progress_bar(ui, pal, t.pct, t.stalled);
                                     if !t.detail.is_empty() && t.detail != t.label {
                                         ui.add(
                                             egui::Label::new(

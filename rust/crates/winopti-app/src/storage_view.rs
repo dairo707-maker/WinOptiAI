@@ -941,7 +941,9 @@ impl StorageViewState {
                     });
                     if t.running {
                         // Porcentaje real del motor o, si aun no informa, un tramo que se mueve.
-                        crate::widgets::task_progress_bar(ui, pal, p.map(|p| p.percent));
+                        // Si la cifra no cambia en una etapa larga, un tramo tenue recorre lo que
+                        // falta.
+                        crate::widgets::task_progress_bar(ui, pal, p.map(|p| p.percent), t.stalled);
                     }
                 }
             });
