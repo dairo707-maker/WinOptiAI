@@ -1,0 +1,1 @@
+Verificacion: cargo test --workspace (160 ok), clippy -D warnings y fmt limpios. Sin prueba visual del menu en la app real aun.
