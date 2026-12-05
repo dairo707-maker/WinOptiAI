@@ -51,6 +51,9 @@ pub struct AboutUpdaterDialogState {
     /// Ultimo error al buscar o al descargar (donde y mensaje): muestra que hacer, la descarga
     /// desde GitHub y «Reportar». Se borra al volver a intentarlo.
     last_error: Option<(&'static str, String)>,
+    /// Una busqueda hecha aqui salio bien (con el release que encontro): la ventana principal la
+    /// guarda como «Última consulta» con [`Self::take_checked`].
+    checked: Option<Option<ReleaseInfo>>,
     should_close_app_on_install: bool,
     /// La persona pidio ver las Novedades de la version instalada.
     pub request_whats_new: bool,
@@ -70,6 +73,7 @@ impl Default for AboutUpdaterDialogState {
             bg_rx: None,
             bg_place: PLACE_CHECK,
             last_error: None,
+            checked: None,
             should_close_app_on_install: false,
             request_whats_new: false,
             request_crash_report: false,
@@ -87,6 +91,11 @@ impl AboutUpdaterDialogState {
 
     pub fn is_busy(&self) -> bool {
         self.bg_rx.is_some()
+    }
+
+    /// Resultado de la ultima busqueda hecha aqui que salio bien, una sola vez.
+    pub fn take_checked(&mut self) -> Option<Option<ReleaseInfo>> {
+        self.checked.take()
     }
 
     pub fn poll_bg(&mut self) -> bool {
@@ -113,6 +122,9 @@ impl AboutUpdaterDialogState {
                 UpdaterBgMsg::Checked { ok, info, msg } => {
                     self.set_result(ok, PLACE_CHECK, &msg);
                     self.release = info.map(|b| *b);
+                    if ok {
+                        self.checked = Some(self.release.clone());
+                    }
                     self.release_blocks = self
                         .release
                         .as_ref()
@@ -413,6 +425,21 @@ mod tests {
         assert!(msg.ends_with("(código 12029)"));
         assert_eq!(st.status_text, msg);
         assert!(!st.is_busy());
+        assert_eq!(st.take_checked(), None, "una busqueda fallida no cuenta");
+
+        // Una busqueda que sale bien cuenta como «Última consulta» una sola vez.
+        let (tx, rx) = mpsc::channel();
+        st.bg_rx = Some(rx);
+        tx.send(UpdaterBgMsg::Checked {
+            ok: true,
+            info: None,
+            msg: "No hay actualización disponible".into(),
+        })
+        .unwrap();
+        assert!(!st.poll_bg());
+        assert!(st.last_error.is_none());
+        assert_eq!(st.take_checked(), Some(None));
+        assert_eq!(st.take_checked(), None);
 
         // Una descarga que sale bien borra el error y pide cerrar la app para instalar.
         let (tx, rx) = mpsc::channel();

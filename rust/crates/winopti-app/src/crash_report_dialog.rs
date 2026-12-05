@@ -90,7 +90,7 @@ impl CrashReportState {
             ReportKind::AfterCrash => "La última vez la app se cerró por un fallo. Quedó anotado en este informe, sin tu nombre de usuario ni el del equipo. Si lo envías, ayudas a corregirlo; nada se envía solo.",
             ReportKind::Error => "Este es el error que viste y dónde pasó, sin tu nombre de usuario ni el del equipo. Si lo envías, ayudas a corregirlo; nada se envía solo.",
             ReportKind::Latest if has_report => "Estos son los últimos fallos y errores que anotó la app, sin tu nombre de usuario ni el del equipo. Si los envías, ayudas a corregirlos; nada se envía solo.",
-            ReportKind::Latest => "La app no ha anotado ningún fallo. Si algo no funciona bien, puedes contarlo en GitHub.",
+            ReportKind::Latest => "La app no ha anotado ningún fallo ni error. Si algo no funciona bien, puedes contarlo en GitHub.",
         };
         let screen = ctx.screen_rect();
         let window_id = egui::Id::new("crash_report_window");

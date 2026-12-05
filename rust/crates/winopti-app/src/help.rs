@@ -246,7 +246,7 @@ const EXACT: &[(&str, &str)] = &[
     ("buscar actualizaciones de winoptiai", "Busca en GitHub si hay una versión nueva de WinOptiAI. Solo consulta."),
     ("descargar e instalar", "Descarga la versión nueva, comprueba su huella SHA-256 y la instala. WinOptiAI se cierra y se vuelve a abrir sola."),
     ("novedades", "Muestra las notas de cada versión en formato de lectura."),
-    ("informe de fallos", "Muestra los últimos fallos que anotó la app, sin tu nombre de usuario ni el del equipo, para copiarlos o enviarlos. Nada se envía solo."),
+    ("informe de fallos", "Muestra los últimos fallos y errores que anotó la app, sin tu nombre de usuario ni el del equipo, para copiarlos o enviarlos. Nada se envía solo."),
     ("copiar informe", "Copia el informe para pegarlo donde quieras. También queda guardado en la carpeta reports de WinOptiAI."),
     ("reportar", "Abre un informe de este error, sin tu nombre de usuario ni el del equipo, para copiarlo o enviarlo al autor. Nada se envía solo."),
     ("descargar desde github", "Abre en el navegador la página de la última versión en GitHub, por si la descarga desde la app no funciona. Bajas e instalas WinOptiAI-Setup.exe tú mismo."),

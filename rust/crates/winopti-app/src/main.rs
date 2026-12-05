@@ -983,7 +983,7 @@ impl WinOptiRustApp {
             match rx.try_recv() {
                 Ok(result) => {
                     self.update_rx = None;
-                    self.apply_auto_update(result);
+                    self.apply_update_check(result, true);
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     // Sin respuesta (por ejemplo sin Internet): se reintenta en una hora.
@@ -1025,15 +1025,19 @@ impl WinOptiRustApp {
         }
     }
 
-    fn apply_auto_update(&mut self, info: Option<ReleaseInfo>) {
+    /// Guarda una consulta que salio bien, sola o a mano: «Última consulta» de Configuracion, la
+    /// proxima busqueda sola en 12 h y la version nueva para el menu del icono. `announce` avisa
+    /// en la campana y con un globo (la busqueda sola; a mano ya se ve en Acerca de). En los dos
+    /// casos esa version queda como avisada y no se repite.
+    fn apply_update_check(&mut self, info: Option<ReleaseInfo>, announce: bool) {
         self.next_update_check = Instant::now() + Duration::from_secs_f64(AUTO_CHECK_EVERY_SECS);
         let mut notify = false;
         if let Ok(mut eng) = SREPolicyEngine::new(None) {
             eng.config.last_update_check_ts = epoch_now() as f64;
             if let Some(ref rel) = info {
-                notify = should_notify_update(rel, &eng.config.last_notified_version);
-                if notify {
+                if should_notify_update(rel, &eng.config.last_notified_version) {
                     eng.config.last_notified_version = rel.version.clone();
+                    notify = announce;
                 }
             }
             if eng.save_config().is_ok() {
@@ -1172,6 +1176,10 @@ impl eframe::App for WinOptiRustApp {
         self.notify_task_failures();
         if self.about_updater.poll_bg() {
             self.perform_clean_exit(ctx);
+        }
+        // Una busqueda hecha a mano (Acerca de o Configuracion) tambien cuenta como consulta.
+        if let Some(info) = self.about_updater.take_checked() {
+            self.apply_update_check(info, false);
         }
 
         let mut tray_cmds = Vec::new();
