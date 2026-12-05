@@ -1,0 +1,11 @@
+Verificacion (04/12/2026, Claude Code):
+- Solo cambia texto de docs/REPORTAR_FALSO_POSITIVO.md; ninguna prueba lo lee (el
+  README solo enlaza la guia).
+- cargo test -p winopti-core --test signing_pipeline: 5 pasaron (con el codigo de
+  esta rama; la prueba solo existe aqui).
+- Aviso: esa corrida compartio la carpeta target de rust-v1 y cargo reuso el binario
+  de release_packaging compilado alli (los worktrees tienen la misma estructura). La
+  release_packaging de esta rama es la de b168fcd, que ya habia pasado. Antes de subir
+  la rama: rebasarla sobre rust-v1 (ahora 3 commits mas) y correr la suite con su
+  propia carpeta target.
+- Tamanos medidos en dist_rust tras build_rust_release.ps1 (rust-v1 3d63750).
