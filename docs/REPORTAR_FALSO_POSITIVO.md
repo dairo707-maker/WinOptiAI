@@ -14,7 +14,7 @@ Guía breve para cuando Bitdefender, Microsoft Defender o SmartScreen bloqueen W
    ```
 
 3. **Anota el nombre exacto de la detección**, por ejemplo `Atc4.Detection` o `Trojan:Win32/...`, junto con la fecha y la hora, y toma una captura de pantalla del aviso.
-4. **Tamaños:** desde la versión 1.0 el instalador pesa unos 7 MB y el portable unos 15 MB, así que los dos caben en los formularios de abajo sin comprimirlos.
+4. **Tamaños:** desde la versión 1.0 el instalador pesa unos 6 MB y el portable unos 13 MB, así que los dos caben en los formularios de abajo sin comprimirlos.
 
 ## Bitdefender
 
