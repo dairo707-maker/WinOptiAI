@@ -131,6 +131,15 @@ impl SettingsState {
         self.autostart.active()
     }
 
+    /// Si el comando que ya hay en el Registro (activo o en pausa) abre en la bandeja. `None` si
+    /// no hay ninguno. Manda sobre config.json: el instalador lo crea con `--minimized`.
+    pub fn autostart_minimized(&self) -> Option<bool> {
+        self.autostart
+            .command
+            .as_ref()
+            .map(|_| self.autostart.minimized())
+    }
+
     pub fn ui(
         &mut self,
         ctx: &egui::Context,
@@ -767,5 +776,31 @@ mod tests {
         }
         assert!(autostart_error_words("ACCESS_DENIED").contains("permiso"));
         assert!(autostart_error_words("RegSetValueExW error 2").contains("error 2"));
+    }
+
+    #[test]
+    fn the_tray_choice_comes_from_the_real_command_active_or_paused() {
+        let mut st = SettingsState::default();
+        assert_eq!(
+            st.autostart_minimized(),
+            None,
+            "sin comando manda config.json"
+        );
+        st.autostart = OwnAutostart {
+            command: Some(
+                r#""C:\Users\Ana\AppData\Local\Programs\WinOptiAI\WinOptiAI.exe" --minimized"#
+                    .into(),
+            ),
+            approved: true,
+        };
+        assert_eq!(st.autostart_minimized(), Some(true), "el del instalador");
+        st.autostart.approved = false;
+        assert_eq!(
+            st.autostart_minimized(),
+            Some(true),
+            "en pausa tambien cuenta"
+        );
+        st.autostart.command = Some(r#""C:\Apps\WinOptiAI.exe""#.into());
+        assert_eq!(st.autostart_minimized(), Some(false));
     }
 }

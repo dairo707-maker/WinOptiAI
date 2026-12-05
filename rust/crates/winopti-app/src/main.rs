@@ -545,6 +545,14 @@ impl WinOptiRustApp {
                 self.about_updater.spawn_check();
             }
             SettingChange::StartWithWindows(on) => {
+                // El comando que ya existe (el del instalador lleva --minimized, o uno en pausa)
+                // manda: se guarda antes de apagar o reanudar, para que apagar y volver a
+                // activar no cambie la opcion de abrir en la bandeja.
+                if let Some(real) = self.settings.autostart_minimized() {
+                    if real != self.config.start_minimized_to_tray {
+                        self.save_config_with(|c| c.start_minimized_to_tray = real);
+                    }
+                }
                 let minimized = self.config.start_minimized_to_tray;
                 let result = std::env::current_exe()
                     .map_err(|e| e.to_string())
