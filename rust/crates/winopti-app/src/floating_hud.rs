@@ -281,24 +281,23 @@ pub fn draw_floating_hud(
                 if bg_resp.double_clicked() {
                     action = HudAction::RestoreMain;
                 }
-                bg_resp
-                    .on_hover_text("Arrastra para moverlo | Doble clic: abrir WinOptiAI | Clic derecho: más opciones")
-                    .context_menu(|menu_ui| {
-                        if crate::widgets::button(menu_ui, "Abrir WinOptiAI").clicked() {
-                            action = HudAction::RestoreMain;
-                            menu_ui.close_menu();
-                        }
-                        if crate::widgets::button(menu_ui, "Ocultar widget (solo reloj)").clicked()
-                        {
-                            action = HudAction::HideHud;
-                            menu_ui.close_menu();
-                        }
-                        menu_ui.separator();
-                        if crate::widgets::button(menu_ui, "Salir de WinOptiAI").clicked() {
-                            action = HudAction::QuitApp;
-                            menu_ui.close_menu();
-                        }
-                    });
+                // Sin ayuda general: taparia casi todo el widget (decision del propietario);
+                // solo las minigraficas y los iconos muestran la suya.
+                bg_resp.context_menu(|menu_ui| {
+                    if crate::widgets::button(menu_ui, "Abrir WinOptiAI").clicked() {
+                        action = HudAction::RestoreMain;
+                        menu_ui.close_menu();
+                    }
+                    if crate::widgets::button(menu_ui, "Ocultar widget (solo reloj)").clicked() {
+                        action = HudAction::HideHud;
+                        menu_ui.close_menu();
+                    }
+                    menu_ui.separator();
+                    if crate::widgets::button(menu_ui, "Salir de WinOptiAI").clicked() {
+                        action = HudAction::QuitApp;
+                        menu_ui.close_menu();
+                    }
+                });
 
                 let inner = outer.shrink2(Vec2::new(7.0, 5.0));
                 // Cabecera: logo, punto de estado y dos iconos (abrir y ocultar).
@@ -313,7 +312,8 @@ pub fn draw_floating_hud(
                     );
                     x += 15.0;
                 }
-                ui.painter().circle_filled(Pos2::new(x + 3.0, hdr_y), 3.0, status_col);
+                ui.painter()
+                    .circle_filled(Pos2::new(x + 3.0, hdr_y), 3.0, status_col);
                 let status_lbl = if snap.alert_is_risk {
                     "ALERTA"
                 } else if warn {
@@ -328,8 +328,10 @@ pub fn draw_floating_hud(
                     FontId::monospace(8.5),
                     status_col,
                 );
-                let close_r =
-                    Rect::from_center_size(Pos2::new(inner.right() - 8.0, hdr_y), Vec2::splat(16.0));
+                let close_r = Rect::from_center_size(
+                    Pos2::new(inner.right() - 8.0, hdr_y),
+                    Vec2::splat(16.0),
+                );
                 let open_r = close_r.translate(Vec2::new(-18.0, 0.0));
                 if hud_icon_button(
                     ui,

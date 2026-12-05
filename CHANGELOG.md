@@ -8,13 +8,14 @@ Recupera una limpieza automática de la versión 0.6 que faltaba en la 1.0.0 y h
 
 ### Novedades
 - **Mapa jerárquico con panel al lado:** un clic en un bloque muestra al lado lo que contiene esa carpeta, archivo por archivo, con tamaño y fecha. Puedes entrar en subcarpetas desde el panel y ver la vista previa de un archivo sin salir del mapa. Doble clic en el bloque entra en la carpeta y clic derecho la abre en el Explorador. Los archivos que están solo en la nube se marcan y nunca se descargan.
+- **Clic derecho en el panel del mapa:** sobre un archivo puedes verlo, abrirlo, mostrarlo en el Explorador, copiar su ruta o moverlo a Cuarentena (también con Supr). Sobre una carpeta, además, puedes buscar duplicados o residuos solo ahí, analizarla en el mapa o moverla completa a Cuarentena. Todo lo que va a Cuarentena se puede deshacer.
 - **Barra para repartir el espacio:** en Almacenamiento puedes arrastrar la línea entre la lista de resultados y la vista previa para darle más espacio a una u otra. La app recuerda la posición; doble clic sobre la barra la devuelve al centro.
 - **Botones con color según lo que hacen:** azul para analizar o buscar, verde para restaurar, ámbar para mover a Cuarentena, óxido para eliminar o cerrar y cian para abrir o ver. Son tonos apagados, sin brillos.
 - **Menos texto, más iconos:** las acciones que se repiten (abrir carpeta, ver en el Explorador, vista previa, copiar ruta, actualizar lista) ahora son iconos con ayuda al pasar el mouse. Las acciones principales y las de riesgo conservan su texto.
 
 ### Mejorado
 - **El Explorador y los archivos abiertos desde la app aparecen al frente**, en lugar de quedar detrás de la ventana de WinOptiAI.
-- **Widget flotante más pequeño:** muestra RAM, procesador y disco C: con su minigráfica en una franja compacta. El detalle (GB libres, temperatura, red) aparece al pasar el mouse. Tiene dos iconos: abrir la app y ocultar el widget; para salir de WinOptiAI, clic derecho.
+- **Widget flotante más pequeño:** muestra RAM, procesador y disco C: con su minigráfica en una franja compacta. El detalle (GB libres, temperatura, red) aparece al pasar el mouse. Tiene dos iconos: abrir la app y ocultar el widget; para salir de WinOptiAI, clic derecho. Ya no muestra un texto de ayuda que lo tapaba; solo cada minigráfica explica su valor al pasar el mouse.
 
 ### Corregido
 - **El widget flotante vuelve a funcionar:** antes, al cerrar la ventana a la bandeja, quedaba congelado: los niveles no cambiaban, los botones no respondían y no se podía mover. Ahora se actualiza cada segundo, sus botones funcionan y puedes arrastrarlo a cualquier lugar de la pantalla. Mientras la app siga abierta, vuelve a aparecer donde lo dejaste.

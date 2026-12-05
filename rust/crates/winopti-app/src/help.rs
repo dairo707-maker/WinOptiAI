@@ -125,6 +125,12 @@ const EXACT: &[(&str, &str)] = &[
     ("copiar nombres", COPY_DRIVER),
     ("copiar nombre del driver", COPY_DRIVER),
     // Almacenamiento
+    ("ver su contenido", "Muestra en el panel lo que hay dentro de esta carpeta."),
+    ("abrir con su programa", "Abre el archivo con el programa que Windows tiene para ese tipo de archivo."),
+    ("buscar duplicados aqui", "Va a Duplicados y busca copias idénticas solo dentro de esta carpeta. Solo analiza: no mueve nada."),
+    ("analizar esta carpeta en el mapa", "Vuelve a armar el Mapa de Disco con esta carpeta como punto de partida. Solo analiza: no mueve nada."),
+    ("buscar residuos aqui", "Va a Residuos y busca restos de programas y entornos inactivos solo dentro de esta carpeta. Solo analiza: no mueve nada."),
+    ("mover carpeta a cuarentena", "Mueve la carpeta completa a la Bóveda de Cuarentena. Puedes deshacerlo con el aviso que aparece o restaurarla desde la pestaña Cuarentena."),
     ("temporales", "Archivos temporales que Windows y los programas ya no necesitan."),
     ("duplicados blake", "Copias idénticas de tus archivos personales; nunca busca en carpetas de programas."),
     ("mapa de disco", "Qué carpetas y tipos de archivo ocupan más espacio."),

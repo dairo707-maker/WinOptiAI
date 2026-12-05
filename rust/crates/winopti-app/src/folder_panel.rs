@@ -12,7 +12,9 @@ use std::sync::mpsc;
 
 use egui::{Align2, FontId, Pos2, Rect, Sense, Vec2};
 use winopti_storage::tree_analyzer::FolderNode;
-use winopti_win32::{attrs_is_cloud_only, is_local_disk_path, reveal_in_explorer};
+use winopti_win32::{
+    attrs_is_cloud_only, is_local_disk_path, open_with_default_app, reveal_in_explorer,
+};
 
 use crate::icons::{IconAtlas, IconId, IconTint};
 use crate::preview::FilePreviewState;
@@ -129,6 +131,20 @@ pub fn known_child_sizes(root: &FolderNode, folder: &Path) -> HashMap<PathBuf, u
         .unwrap_or_default()
 }
 
+/// Lo que el panel pide a Almacenamiento desde el clic derecho (o la tecla Supr). Almacenamiento
+/// lo hace con sus mismas funciones: la Cuarentena con Deshacer y los analisis de siempre.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PanelRequest {
+    /// Mover a Cuarentena (archivo o carpeta). Reversible desde la Boveda.
+    Quarantine(PathBuf),
+    /// Buscar duplicados en esta carpeta (pestana Duplicados).
+    FindDuplicates(PathBuf),
+    /// Volver a analizar el mapa con esta carpeta como raiz.
+    MapFolder(PathBuf),
+    /// Buscar residuos y entornos inactivos en esta carpeta (pestana Residuos).
+    FindResidues(PathBuf),
+}
+
 #[derive(Default)]
 pub struct FolderPanelState {
     /// Carpeta que pidio el treemap la ultima vez (si cambia, el panel la sigue).
@@ -143,6 +159,20 @@ pub struct FolderPanelState {
 impl FolderPanelState {
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Quita del listado lo que ya se movio a Cuarentena (sin volver a leer el disco).
+    pub fn forget_moved(&mut self, moved: &[PathBuf]) {
+        if let Some(listing) = self.listing.as_mut() {
+            listing.entries.retain(|e| !moved.contains(&e.path));
+        }
+        if self
+            .selected_file
+            .as_ref()
+            .is_some_and(|p| moved.contains(p))
+        {
+            self.selected_file = None;
+        }
     }
 
     fn open(&mut self, ctx: &egui::Context, root: &FolderNode, folder: PathBuf) {
@@ -172,7 +202,8 @@ impl FolderPanelState {
         root: &FolderNode,
         target: &Path,
         preview: &mut FilePreviewState,
-    ) {
+    ) -> Option<PanelRequest> {
+        let mut request: Option<PanelRequest> = None;
         let ctx = ui.ctx().clone();
         if self.followed.as_deref() != Some(target) {
             self.followed = Some(target.to_path_buf());
@@ -185,9 +216,7 @@ impl FolderPanelState {
                 self.rx = None;
             }
         }
-        let Some(shown) = self.shown.clone() else {
-            return;
-        };
+        let shown = self.shown.clone()?;
 
         let mut go_to: Option<PathBuf> = None;
         ui.horizontal(|ui| {
@@ -281,14 +310,33 @@ impl FolderPanelState {
                                 if resp.double_clicked() && !e.is_dir {
                                     let _ = reveal_in_explorer(&e.path);
                                 }
-                                if resp.secondary_clicked() {
-                                    let _ = reveal_in_explorer(&e.path);
-                                }
+                                resp.context_menu(|m| match entry_menu(m, e, &ctx, preview) {
+                                    Some(MenuPick::Enter) => go_to = Some(e.path.clone()),
+                                    Some(MenuPick::Preview) => {
+                                        self.selected_file = Some(e.path.clone())
+                                    }
+                                    Some(MenuPick::Request(req)) => request = Some(req),
+                                    None => {}
+                                });
                             }
                         });
                 }
             }
             _ => {}
+        }
+        // Supr con el mouse sobre el panel: el archivo elegido va a Cuarentena (como en las listas).
+        if request.is_none()
+            && ui.ui_contains_pointer()
+            && ui.input(|i| i.key_pressed(egui::Key::Delete))
+        {
+            let cloud = self.listing.as_ref().is_some_and(|l| {
+                l.entries
+                    .iter()
+                    .any(|e| Some(&e.path) == self.selected_file.as_ref() && e.cloud_only)
+            });
+            if let (Some(p), false) = (self.selected_file.clone(), cloud) {
+                request = Some(PanelRequest::Quarantine(p));
+            }
         }
         if let Some(dir) = go_to {
             self.open(&ctx, root, dir);
@@ -296,7 +344,80 @@ impl FolderPanelState {
         }
         ui.add_space(6.0);
         preview.ui(ui, pal);
+        request
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum MenuPick {
+    Enter,
+    Preview,
+    Request(PanelRequest),
+}
+
+/// Menu de clic derecho de una fila: solo lo que aplica (regla del menu contextual, v0.6.5).
+/// Lo solo-nube nunca ofrece nada que lo abra, lo lea o lo descargue.
+fn entry_menu(
+    m: &mut egui::Ui,
+    e: &PanelEntry,
+    ctx: &egui::Context,
+    preview: &mut FilePreviewState,
+) -> Option<MenuPick> {
+    let mut pick = None;
+    let item = |m: &mut egui::Ui, label: &str| {
+        let hit = crate::widgets::button(m, label).clicked();
+        if hit {
+            m.close_menu();
+        }
+        hit
+    };
+    if e.is_dir {
+        if item(m, "Ver su contenido") {
+            pick = Some(MenuPick::Enter);
+        }
+    } else if !e.cloud_only {
+        if item(m, "Vista previa") {
+            preview.set_path(ctx, Some(e.path.clone()));
+            pick = Some(MenuPick::Preview);
+        }
+        if item(m, "Abrir con su programa") {
+            let _ = open_with_default_app(&e.path);
+        }
+    }
+    if item(m, "Ver en Explorador") {
+        let _ = reveal_in_explorer(&e.path);
+    }
+    if item(m, "Copiar ruta") {
+        ctx.copy_text(e.path.display().to_string());
+    }
+    if e.is_dir {
+        m.separator();
+        if item(m, "Buscar duplicados aquí") {
+            pick = Some(MenuPick::Request(PanelRequest::FindDuplicates(
+                e.path.clone(),
+            )));
+        }
+        if item(m, "Analizar esta carpeta en el mapa") {
+            pick = Some(MenuPick::Request(PanelRequest::MapFolder(e.path.clone())));
+        }
+        if item(m, "Buscar residuos aquí") {
+            pick = Some(MenuPick::Request(PanelRequest::FindResidues(
+                e.path.clone(),
+            )));
+        }
+    }
+    if !e.cloud_only {
+        m.separator();
+        let lbl = if e.is_dir {
+            "Mover carpeta a Cuarentena"
+        } else {
+            "Mover a Cuarentena"
+        };
+        if item(m, lbl) {
+            pick = Some(MenuPick::Request(PanelRequest::Quarantine(e.path.clone())));
+        }
+    }
+    pick
 }
 
 /// Una fila del panel: icono, nombre, tamano y fecha. Clic: carpeta = entrar, archivo = vista
@@ -389,17 +510,17 @@ fn entry_row(
     );
     let tip = if e.is_dir {
         format!(
-            "{}\nClic: ver su contenido | Clic derecho: Explorador",
+            "{}\nClic: ver su contenido | Clic derecho: más opciones",
             e.path.display()
         )
     } else if e.cloud_only {
         format!(
-            "{}\nSolo en la nube: no se abre ni se descarga. Clic derecho: Explorador",
+            "{}\nSolo en la nube: no se abre ni se descarga. Clic derecho: más opciones",
             e.path.display()
         )
     } else {
         format!(
-            "{}\nClic: vista previa | Doble clic o clic derecho: Explorador",
+            "{}\nClic: vista previa | Doble clic: Explorador | Clic derecho: más opciones",
             e.path.display()
         )
     };

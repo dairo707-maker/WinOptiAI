@@ -595,6 +595,7 @@ impl StorageViewState {
             return;
         }
         let keys: HashSet<String> = moved.iter().map(|p| path_key(p)).collect();
+        self.map_panel.forget_moved(moved);
         if let Some(rep) = self.tree_report.as_mut() {
             let before = rep.heaviest_files.len();
             subtract_moved_from_tree(rep, moved);
@@ -2201,6 +2202,7 @@ impl StorageViewState {
 
         // Cuarentena instantanea: se mueve en segundo plano y luego se quita de las listas.
         let mut quick: Vec<(PathBuf, String)> = Vec::new();
+        let mut panel_req: Option<crate::folder_panel::PanelRequest> = None;
         match self.tree_sub_view {
             TreeSubView::Treemap => {
                 // Panel lateral (1.0.1): contenido de la carpeta elegida, archivo por archivo.
@@ -2209,7 +2211,7 @@ impl StorageViewState {
                     let target = self.treemap_state.selected.clone().unwrap_or_else(|| {
                         self.treemap_state.current_node(&rep.root_node).path.clone()
                     });
-                    self.map_panel.ui(
+                    panel_req = self.map_panel.ui(
                         &mut cols[1],
                         icons,
                         pal,
@@ -2457,6 +2459,32 @@ impl StorageViewState {
             }
         }
         self.tree_report = Some(rep);
+        // Clic derecho del panel lateral del mapa: lo mismo que hacen las otras pestanas.
+        use crate::folder_panel::PanelRequest;
+        match panel_req {
+            Some(PanelRequest::Quarantine(p)) => quick.push((p, "Mapa:Panel".to_string())),
+            Some(PanelRequest::FindDuplicates(p)) => {
+                self.dup_root = p;
+                self.sub_tab = StorageSubTab::Duplicados;
+                if !self.tasks.has("dup-escaneo") && !self.dup_actions_pending() {
+                    self.spawn_scan_dups();
+                }
+            }
+            Some(PanelRequest::MapFolder(p)) => {
+                self.tree_root = p;
+                if !self.tasks.has("mapa-escaneo") {
+                    self.spawn_scan_tree();
+                }
+            }
+            Some(PanelRequest::FindResidues(p)) => {
+                self.orphan_custom_root = Some(p);
+                self.sub_tab = StorageSubTab::Residuos;
+                if !self.tasks.has("res-escaneo") && !self.tasks.has_prefix("res-mover") {
+                    self.spawn_scan_orphans();
+                }
+            }
+            None => {}
+        }
         if !quick.is_empty() {
             self.spawn_quick_quarantine(quick);
         }
