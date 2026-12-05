@@ -1,0 +1,7 @@
+Verificacion (05/12/2026, Claude Code):
+- cargo test -p winopti-app: 56 aprobadas, en dos corridas (la segunda despues de
+  editar el CHANGELOG, que va dentro del exe con include_str!).
+- clippy -p winopti-app --all-targets -D warnings y fmt --all --check sin avisos.
+- Causa: «Buscar ahora» y Acerca de no guardaban last_update_check_ts; solo lo hacia
+  la busqueda automatica (poll_auto_update), asi que «Última consulta» quedaba con la
+  fecha de la ultima busqueda sola.
