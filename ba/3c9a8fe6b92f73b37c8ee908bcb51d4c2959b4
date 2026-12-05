@@ -1,0 +1,7 @@
+Verificacion (05/12/2026, Claude Code):
+- Visto en pantalla con la copia instalada (ebcf6bf): «Sistema listo» centrado a unos
+  70 px de su punto; Configuracion con «1,8 GB» y «449,1 GB libres» mientras la
+  tarjeta SRE y el aviso de la Guardia decian «1.8 GB» y «1.07 GB».
+- cargo test -p winopti-app: 57 aprobadas. clippy -p winopti-app --all-targets
+  -D warnings y fmt --all --check sin avisos. Suite completa del workspace justo
+  antes (ebcf6bf): 157 aprobadas, 0 fallidas, 2 ignoradas (usan Internet).
