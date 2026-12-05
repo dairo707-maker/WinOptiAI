@@ -337,23 +337,22 @@ pub fn check_for_updates(current_version: &str) -> (bool, Option<ReleaseInfo>, S
     }
 }
 
-pub fn download_and_launch_update<F>(info: &ReleaseInfo, mut progress_cb: F) -> (bool, String)
+/// Pasos 1 a 3 del actualizador: lee la huella publicada, descarga el instalador a `dir` y lo
+/// verifica. Devuelve la ruta del instalador ya verificado; si la huella no coincide, lo borra.
+/// No abre nada (eso lo hace [`download_and_launch_update`]).
+pub fn download_verified_setup<F>(
+    info: &ReleaseInfo,
+    dir: &Path,
+    mut progress_cb: F,
+) -> Result<PathBuf, String>
 where
     F: FnMut(u8, &str),
 {
     let Some(ref setup_url) = info.setup_url else {
-        return (
-            false,
-            "El release no contiene WinOptiAI-Setup.exe adjunto.".to_string(),
-        );
+        return Err("El release no contiene WinOptiAI-Setup.exe adjunto.".to_string());
     };
-
-    let dl_dir = std::env::temp_dir().join("WinOptiAI-Update");
-    if let Err(e) = fs::create_dir_all(&dl_dir) {
-        return (false, format!("No se pudo crear carpeta temporal: {e}"));
-    }
-    let setup_path = dl_dir.join(SETUP_ASSET_NAME);
-    let log_path = dl_dir.join("install.log");
+    fs::create_dir_all(dir).map_err(|e| format!("No se pudo crear carpeta temporal: {e}"))?;
+    let setup_path = dir.join(SETUP_ASSET_NAME);
 
     // 1) Huella esperada ANTES de descargar: sin huella publicada no se instala nada.
     progress_cb(5, "Leyendo la huella SHA-256 publicada del instalador...");
@@ -361,48 +360,54 @@ where
         Some(ref sums_url) => match get_text(sums_url, None, 15_000, 256 * 1024) {
             Ok(txt) => parse_expected_sha256(&txt, SETUP_ASSET_NAME),
             Err(e) => {
-                return (
-                    false,
-                    format!("No se pudo leer SHA256SUMS.txt para verificar el instalador: {e}"),
-                );
+                return Err(format!(
+                    "No se pudo leer SHA256SUMS.txt para verificar el instalador: {e}"
+                ));
             }
         },
         None => None,
     };
-    let expected = match resolve_expected_sha256(from_sums, info.setup_sha256.clone()) {
-        Ok(hex) => hex,
-        Err(msg) => return (false, msg),
-    };
+    let expected = resolve_expected_sha256(from_sums, info.setup_sha256.clone())?;
 
     // 2) Descarga dentro del proceso (WinHTTP, TLS de Windows).
     progress_cb(10, "Descargando el instalador oficial desde GitHub...");
-    if let Err(err) = download_file(setup_url, &setup_path, |pct| {
+    download_file(setup_url, &setup_path, |pct| {
         let scaled = 10 + (pct as u32 * 75 / 100) as u8;
         progress_cb(
             scaled,
             &format!("Descargando el instalador oficial... {pct} %"),
         );
-    }) {
-        return (false, format!("Error descargando actualización: {err}"));
-    }
+    })
+    .map_err(|err| format!("Error descargando actualización: {err}"))?;
 
     // 3) Verificacion obligatoria.
     progress_cb(88, "Verificando integridad SHA-256 del instalador...");
     match verify_file_sha256(&setup_path, &expected) {
-        Ok(true) => {}
+        Ok(true) => Ok(setup_path),
         Ok(false) => {
             let _ = fs::remove_file(&setup_path);
-            return (
-                false,
+            Err(
                 "Error de integridad SHA-256: el instalador descargado no coincide con el publicado. Se borró y no se instaló."
                     .to_string(),
-            );
+            )
         }
         Err(e) => {
             let _ = fs::remove_file(&setup_path);
-            return (false, e);
+            Err(e)
         }
     }
+}
+
+pub fn download_and_launch_update<F>(info: &ReleaseInfo, mut progress_cb: F) -> (bool, String)
+where
+    F: FnMut(u8, &str),
+{
+    let dl_dir = std::env::temp_dir().join("WinOptiAI-Update");
+    let setup_path = match download_verified_setup(info, &dl_dir, &mut progress_cb) {
+        Ok(path) => path,
+        Err(msg) => return (false, msg),
+    };
+    let log_path = dl_dir.join("install.log");
 
     progress_cb(
         95,
