@@ -1,0 +1,8 @@
+Verificacion (05/12/2026, Claude Code):
+- Prueba nueva vault_retention_purges_only_old_junk_and_runs_at_startup:
+  Basura de 45 dias se borra; Basura de 18 dias y Duplicados de 45 dias se
+  conservan; main.rs llama a spawn_vault_retention.
+- cargo test --workspace --offline --no-fail-fast: 158 aprobadas, 0 fallidas,
+  2 ignoradas (usan Internet). clippy -D warnings y fmt --check sin avisos.
+- En este equipo los 4 lotes Basura tienen 18 dias: la 1.0.1 no borrara nada
+  hasta el 17/12/2026.
