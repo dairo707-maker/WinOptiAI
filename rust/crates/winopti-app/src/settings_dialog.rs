@@ -679,9 +679,10 @@ fn slider_commit(resp: &egui::Response, v: f64, edit: &mut Option<f64>) -> Optio
     }
 }
 
-/// "1,8 GB" con coma decimal.
+/// "1.8 GB", con punto decimal como el resto de la app (tarjetas, graficas y avisos): en la
+/// misma pantalla la tarjeta decia «Umbral < 1.8 GB» y Configuracion «1,8 GB».
 pub fn gb_text(gb: f64, decimals: usize) -> String {
-    format!("{gb:.decimals$} GB").replace('.', ",")
+    format!("{gb:.decimals$} GB")
 }
 
 /// Lee "1,8", "1.8 GB" o "2 gb" (lo que se escribe en el deslizador).
@@ -739,10 +740,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbers_read_in_spanish_and_parse_back() {
-        assert_eq!(gb_text(1.8, 1), "1,8 GB");
-        assert_eq!(gb_text(45.25, 1), "45,2 GB");
+    fn numbers_read_like_the_rest_of_the_app_and_parse_back() {
+        assert_eq!(gb_text(1.8, 1), "1.8 GB");
+        assert_eq!(gb_text(45.25, 1), "45.2 GB");
         assert_eq!(gb_text(2.0, 0), "2 GB");
+        // Lo que se escribe a mano vale con coma o con punto.
         assert_eq!(parse_gb("1,8 GB"), Some(1.8));
         assert_eq!(parse_gb(" 2.5 gb "), Some(2.5));
         assert_eq!(parse_gb("sin alerta"), Some(0.0));

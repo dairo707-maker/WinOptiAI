@@ -1543,14 +1543,21 @@ impl eframe::App for WinOptiRustApp {
                             TagTone::Ok
                         };
                         draw_semaphore_dot(ui, dot_tone, &pal);
-                        ui.add_sized(
-                            [(inner_w - 18.0).max(90.0), 16.0],
-                            egui::Label::new(
-                                egui::RichText::new(st_line)
-                                    .size(11.0)
-                                    .color(pal.text_secondary),
-                            )
-                            .truncate(),
+                        // Texto pegado al punto: add_sized centraba un texto corto («Sistema
+                        // listo») en todo el ancho y lo dejaba lejos del punto.
+                        ui.allocate_ui_with_layout(
+                            Vec2::new((inner_w - 18.0).max(90.0), 16.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(st_line)
+                                            .size(11.0)
+                                            .color(pal.text_secondary),
+                                    )
+                                    .truncate(),
+                                );
+                            },
                         );
                     });
 
