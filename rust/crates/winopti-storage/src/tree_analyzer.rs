@@ -330,9 +330,28 @@ fn norm_key(p: &Path) -> String {
     p.to_string_lossy().to_ascii_lowercase()
 }
 
+/// Ruta con la carpeta en forma canonica (sin `\\?\`), igual que las del informe.
+fn canonical_moved_path(p: &Path) -> PathBuf {
+    let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else {
+        return p.to_path_buf();
+    };
+    match fs::canonicalize(parent) {
+        Ok(dir) => {
+            let s = dir.to_string_lossy();
+            PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s)).join(name)
+        }
+        Err(_) => p.to_path_buf(),
+    }
+}
+
 /// Descuenta en memoria archivos movidos a Cuarentena para actualizar Arbol y Treemap sin reanalizar.
 pub fn subtract_moved_from_tree(report: &mut StorageHierarchyReport, moved: &[PathBuf]) {
-    let moved_set: HashSet<String> = moved.iter().map(|p| norm_key(p)).collect();
+    // El informe guarda rutas canonicas (nombres largos); lo movido puede llegar con nombres
+    // cortos 8.3 (p. ej. RUNNER~1). El archivo ya no existe, pero su carpeta si: se resuelve esa.
+    let moved_set: HashSet<String> = moved
+        .iter()
+        .flat_map(|p| [norm_key(p), norm_key(&canonical_moved_path(p))])
+        .collect();
     if moved_set.is_empty() {
         return;
     }
