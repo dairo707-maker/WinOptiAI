@@ -205,21 +205,27 @@ pub fn apply_trodai_style(ctx: &Context, p: &TrodaiPalette) {
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text_secondary);
     v.widgets.noninteractive.rounding = Rounding::ZERO;
 
-    v.widgets.inactive.bg_fill = p.bg_glass_elevated;
+    // egui pinta con `bg_fill` el recuadro de las casillas, el circulo de las opciones y el riel y
+    // la perilla de los deslizadores; los botones usan `weak_bg_fill`. Como todo va sin borde, ese
+    // relleno debe distinguirse de cualquier fondo: con el color del dialogo, una casilla
+    // desmarcada no se veia en la ventana Configuracion (05/12/2026). Al pasar el mouse o pulsar
+    // se oscurece (claro) o se aclara (oscuro). Lo cuida
+    // `tests::checkboxes_radios_and_sliders_stand_out_from_every_background`.
+    v.widgets.inactive.bg_fill = p.border_strong;
     v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::TRANSPARENT);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.inactive.rounding = Rounding::ZERO;
 
     // Botones flotantes sin borde (decision del propietario, v1.0.0): en reposo transparentes y al
-    // pasar el mouse o pulsar solo se ilumina el fondo. Las casillas conservan su fondo propio.
-    v.widgets.hovered.bg_fill = p.bg_hover;
+    // pasar el mouse o pulsar solo se ilumina el fondo.
+    v.widgets.hovered.bg_fill = p.border_selected;
     v.widgets.hovered.weak_bg_fill = p.bg_hover;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::TRANSPARENT);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.hovered.rounding = Rounding::ZERO;
 
-    v.widgets.active.bg_fill = p.bg_active;
+    v.widgets.active.bg_fill = p.border_selected;
     v.widgets.active.weak_bg_fill = p.bg_active;
     v.widgets.active.bg_stroke = Stroke::new(1.0_f32, Color32::TRANSPARENT);
     v.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
@@ -361,5 +367,62 @@ mod tests {
             });
         });
         assert!(widths.0 > 0.0 && widths.1 > 0.0, "{widths:?}");
+    }
+
+    /// Contraste WCAG entre dos colores (1 = iguales, 21 = negro sobre blanco).
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        fn luminance(c: Color32) -> f32 {
+            let ch = |v: u8| {
+                let s = v as f32 / 255.0;
+                if s <= 0.039_28 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+        }
+        let (la, lb) = (luminance(a), luminance(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    /// Todo va sin borde, asi que el recuadro de una casilla, el circulo de una opcion y el riel
+    /// de un deslizador se ven solo por su relleno (`bg_fill`). Con el color del dialogo, una
+    /// casilla desmarcada no se veia en la ventana Configuracion. Los botones siguen sin borde y
+    /// transparentes en reposo (`weak_bg_fill`).
+    #[test]
+    fn checkboxes_radios_and_sliders_stand_out_from_every_background() {
+        for p in [dark_palette(), light_palette()] {
+            let theme = if p.is_dark { "oscuro" } else { "claro" };
+            let ctx = Context::default();
+            apply_trodai_style(&ctx, &p);
+            let w = ctx.style().visuals.widgets.clone();
+            let backgrounds = [
+                ("ventana", p.bg_window),
+                ("barra lateral", p.bg_sidebar),
+                ("panel", p.bg_glass),
+                ("dialogo", p.bg_glass_elevated),
+                ("tabla", p.bg_table),
+            ];
+            for (where_, bg) in backgrounds {
+                for (state, fill) in [
+                    ("en reposo", w.inactive.bg_fill),
+                    ("con el mouse encima", w.hovered.bg_fill),
+                ] {
+                    let c = contrast(fill, bg);
+                    assert!(
+                        c >= 1.4,
+                        "tema {theme}: casilla {state} sobre {where_} con contraste {c:.2}"
+                    );
+                }
+            }
+            // La marca y el punto (fg_stroke) se leen sobre el recuadro.
+            assert!(contrast(w.inactive.fg_stroke.color, w.inactive.bg_fill) >= 3.0);
+            assert!(contrast(w.hovered.fg_stroke.color, w.hovered.bg_fill) >= 3.0);
+            // Los botones siguen flotando: sin fondo ni borde en reposo.
+            assert_eq!(w.inactive.weak_bg_fill, Color32::TRANSPARENT, "{theme}");
+            assert_eq!(w.inactive.bg_stroke.color, Color32::TRANSPARENT, "{theme}");
+            assert_eq!(w.hovered.bg_stroke.color, Color32::TRANSPARENT, "{theme}");
+        }
     }
 }
