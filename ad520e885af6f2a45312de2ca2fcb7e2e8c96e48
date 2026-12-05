@@ -1,0 +1,11 @@
+Verificacion (04/12/2026, Claude Code):
+- cargo test --workspace --offline -j 2 --no-fail-fast: todas las suites en verde
+  (incluye a_percent_that_stays_still_marks_the_task_as_still_working y
+  stalled_bar_keeps_its_fill_and_moves_only_over_what_is_left).
+- cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings: sin avisos.
+- cargo fmt --all aplicado.
+- Origen: en la app instalada (build con 3d63750), Analizar Temporales quedo en
+  "18 % | Almacenamiento | 17 s" mientras la etapa decia "Indexando Temporales de
+  usuario (84284 elegibles)..." (junk_scanner informa 18 % durante todo el recorrido;
+  el total no se conoce antes de recorrer, asi que no hay porcentaje real mejor).
+- Pendiente: verlo en pantalla con el release reinstalado.
