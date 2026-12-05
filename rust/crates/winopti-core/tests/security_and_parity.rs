@@ -112,6 +112,58 @@ fn safety_guard_whitelists_and_quarantine_roundtrip() {
     assert!(vault.list_items().is_empty());
 }
 
+/// Retencion de la v0.6.10 que la 1.0.1 recupera: al abrir se borran solo los lotes `Basura:*`
+/// con mas de 30 dias; lo reciente y lo que no es Basura se conserva.
+#[test]
+fn vault_retention_purges_only_old_junk_and_runs_at_startup() {
+    let dir = tempdir().unwrap();
+    let vault = QuarantineVault::new(Some(dir.path())).unwrap();
+    let mut ids = Vec::new();
+    for (name, cat) in [
+        ("viejo.tmp", "Basura:Sistema"),
+        ("reciente.tmp", "Basura:Sistema"),
+        ("foto.jpg", "Duplicados"),
+    ] {
+        let p = dir.path().join(name);
+        fs::write(&p, b"contenido de prueba").unwrap();
+        let (ok, _, rec) = vault.quarantine_path(&p, cat, false, true);
+        assert!(ok, "{name}");
+        ids.push(rec.unwrap());
+    }
+    // Fechas: viejo y foto con 45 dias; reciente con 18 dias.
+    let old = (chrono::Local::now() - chrono::Duration::days(45)).to_rfc3339();
+    let recent = (chrono::Local::now() - chrono::Duration::days(18)).to_rfc3339();
+    let raw = fs::read_to_string(&vault.manifest_path).unwrap();
+    let mut items: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap();
+    for it in &mut items {
+        let date = if it["original_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("reciente.tmp")
+        {
+            &recent
+        } else {
+            &old
+        };
+        it["quarantined_at"] = serde_json::Value::String(date.clone());
+    }
+    fs::write(&vault.manifest_path, serde_json::to_string(&items).unwrap()).unwrap();
+
+    let (purged, freed) = vault.purge_expired_items(30, true);
+    assert_eq!(purged, 1);
+    assert!(freed > 0);
+    assert!(!Path::new(&ids[0].vault_path).exists());
+    assert!(Path::new(&ids[1].vault_path).exists());
+    assert!(Path::new(&ids[2].vault_path).exists());
+    let left: Vec<String> = vault.list_items().into_iter().map(|r| r.category).collect();
+    assert_eq!(left.len(), 2);
+    assert!(left.contains(&"Duplicados".to_string()));
+
+    // La app la lanza sola al abrir (no solo con el boton de la Boveda).
+    let main_rs = include_str!("../../winopti-app/src/main.rs");
+    assert!(main_rs.contains("self.storage.spawn_vault_retention()"));
+}
+
 #[test]
 fn backup_pruning_keeps_last_20() {
     let dir = tempdir().unwrap();

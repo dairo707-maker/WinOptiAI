@@ -77,6 +77,8 @@ enum TreeSubView {
 
 /// Todo lo que escribe en la Boveda (mover, restaurar, borrar) va en esta fila, uno a la vez.
 const VAULT_LANE: Option<&str> = Some("boveda");
+/// Dias que un lote `Basura:*` pasa en la Boveda antes de la purga automatica (igual que v0.6.10).
+pub const VAULT_RETENTION_DAYS: i64 = 30;
 
 #[derive(Debug, Clone)]
 enum ConfirmAction {
@@ -1592,6 +1594,38 @@ impl StorageViewState {
         );
     }
 
+    /// Retencion automatica al abrir (como la v0.6.10): borra solo los lotes `Basura:*` con mas
+    /// de 30 dias en la Boveda. Sin ruido: si no hay nada que purgar no avisa; si purga, lo anota
+    /// en el historial y lo dice en la barra de estado de Almacenamiento.
+    pub fn spawn_vault_retention(&mut self) {
+        self.start_task(
+            "boveda-retencion",
+            "Retención de la Bóveda (Basura de más de 30 días)",
+            VAULT_LANE,
+            false,
+            |_ctrl, tx| {
+                let Ok(vault) = QuarantineVault::new(None) else {
+                    return;
+                };
+                let (purged, freed) = vault.purge_expired_items(VAULT_RETENTION_DAYS, true);
+                if purged == 0 {
+                    return;
+                }
+                log_audit_action(
+                    "sre_auto",
+                    "Auto-expiración Cuarentena (30d)",
+                    &format!("Purgados {purged} lotes de Basura con más de 30 días"),
+                    freed,
+                );
+                let msg = format!(
+                    "Limpieza automática de la Bóveda: {purged} lotes de Basura con más de 30 días eliminados ({}).",
+                    format_bytes(freed)
+                );
+                let _ = tx.send(StorageBgMsg::VaultChanged { msg });
+            },
+        );
+    }
+
     fn spawn_vault_purge(&mut self) {
         self.start_task(
             "boveda-purgar",
@@ -1601,7 +1635,7 @@ impl StorageViewState {
             |_ctrl, tx| {
                 let msg = match QuarantineVault::new(None) {
                     Ok(vault) => {
-                        let (purged, freed) = vault.purge_expired_items(30, true);
+                        let (purged, freed) = vault.purge_expired_items(VAULT_RETENTION_DAYS, true);
                         format!(
                             "Purga >30d: {purged} lotes antiguos eliminados ({}).",
                             format_bytes(freed)

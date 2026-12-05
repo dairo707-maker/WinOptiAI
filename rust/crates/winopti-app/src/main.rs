@@ -176,6 +176,8 @@ type WatchResult = (SREPolicyConfig, Option<(String, String)>);
 
 /// Minimo entre avisos del alivio automatico de RAM (la accion se registra igual en auditoria).
 const RELIEF_NOTICE_EVERY_SECS: u64 = 3600;
+/// Segundos tras abrir antes de la retencion automatica de la Boveda (Basura de mas de 30 dias).
+const VAULT_RETENTION_DELAY_SECS: u64 = 10;
 /// Nombre del mutex de instancia unica (debe coincidir con `AppMutexName` del [Code] de
 /// installer_rust.iss: el instalador espera a que la app lo suelte antes de copiar archivos).
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\TRODAI_WinOptiAI_Rust_Instance";
@@ -234,6 +236,8 @@ struct WinOptiRustApp {
     last_db_reload: Instant,
     motion_guard: MotionPerformanceGuard,
     anim_start: Instant,
+    /// Retencion de la Boveda (Basura de mas de 30 dias) aun por lanzar en esta sesion.
+    vault_retention_pending: bool,
     nav_pill: SidebarPillState,
     view_transition: ViewTransitionState,
     undo_toast: UndoToastState,
@@ -420,6 +424,7 @@ impl WinOptiRustApp {
             last_db_reload: Instant::now() - Duration::from_secs(60),
             motion_guard: MotionPerformanceGuard::default(),
             anim_start: Instant::now(),
+            vault_retention_pending: true,
             nav_pill: SidebarPillState::default(),
             view_transition: ViewTransitionState::default(),
             undo_toast: UndoToastState::default(),
@@ -1161,6 +1166,14 @@ impl eframe::App for WinOptiRustApp {
         // Anchos de columna cambiados (arrastre o doble clic): se guardan en la configuracion.
         if let Some(widths) = table::take_changed_column_widths() {
             self.save_column_widths(widths);
+        }
+        // Como la v0.6.10: al abrir se purgan solos los lotes de Basura con mas de 30 dias en la
+        // Boveda. Unos segundos despues del arranque, para no competir con los primeros escaneos.
+        if self.vault_retention_pending
+            && self.anim_start.elapsed() >= Duration::from_secs(VAULT_RETENTION_DELAY_SECS)
+        {
+            self.vault_retention_pending = false;
+            self.storage.spawn_vault_retention();
         }
         self.storage.poll_bg();
         if let Some((msg, ids)) = self.storage.take_pending_toast() {

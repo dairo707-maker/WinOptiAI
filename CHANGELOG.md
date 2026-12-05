@@ -2,6 +2,13 @@
 
 Todos los cambios notables de **WinOptiAI** se documentan en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [1.0.1] - 2026-12-05
+
+Recupera una limpieza automática de la versión 0.6 que faltaba en la 1.0.0. Tu configuración, el historial y la Bóveda se conservan.
+
+### Corregido
+- **La Bóveda vuelve a limpiarse sola, como en la versión 0.6:** unos segundos después de abrir la app se borran los lotes de Basura (temporales y cachés) que llevan más de 30 días en Cuarentena. Lo demás, como duplicados, residuos o archivos que moviste a mano, se queda hasta que lo restaures o lo borres tú. Si borra algo, lo anota en el historial del Resumen y lo dice en Almacenamiento; si no hay nada viejo, no avisa.
+
 ## [1.0.0] - 2026-12-05
 
 WinOptiAI pasa a ser una aplicación nativa escrita en Rust: un solo ejecutable, sin Python ni archivos que se desempacan en la carpeta temporal en cada arranque. Conserva la configuración, el historial, los avisos y la Bóveda de Cuarentena de la versión 0.6.10, y mantiene todas sus reglas de seguridad.
