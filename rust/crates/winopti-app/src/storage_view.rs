@@ -2207,18 +2207,21 @@ impl StorageViewState {
             TreeSubView::Treemap => {
                 // Panel lateral (1.0.1): contenido de la carpeta elegida, archivo por archivo.
                 crate::widgets::resizable_columns(ui, pal, "storage.mapa", |cols| {
-                    self.treemap_state.draw(&mut cols[0], &rep.root_node, pal);
+                    let map_req = self.treemap_state.draw(&mut cols[0], &rep.root_node, pal);
                     let target = self.treemap_state.selected.clone().unwrap_or_else(|| {
                         self.treemap_state.current_node(&rep.root_node).path.clone()
                     });
-                    panel_req = self.map_panel.ui(
-                        &mut cols[1],
-                        icons,
-                        pal,
-                        &rep.root_node,
-                        &target,
-                        &mut self.preview,
-                    );
+                    panel_req = self
+                        .map_panel
+                        .ui(
+                            &mut cols[1],
+                            icons,
+                            pal,
+                            &rep.root_node,
+                            &target,
+                            &mut self.preview,
+                        )
+                        .or(map_req);
                 });
             }
             TreeSubView::Formatos => {

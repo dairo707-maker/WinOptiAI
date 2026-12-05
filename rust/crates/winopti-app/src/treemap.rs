@@ -1,11 +1,13 @@
 //! Mapa jerarquico (Treemap) interactivo TRODAI con algoritmo squarified (Bruls et al.).
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use winopti_storage::tree_analyzer::FolderNode;
 use winopti_win32::reveal_in_explorer;
 
+use crate::folder_panel::PanelRequest;
 use crate::help::WithHelp;
 use crate::theme::TrodaiPalette;
 
@@ -78,7 +80,6 @@ struct TileEntry {
     path: PathBuf,
     size: u64,
     category: String,
-    is_folder: bool,
     node_idx: Option<usize>,
 }
 
@@ -167,14 +168,29 @@ pub fn squarify(sizes: &[f64], rect: Rect) -> Vec<Rect> {
 #[derive(Default)]
 pub struct TreemapState {
     pub breadcrumbs: Vec<usize>,
-    /// Carpeta del bloque elegido (clic): el panel lateral muestra su contenido.
+    /// Carpeta del bloque elegido (clic en una carpeta sin subcarpetas): el panel lateral
+    /// muestra su contenido.
     pub selected: Option<PathBuf>,
+    /// Bloque sobre el que se abrio el menu de clic derecho.
+    menu_target: Option<MenuTarget>,
+    /// Momento del ultimo clic que entro a una carpeta: evita que un doble clic baje dos niveles.
+    last_enter: Option<Instant>,
+}
+
+#[derive(Clone)]
+struct MenuTarget {
+    path: PathBuf,
+    /// Hijo del nodo actual al que se puede entrar (tiene subcarpetas).
+    enter_idx: Option<usize>,
+    /// Bloque "Archivos sueltos": su ruta es la carpeta actual, solo admite ver y copiar.
+    loose: bool,
 }
 
 impl TreemapState {
     pub fn reset(&mut self) {
         self.breadcrumbs.clear();
         self.selected = None;
+        self.menu_target = None;
     }
 
     pub fn current_node<'a>(&self, root: &'a FolderNode) -> &'a FolderNode {
@@ -203,7 +219,14 @@ impl TreemapState {
         nodes
     }
 
-    pub fn draw(&mut self, ui: &mut egui::Ui, root: &FolderNode, pal: &TrodaiPalette) {
+    /// Dibuja el mapa. Clic en carpeta = bajar un nivel; clic derecho = menu de acciones, que
+    /// devuelve lo que Almacenamiento debe hacer (mismas acciones del panel lateral).
+    pub fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        root: &FolderNode,
+        pal: &TrodaiPalette,
+    ) -> Option<PanelRequest> {
         // Barra de navegacion / breadcrumbs
         let stack = self.stack_nodes(root);
         let mut jump_to: Option<usize> = None;
@@ -216,6 +239,7 @@ impl TreemapState {
             {
                 self.breadcrumbs.pop();
                 self.selected = None;
+                self.menu_target = None;
             }
             for (depth, node) in stack.iter().enumerate() {
                 if depth > 0 {
@@ -244,6 +268,7 @@ impl TreemapState {
         if let Some(d) = jump_to {
             self.breadcrumbs.truncate(d);
             self.selected = None;
+            self.menu_target = None;
         }
 
         // Leyenda compacta
@@ -267,7 +292,7 @@ impl TreemapState {
         let cur = self.current_node(root);
         let avail = ui.available_size();
         let map_h = avail.y.max(260.0);
-        let (canvas, response) =
+        let (canvas, mut response) =
             ui.allocate_exact_size(Vec2::new(avail.x.max(240.0), map_h), Sense::click());
         let painter = ui.painter_at(canvas);
         let bg = if pal.is_dark {
@@ -290,7 +315,6 @@ impl TreemapState {
                 path: c.path.clone(),
                 size: c.size_bytes,
                 category: c.dominant_category.clone(),
-                is_folder: !c.children.is_empty(),
                 node_idx: Some(i),
             })
             .collect();
@@ -300,7 +324,6 @@ impl TreemapState {
                 path: cur.path.clone(),
                 size: loose_bytes,
                 category: cur.dominant_category.clone(),
-                is_folder: false,
                 node_idx: None,
             });
         }
@@ -312,7 +335,7 @@ impl TreemapState {
                 FontId::proportional(12.0),
                 pal.text_muted,
             );
-            return;
+            return None;
         }
 
         let sizes: Vec<f64> = entries.iter().map(|e| e.size as f64).collect();
@@ -368,37 +391,46 @@ impl TreemapState {
             }
         }
 
+        // Decision del propietario (1.0.1, revisada): clic en una carpeta baja de nivel (si no
+        // tiene subcarpetas, el panel lateral muestra sus archivos); el Explorador y las demas
+        // acciones van solo en el menu de clic derecho.
+        let mut request: Option<PanelRequest> = None;
+        let mut enter_child: Option<usize> = None;
         if let Some((idx, _)) = hovered_info {
             let entry = &entries[idx];
-            // Decision del propietario (1.0.1): clic elige (el panel lateral muestra el
-            // contenido), doble clic entra y clic derecho abre el Explorador.
-            if response.double_clicked() {
-                match entry.node_idx {
-                    Some(child_i)
-                        if cur
-                            .children
-                            .get(child_i)
-                            .is_some_and(|c| !c.children.is_empty()) =>
-                    {
-                        self.breadcrumbs.push(child_i);
-                        self.selected = None;
-                    }
-                    _ => {
-                        let _ = reveal_in_explorer(&entry.path);
-                    }
+            let enter_idx = entry
+                .node_idx
+                .filter(|&i| cur.children.get(i).is_some_and(|c| !c.children.is_empty()));
+            let recently_entered = self
+                .last_enter
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(450));
+            if response.clicked() && !recently_entered {
+                if let Some(i) = enter_idx {
+                    enter_child = Some(i);
+                } else if entry.node_idx.is_some() {
+                    self.selected = Some(entry.path.clone());
+                } else {
+                    // "Archivos sueltos": el panel vuelve a la carpeta actual.
+                    self.selected = None;
                 }
-            } else if response.clicked() {
-                self.selected = Some(entry.path.clone());
-            } else if response.secondary_clicked() {
-                let _ = reveal_in_explorer(&entry.path);
             }
-            let action_hint = if entry.is_folder {
-                "Clic: ver su contenido al lado | Doble clic: entrar | Clic derecho: Explorador"
+            if response.secondary_clicked() {
+                self.menu_target = Some(MenuTarget {
+                    path: entry.path.clone(),
+                    enter_idx,
+                    loose: entry.node_idx.is_none(),
+                });
+            }
+            let action_hint = if enter_idx.is_some() {
+                "Clic: entrar | Clic derecho: más opciones"
             } else {
-                "Clic: ver su contenido al lado | Doble clic o clic derecho: Explorador"
+                "Clic: ver sus archivos al lado | Clic derecho: más opciones"
             };
-            response.on_hover_text(format!(
-                "{}\n{} | {}\n{}\n{}",
+            response = response.on_hover_text(format!(
+                "{}
+{} | {}
+{}
+{}",
                 entry.name,
                 format_bytes(entry.size),
                 entry.category,
@@ -406,6 +438,55 @@ impl TreemapState {
                 action_hint
             ));
         }
+        if let Some(target) = self.menu_target.clone() {
+            let ctx = ui.ctx().clone();
+            response.context_menu(|m| {
+                let item = |m: &mut egui::Ui, label: &str| {
+                    let hit = crate::widgets::button(m, label).clicked();
+                    if hit {
+                        m.close_menu();
+                    }
+                    hit
+                };
+                if let Some(i) = target.enter_idx {
+                    if item(m, "Entrar") {
+                        enter_child = Some(i);
+                    }
+                }
+                if !target.loose && item(m, "Ver sus archivos al lado") {
+                    self.selected = Some(target.path.clone());
+                }
+                if item(m, "Ver en Explorador") {
+                    let _ = reveal_in_explorer(&target.path);
+                }
+                if item(m, "Copiar ruta") {
+                    ctx.copy_text(target.path.display().to_string());
+                }
+                if !target.loose {
+                    m.separator();
+                    if item(m, "Buscar duplicados aquí") {
+                        request = Some(PanelRequest::FindDuplicates(target.path.clone()));
+                    }
+                    if item(m, "Analizar esta carpeta en el mapa") {
+                        request = Some(PanelRequest::MapFolder(target.path.clone()));
+                    }
+                    if item(m, "Buscar residuos aquí") {
+                        request = Some(PanelRequest::FindResidues(target.path.clone()));
+                    }
+                    m.separator();
+                    if item(m, "Mover carpeta a Cuarentena") {
+                        request = Some(PanelRequest::Quarantine(target.path.clone()));
+                    }
+                }
+            });
+        }
+        if let Some(i) = enter_child {
+            self.breadcrumbs.push(i);
+            self.selected = None;
+            self.menu_target = None;
+            self.last_enter = Some(Instant::now());
+        }
+        request
     }
 }
 

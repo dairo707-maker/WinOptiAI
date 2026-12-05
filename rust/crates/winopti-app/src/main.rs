@@ -1288,7 +1288,9 @@ impl eframe::App for WinOptiRustApp {
         }
 
         let heavy_task = self.current_task_summary().is_some();
-        let animate = self.motion_guard.should_animate(heavy_task);
+        // Las animaciones siguen con tareas en marcha (antes se apagaban con cualquier tarea,
+        // incluida la revision de actualizaciones al abrir); solo bajan a ~15 cuadros/s.
+        let animate = self.motion_guard.should_animate(false);
         let phase = if animate {
             self.anim_start.elapsed().as_secs_f32() * 0.75
         } else {
@@ -1298,7 +1300,7 @@ impl eframe::App for WinOptiRustApp {
             // Estacionada en la bandeja: 1 cuadro por segundo con el widget y 1 cada 2 s sin el.
             ctx.request_repaint_after(Duration::from_secs(if self.hud_visible { 1 } else { 2 }));
         } else if animate {
-            ctx.request_repaint_after(Duration::from_millis(33));
+            ctx.request_repaint_after(Duration::from_millis(if heavy_task { 66 } else { 33 }));
         } else if heavy_task || self.about_updater.is_busy() {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else {

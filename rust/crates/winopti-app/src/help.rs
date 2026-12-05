@@ -126,6 +126,8 @@ const EXACT: &[(&str, &str)] = &[
     ("copiar nombre del driver", COPY_DRIVER),
     // Almacenamiento
     ("ver su contenido", "Muestra en el panel lo que hay dentro de esta carpeta."),
+    ("entrar", "Baja un nivel en el mapa y muestra las subcarpetas de esta carpeta."),
+    ("ver sus archivos al lado", "Muestra en el panel derecho los archivos de esta carpeta."),
     ("abrir con su programa", "Abre el archivo con el programa que Windows tiene para ese tipo de archivo."),
     ("buscar duplicados aqui", "Va a Duplicados y busca copias idénticas solo dentro de esta carpeta. Solo analiza: no mueve nada."),
     ("analizar esta carpeta en el mapa", "Vuelve a armar el Mapa de Disco con esta carpeta como punto de partida. Solo analiza: no mueve nada."),
