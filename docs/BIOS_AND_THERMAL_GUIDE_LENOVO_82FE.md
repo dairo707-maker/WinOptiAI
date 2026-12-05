@@ -12,9 +12,9 @@ Windows 11 con **Secure Boot** y proteccion de integridad del kernel bloquea la 
 ## 2. Checklist Recomendado en UEFI (`FKCN51WW`)
 
 Al reiniciar hacia el menu UEFI:
-- `Configuration -> System Performance Mode`: seleccionar **`Intelligent Cooling`** para sesiones de IA agentica online (evita ráfagas agresivas del ventilador y reduce picos termicos) o **`Extreme Performance`** solo si va a correr inferencia local corta conectado a corriente.
-- `Configuration -> Intel Virtualization Technology (VT-x / VT-d)`: **`Enabled`** (necesario para contenedores, WSL2 y entornos aislados).
-- `Configuration -> Flip to Boot` / `Always On USB`: segun preferencia; desactivar `Always On USB` en mochila reduce descarga parasita.
+- En `Configuration`, opción `System Performance Mode`: seleccionar **`Intelligent Cooling`** para sesiones de IA agentica online (evita ráfagas agresivas del ventilador y reduce picos termicos) o **`Extreme Performance`** solo si va a correr inferencia local corta conectado a corriente.
+- En `Configuration`, opción `Intel Virtualization Technology (VT-x / VT-d)`: **`Enabled`** (necesario para contenedores, WSL2 y entornos aislados).
+- En `Configuration`, opciones `Flip to Boot` y `Always On USB`: segun preferencia; desactivar `Always On USB` en mochila reduce descarga parasita.
 - En Windows (Lenovo Vantage o UEFI): activar **Modo Conservacion de Bateria** si trabaja conectado permanentemente (limita carga entre 60% y 80% y disminuye temperatura del chasis).
 
 ## 3. Actualizacion de Controlador Intel Iris Xe (Clave para IA Local)

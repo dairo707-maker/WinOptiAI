@@ -1,15 +1,19 @@
 # Guia de Contribucion y Convenciones Git
 
-## Flujo de Trabajo con `uv`
+## Flujo de Trabajo (Rust, desde la carpeta `rust\`)
 
-1. Sincronizar dependencias:
+1. Pruebas, formato y lint antes de cualquier commit:
    ```powershell
-   uv sync --extra dev
+   cargo test --workspace --offline
+   cargo fmt --all -- --check
+   cargo clippy --workspace --all-targets --offline -- -D warnings
    ```
-2. Ejecutar pruebas antes de cualquier commit:
+2. Ejecutar la app en modo desarrollo:
    ```powershell
-   uv run pytest -v
+   cargo run -p winopti-app --offline
    ```
+
+La version anterior en Python (0.6.x) queda en la etiqueta `v0.6.10`.
 
 ## Convencion de Commits y Notas Git
 
@@ -21,7 +25,7 @@ Usar prefijos semanticos en espanol:
 
 Para dejar contexto tecnico auditable en el historial sin ensuciar el titulo del commit, adjuntar una nota Git:
 ```powershell
-git notes add -m "Verificacion: pytest 11/11 OK; probado en Windows 11 Build 26200." HEAD
+git notes add -m "Verificacion: cargo test --workspace OK; probado en Windows 11 Build 26200." HEAD
 ```
 Para inspeccionar el historial con notas:
 ```powershell

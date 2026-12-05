@@ -1,0 +1,9 @@
+# Configuracion local de compilacion Windows (sin flags de evasion ni rutas UNC)
+[build]
+# Mantiene target/ dentro de C:\Users\datg2\dev\WinOptiAI-Rust\rust\target (fuera de OneDrive)
+
+# Runtime de C de Visual C++ dentro del exe: la app y el portable arrancan en un Windows 11 recien
+# instalado, sin el paquete "Microsoft Visual C++ Redistributable" (VCRUNTIME140.dll), que el
+# instalador no trae. Lo comprueba crates/winopti-core/tests/release_packaging.rs con su propio exe.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

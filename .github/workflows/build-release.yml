@@ -2,39 +2,76 @@ name: Build and Test WinOptiAI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, rust-v1 ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  test-and-package:
+  rust:
+    name: Rust 1.x (pruebas, lint e instalador)
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: rust
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
+      # Misma version que en el equipo del propietario: clippy con -D warnings no falla
+      # por lints nuevos de otra version. Subirla aqui cuando se actualice Rust en el equipo.
+      - name: Prepare Rust 1.100.1 with rustfmt and clippy
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          cargo --version
 
-      - name: Sync Python 3.11 environment
-        run: uv sync --extra dev
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
 
-      - name: Run automated test suite
-        run: uv run pytest -v
+      # Las compilaciones usan --offline (igual que en el equipo del propietario):
+      # primero se bajan las dependencias exactas de Cargo.lock.
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
 
-      - name: Verify Inno Setup 6 availability
-        run: Get-Command iscc | Select-Object -ExpandProperty Source
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-      - name: Build Portable & Setup executables
-        run: uv run python scripts/build_exe.py
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets --offline -- -D warnings
+
+      - name: Run test suite
+        run: cargo test --workspace --offline
+
+      - name: Ensure Inno Setup 6
+        run: |
+          $known = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path $known)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build release (exe, HTML notes, Setup, Portable, SHA256SUMS)
+        run: powershell -NoProfile -File scripts\build_rust_release.ps1
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: WinOptiAI-Windows-x64
           path: |
-            dist/WinOptiAI-Portable.exe
-            dist/WinOptiAI-Setup.exe
-            dist/SHA256SUMS.txt
+            dist_rust/WinOptiAI-Setup.exe
+            dist_rust/WinOptiAI-Portable.exe
+            dist_rust/SHA256SUMS.txt
+            dist_rust/docs/*.html

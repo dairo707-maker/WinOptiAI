@@ -1,0 +1,85 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/winopti-win32",
+    "crates/winopti-core",
+    "crates/winopti-storage",
+    "crates/winopti-process",
+    "crates/winopti-system",
+    "crates/winopti-apps",
+    "crates/winopti-app",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+authors = ["Dairo (TRODAI)"]
+license = "MIT"
+repository = "https://github.com/dairo707-maker/WinOptiAI"
+
+[workspace.dependencies]
+winopti-win32 = { path = "crates/winopti-win32" }
+winopti-core = { path = "crates/winopti-core" }
+winopti-storage = { path = "crates/winopti-storage" }
+winopti-process = { path = "crates/winopti-process" }
+winopti-system = { path = "crates/winopti-system" }
+winopti-apps = { path = "crates/winopti-apps" }
+
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_RestartManager",
+    "Win32_System_Power",
+    "Win32_System_Performance",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Com",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Controls",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_Media_Audio",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    # SHA-1 del nombre del mutex de la version Python (BCryptHash, sin crates nuevos).
+    "Win32_Security_Cryptography",
+    # Vista previa de PDF e imagenes (WinRT): Windows.Data.Pdf y Windows.Graphics.Imaging.
+    "Win32_System_WinRT",
+    "Foundation",
+    "Data_Pdf",
+    "Graphics_Imaging",
+    "Storage_Streams",
+    "UI",
+] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+rusqlite = { version = "0.32", features = ["bundled"] }
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
+blake3 = "1.5"
+uuid = { version = "1.11", features = ["v4"] }
+thiserror = "2.0"
+sysinfo = "0.33"
+tempfile = "3.14"
+rayon = "1.12"
+
+# Sin las fuentes por defecto de egui (default_fonts, cerca de 1,4 MB): la app dibuja solo con
+# Space Grotesk y JetBrains Mono (theme::install_embedded_fonts), y una de ellas (Ubuntu Light)
+# tiene una licencia que la OSI no aprobo, requisito de SignPath para firmar gratis. De las demas
+# opciones por defecto de eframe la app usa accesskit (lector de pantalla) y glow (dibujo con
+# OpenGL); wayland, x11 y web_screen_reader son de Linux y de la web. La prueba
+# theme::tests::egui_default_fonts_stay_out_of_the_exe cuida que no vuelvan.
+eframe = { version = "0.30", default-features = false, features = ["accesskit", "glow"] }
+egui = { version = "0.30", default-features = false }
+resvg = "0.44"
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
