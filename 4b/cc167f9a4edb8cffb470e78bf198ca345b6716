@@ -1,0 +1,1 @@
+Verificacion: cargo test --workspace (160 ok), clippy -D warnings y fmt limpios. Causa confirmada en eframe 0.30 (glow_integration: los viewports inmediatos se repintan a traves del padre) y winit (RedrawWindow RDW_INTERNALPAINT no llega a ventanas ocultas). Pendiente prueba real: la instancia instalada elevada (pid 49344) bloquea el mutex.
