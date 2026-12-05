@@ -1,0 +1,1 @@
+Verificacion: cargo test --workspace --offline (160 ok, incluye folder_panel y help sobre icon_button), clippy --workspace --all-targets -D warnings limpio, cargo fmt. Sin prueba visual en la app real todavia (pendiente con el portable 1.0.1).
