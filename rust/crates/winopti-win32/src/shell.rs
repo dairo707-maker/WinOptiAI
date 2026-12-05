@@ -18,9 +18,20 @@ use windows::Win32::UI::Shell::{
     SetCurrentProcessExplicitAppUserModelID, ShellExecuteW, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
     FOS_PICKFOLDERS, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SIGDN_FILESYSPATH,
 };
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, DestroyIcon, GetIconInfo, ASFW_ANY, ICONINFO, SW_SHOWNORMAL,
+};
 
 use crate::fs::{is_local_disk_path, to_wide_null};
+
+/// Permite que la ventana que abre Windows (Explorador, el programa del archivo, el navegador)
+/// pase al frente. Sin esto, si el Explorador ya estaba abierto, su ventana nueva podia quedar
+/// detras de WinOptiAI. Solo vale mientras WinOptiAI es la ventana activa (el clic de la persona).
+fn allow_opened_window_to_front() {
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
 
 /// Abre el Explorador de Windows seleccionando el archivo o carpeta local indicado.
 pub fn reveal_in_explorer(path: &Path) -> bool {
@@ -31,6 +42,7 @@ pub fn reveal_in_explorer(path: &Path) -> bool {
     let clean = raw.trim().replace('/', "\\");
     let args = format!("/select,\"{clean}\"");
     let args_w = to_wide_null(args);
+    allow_opened_window_to_front();
     let res = unsafe {
         ShellExecuteW(
             None,
@@ -51,6 +63,7 @@ pub fn open_with_default_app(path: &Path) -> bool {
         return false;
     }
     let path_w = to_wide_null(path.as_os_str());
+    allow_opened_window_to_front();
     let res = unsafe {
         ShellExecuteW(
             None,
@@ -85,6 +98,7 @@ pub fn open_uri_or_tool(target: &str) -> bool {
         return false;
     }
     let target_w = to_wide_null(trimmed);
+    allow_opened_window_to_front();
     let res = unsafe {
         ShellExecuteW(
             None,
@@ -313,6 +327,7 @@ pub fn launch_installer_visible(setup_path: &Path, args: &str, work_dir: &Path) 
     } else {
         PCWSTR::null()
     };
+    allow_opened_window_to_front();
     let res = unsafe {
         ShellExecuteW(
             None,

@@ -55,6 +55,14 @@ pub struct TrodaiPalette {
     pub tag_risk_bg: Color32,
     pub tag_risk_bd: Color32,
     pub risk_hover: Color32,
+    /// Analizar, escanear o buscar (azul Governance apagado).
+    pub analyze: Color32,
+    pub analyze_bg: Color32,
+    pub analyze_hover: Color32,
+    /// Abrir, ver o mostrar en el Explorador (cian apagado).
+    pub open: Color32,
+    pub open_bg: Color32,
+    pub open_hover: Color32,
     pub tag_neutral_bg: Color32,
     pub tag_neutral_bd: Color32,
 }
@@ -99,6 +107,12 @@ pub fn dark_palette() -> TrodaiPalette {
         tag_risk_bg: Color32::from_rgb(58, 25, 30),
         tag_risk_bd: Color32::from_rgb(127, 41, 51),
         risk_hover: Color32::from_rgb(75, 32, 39),
+        analyze: Color32::from_rgb(147, 197, 253),
+        analyze_bg: Color32::from_rgb(23, 37, 66),
+        analyze_hover: Color32::from_rgb(31, 51, 90),
+        open: Color32::from_rgb(125, 211, 252),
+        open_bg: Color32::from_rgb(16, 41, 58),
+        open_hover: Color32::from_rgb(22, 57, 80),
         tag_neutral_bg: Color32::from_rgb(22, 30, 46),
         tag_neutral_bd: Color32::from_rgb(42, 54, 75),
     }
@@ -144,6 +158,12 @@ pub fn light_palette() -> TrodaiPalette {
         tag_risk_bg: Color32::from_rgb(254, 226, 226),
         tag_risk_bd: Color32::from_rgb(252, 165, 165),
         risk_hover: Color32::from_rgb(254, 202, 202),
+        analyze: Color32::from_rgb(29, 78, 216),
+        analyze_bg: Color32::from_rgb(219, 234, 254),
+        analyze_hover: Color32::from_rgb(191, 219, 254),
+        open: Color32::from_rgb(3, 105, 161),
+        open_bg: Color32::from_rgb(224, 242, 254),
+        open_hover: Color32::from_rgb(186, 230, 253),
         tag_neutral_bg: Color32::from_rgb(238, 242, 246),
         tag_neutral_bd: Color32::from_rgb(203, 213, 225),
     }

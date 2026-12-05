@@ -3846,6 +3846,7 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "serde_json",
+ "tempfile",
  "winopti-apps",
  "winopti-core",
  "winopti-process",

@@ -33,7 +33,7 @@ use crate::task_queue::{Progress, TaskMessage, ViewTasks};
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
 use crate::treemap::{format_bytes, TreemapState};
 use crate::widgets::{
-    draw_guide_strip, draw_summary_bar, draw_view_header, trodai_button, ActionRole,
+    draw_guide_strip, draw_summary_bar, draw_view_header, icon_button, trodai_button, ActionRole,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +263,7 @@ pub struct StorageViewState {
     tree_sub_view: TreeSubView,
     tree_report: Option<StorageHierarchyReport>,
     treemap_state: TreemapState,
+    map_panel: crate::folder_panel::FolderPanelState,
     tree_selected_format: Option<usize>,
     format_table: DataTableState,
     top100_table: DataTableState,
@@ -378,6 +379,7 @@ impl Default for StorageViewState {
             tree_sub_view: TreeSubView::Treemap,
             tree_report: None,
             treemap_state: TreemapState::default(),
+            map_panel: Default::default(),
             tree_selected_format: None,
             format_table: DataTableState::default(),
             top100_table: DataTableState::default(),
@@ -503,6 +505,7 @@ impl StorageViewState {
                     );
                     self.tree_report = Some(rep);
                     self.treemap_state.reset();
+                    self.map_panel.reset();
                     self.tree_selected_format = None;
                     self.format_table.clear_selection();
                     self.top100_table.clear_selection();
@@ -1701,13 +1704,13 @@ impl StorageViewState {
             {
                 self.junk_selected.fill(false);
             }
-            if trodai_button(
+            if icon_button(
                 ui,
                 icons,
                 pal,
+                IconId::Folder,
                 "Ver en Explorador",
-                Some(IconId::Folder),
-                ActionRole::Ghost,
+                ActionRole::Open,
                 sel_target.is_some(),
             )
             .clicked()
@@ -1854,7 +1857,7 @@ impl StorageViewState {
                 pal,
                 "Elegir Carpeta...",
                 Some(IconId::Folder),
-                ActionRole::Ghost,
+                ActionRole::Open,
                 !dup_scan,
             )
             .clicked()
@@ -1934,7 +1937,7 @@ impl StorageViewState {
         let mut hardlink_req: Option<(DuplicateGroup, PathBuf)> = None;
         let mut group_q_req: Option<(usize, DuplicateGroup, PathBuf)> = None;
         let mut menu_scope: Option<Vec<usize>> = None;
-        ui.columns(2, |cols| {
+        crate::widgets::resizable_columns(ui, pal, "storage.duplicados", |cols| {
             let dup_rows: Vec<TableRow> = self
                 .dup_results
                 .groups
@@ -2151,7 +2154,7 @@ impl StorageViewState {
                 pal,
                 "Elegir Carpeta...",
                 Some(IconId::Folder),
-                ActionRole::Ghost,
+                ActionRole::Open,
                 !tree_scan,
             )
             .clicked()
@@ -2200,10 +2203,24 @@ impl StorageViewState {
         let mut quick: Vec<(PathBuf, String)> = Vec::new();
         match self.tree_sub_view {
             TreeSubView::Treemap => {
-                self.treemap_state.draw(ui, &rep.root_node, pal);
+                // Panel lateral (1.0.1): contenido de la carpeta elegida, archivo por archivo.
+                crate::widgets::resizable_columns(ui, pal, "storage.mapa", |cols| {
+                    self.treemap_state.draw(&mut cols[0], &rep.root_node, pal);
+                    let target = self.treemap_state.selected.clone().unwrap_or_else(|| {
+                        self.treemap_state.current_node(&rep.root_node).path.clone()
+                    });
+                    self.map_panel.ui(
+                        &mut cols[1],
+                        icons,
+                        pal,
+                        &rep.root_node,
+                        &target,
+                        &mut self.preview,
+                    );
+                });
             }
             TreeSubView::Formatos => {
-                ui.columns(2, |cols| {
+                crate::widgets::resizable_columns(ui, pal, "storage.formatos", |cols| {
                     let fmt_rows: Vec<TableRow> = rep
                         .formats
                         .iter()
@@ -2250,13 +2267,29 @@ impl StorageViewState {
                                     .show(ui, |ui| {
                                         for (p, sz) in &fg.top_files {
                                             ui.horizontal(|ui| {
-                                                if ui.button("Ver").help("Vista previa").clicked() {
+                                                if icon_button(
+                                                    ui,
+                                                    icons,
+                                                    pal,
+                                                    IconId::Eye,
+                                                    "Vista previa",
+                                                    ActionRole::Open,
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
                                                     self.preview.set_path(ctx, Some(p.clone()));
                                                 }
-                                                if ui
-                                                    .button("Cuarentena")
-                                                    .help("Mover a Cuarentena")
-                                                    .clicked()
+                                                if icon_button(
+                                                    ui,
+                                                    icons,
+                                                    pal,
+                                                    IconId::Quarantine,
+                                                    "Mover a Cuarentena",
+                                                    ActionRole::Move,
+                                                    true,
+                                                )
+                                                .clicked()
                                                 {
                                                     quick.push((
                                                         p.clone(),
@@ -2288,7 +2321,7 @@ impl StorageViewState {
                         .get(*id)
                         .map(|it| (it.path.clone(), "Mapa:Pesado".to_string()))
                 };
-                ui.columns(2, |cols| {
+                crate::widgets::resizable_columns(ui, pal, "storage.pesados", |cols| {
                     let top_rows: Vec<TableRow> = rep
                         .heaviest_files
                         .iter()
@@ -2383,13 +2416,13 @@ impl StorageViewState {
                             .and_then(|id| rep.heaviest_files.get(id).cloned());
                         if let Some(ref item) = sel_item {
                             ui.horizontal_wrapped(|ui| {
-                                if trodai_button(
+                                if icon_button(
                                     ui,
                                     icons,
                                     pal,
+                                    IconId::Folder,
                                     "Ver en Explorador",
-                                    Some(IconId::Folder),
-                                    ActionRole::Ghost,
+                                    ActionRole::Open,
                                     true,
                                 )
                                 .clicked()
@@ -2478,7 +2511,7 @@ impl StorageViewState {
                 pal,
                 "Elegir Carpeta...",
                 Some(IconId::Folder),
-                ActionRole::Ghost,
+                ActionRole::Open,
                 !res_scan,
             )
             .clicked()
@@ -2494,7 +2527,7 @@ impl StorageViewState {
         ui.add_space(6.0);
 
         let trash_tid = icons.get(ctx, IconId::Quarantine, IconTint::Muted, pal);
-        ui.columns(2, |cols| {
+        crate::widgets::resizable_columns(ui, pal, "storage.residuos", |cols| {
             let rows: Vec<TableRow> = self
                 .orphans
                 .iter()
@@ -2817,7 +2850,7 @@ impl StorageViewState {
                 pal,
                 "Purgar Basura >30d",
                 None,
-                ActionRole::Ghost,
+                ActionRole::Risk,
                 !vault_busy && !self.quarantine_items.is_empty(),
             )
             .clicked()
@@ -2857,7 +2890,7 @@ impl StorageViewState {
         });
         ui.add_space(6.0);
 
-        ui.columns(2, |cols| {
+        crate::widgets::resizable_columns(ui, pal, "storage.boveda", |cols| {
             let rows: Vec<TableRow> = filtered_indices
                 .iter()
                 .map(|&idx| {

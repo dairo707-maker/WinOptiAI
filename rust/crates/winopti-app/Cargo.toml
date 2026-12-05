@@ -24,3 +24,6 @@ serde_json = { workspace = true }
 
 [build-dependencies]
 winresource = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

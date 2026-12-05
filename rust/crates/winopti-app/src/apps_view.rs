@@ -728,8 +728,8 @@ impl AppsViewState {
                 icons,
                 pal,
                 "Buscar Actualizaciones",
-                Some(IconId::Refresh),
-                ActionRole::Ghost,
+                Some(IconId::Search),
+                ActionRole::Analyze,
                 !self.tasks.has("buscar") && !scanning,
             )
             .clicked()

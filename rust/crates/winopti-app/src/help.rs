@@ -571,6 +571,7 @@ mod tests {
             // (patron, argumento con el texto: indice o el ultimo)
             for (pat, idx) in [
                 ("trodai_button(", Some(3)),
+                ("icon_button(", Some(4)),
                 ("widgets::button(", Some(1)),
                 ("help::attach(", None),
                 (".help(", Some(0)),

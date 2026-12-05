@@ -8,6 +8,7 @@ mod charts;
 mod crash_report_dialog;
 mod error_report;
 mod floating_hud;
+mod folder_panel;
 mod fx;
 mod help;
 mod icons;

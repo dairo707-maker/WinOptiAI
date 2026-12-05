@@ -167,11 +167,14 @@ pub fn squarify(sizes: &[f64], rect: Rect) -> Vec<Rect> {
 #[derive(Default)]
 pub struct TreemapState {
     pub breadcrumbs: Vec<usize>,
+    /// Carpeta del bloque elegido (clic): el panel lateral muestra su contenido.
+    pub selected: Option<PathBuf>,
 }
 
 impl TreemapState {
     pub fn reset(&mut self) {
         self.breadcrumbs.clear();
+        self.selected = None;
     }
 
     pub fn current_node<'a>(&self, root: &'a FolderNode) -> &'a FolderNode {
@@ -212,6 +215,7 @@ impl TreemapState {
                 .clicked()
             {
                 self.breadcrumbs.pop();
+                self.selected = None;
             }
             for (depth, node) in stack.iter().enumerate() {
                 if depth > 0 {
@@ -239,6 +243,7 @@ impl TreemapState {
         });
         if let Some(d) = jump_to {
             self.breadcrumbs.truncate(d);
+            self.selected = None;
         }
 
         // Leyenda compacta
@@ -323,6 +328,7 @@ impl TreemapState {
             }
             let (fill, bd) = treemap_category_colors(&entry.category, pal.is_dark);
             let is_hov = hover_pos.is_some_and(|p| tile_r.contains(p));
+            let is_sel = self.selected.as_ref() == Some(&entry.path);
             painter.rect_filled(tile_r, 0.0, fill);
             painter.rect_stroke(
                 tile_r,
@@ -354,6 +360,9 @@ impl TreemapState {
                     );
                 }
             }
+            if is_sel {
+                painter.rect_stroke(tile_r.shrink(1.0), 0.0, Stroke::new(2.0_f32, pal.accent));
+            }
             if is_hov {
                 hovered_info = Some((idx, tile_r));
             }
@@ -361,27 +370,32 @@ impl TreemapState {
 
         if let Some((idx, _)) = hovered_info {
             let entry = &entries[idx];
-            if response.clicked() {
-                if let Some(child_i) = entry.node_idx {
-                    if cur
-                        .children
-                        .get(child_i)
-                        .is_some_and(|c| !c.children.is_empty())
+            // Decision del propietario (1.0.1): clic elige (el panel lateral muestra el
+            // contenido), doble clic entra y clic derecho abre el Explorador.
+            if response.double_clicked() {
+                match entry.node_idx {
+                    Some(child_i)
+                        if cur
+                            .children
+                            .get(child_i)
+                            .is_some_and(|c| !c.children.is_empty()) =>
                     {
                         self.breadcrumbs.push(child_i);
-                    } else {
+                        self.selected = None;
+                    }
+                    _ => {
                         let _ = reveal_in_explorer(&entry.path);
                     }
-                } else {
-                    let _ = reveal_in_explorer(&entry.path);
                 }
+            } else if response.clicked() {
+                self.selected = Some(entry.path.clone());
             } else if response.secondary_clicked() {
                 let _ = reveal_in_explorer(&entry.path);
             }
             let action_hint = if entry.is_folder {
-                "Clic para entrar | Clic derecho: Explorador"
+                "Clic: ver su contenido al lado | Doble clic: entrar | Clic derecho: Explorador"
             } else {
-                "Clic: mostrar en Explorador"
+                "Clic: ver su contenido al lado | Doble clic o clic derecho: Explorador"
             };
             response.on_hover_text(format!(
                 "{}\n{} | {}\n{}\n{}",

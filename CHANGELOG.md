@@ -4,7 +4,16 @@ Todos los cambios notables de **WinOptiAI** se documentan en este archivo siguie
 
 ## [1.0.1] - 2026-12-05
 
-Recupera una limpieza automática de la versión 0.6 que faltaba en la 1.0.0. Tu configuración, el historial y la Bóveda se conservan.
+Recupera una limpieza automática de la versión 0.6 que faltaba en la 1.0.0 y hace más cómodo explorar el disco. Tu configuración, el historial y la Bóveda se conservan.
+
+### Novedades
+- **Mapa jerárquico con panel al lado:** un clic en un bloque muestra al lado lo que contiene esa carpeta, archivo por archivo, con tamaño y fecha. Puedes entrar en subcarpetas desde el panel y ver la vista previa de un archivo sin salir del mapa. Doble clic en el bloque entra en la carpeta y clic derecho la abre en el Explorador. Los archivos que están solo en la nube se marcan y nunca se descargan.
+- **Barra para repartir el espacio:** en Almacenamiento puedes arrastrar la línea entre la lista de resultados y la vista previa para darle más espacio a una u otra. La app recuerda la posición; doble clic sobre la barra la devuelve al centro.
+- **Botones con color según lo que hacen:** azul para analizar o buscar, verde para restaurar, ámbar para mover a Cuarentena, óxido para eliminar o cerrar y cian para abrir o ver. Son tonos apagados, sin brillos.
+- **Menos texto, más iconos:** las acciones que se repiten (abrir carpeta, ver en el Explorador, vista previa, copiar ruta, actualizar lista) ahora son iconos con ayuda al pasar el mouse. Las acciones principales y las de riesgo conservan su texto.
+
+### Mejorado
+- **El Explorador y los archivos abiertos desde la app aparecen al frente**, en lugar de quedar detrás de la ventana de WinOptiAI.
 
 ### Corregido
 - **La Bóveda vuelve a limpiarse sola, como en la versión 0.6:** unos segundos después de abrir la app se borran los lotes de Basura (temporales y cachés) que llevan más de 30 días en Cuarentena. Lo demás, como duplicados, residuos o archivos que moviste a mano, se queda hasta que lo restaures o lo borres tú. Si borra algo, lo anota en el historial del Resumen y lo dice en Almacenamiento; si no hay nada viejo, no avisa.

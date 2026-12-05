@@ -18,7 +18,7 @@ use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableC
 use crate::task_queue::{TaskMessage, ViewTasks};
 use crate::theme::{TagTone, TrodaiPalette};
 use crate::widgets::{
-    draw_guide_strip, draw_summary_bar, draw_view_header, trodai_button, ActionRole,
+    draw_guide_strip, draw_summary_bar, draw_view_header, icon_button, trodai_button, ActionRole,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,7 +414,7 @@ impl ProcessesViewState {
                 pal,
                 "Purgar Standby (Admin)",
                 None,
-                ActionRole::Ghost,
+                ActionRole::Move,
                 true,
             )
             .clicked()
@@ -459,13 +459,13 @@ impl ProcessesViewState {
                     .collect();
             }
 
-            if trodai_button(
+            if icon_button(
                 ui,
                 icons,
                 pal,
+                IconId::Refresh,
                 "Actualizar",
-                Some(IconId::Refresh),
-                ActionRole::Ghost,
+                ActionRole::Analyze,
                 true,
             )
             .clicked()
@@ -739,8 +739,8 @@ impl ProcessesViewState {
                                     icons,
                                     pal,
                                     "Buscar Apps 2do Plano",
-                                    Some(IconId::Refresh),
-                                    ActionRole::Ghost,
+                                    Some(IconId::Search),
+                                    ActionRole::Analyze,
                                     !self.tasks.has("buscar-2do-plano"),
                                 )
                                 .clicked()
@@ -791,8 +791,8 @@ impl ProcessesViewState {
                                     icons,
                                     pal,
                                     "Buscar Workers MCP",
-                                    Some(IconId::Refresh),
-                                    ActionRole::Ghost,
+                                    Some(IconId::Search),
+                                    ActionRole::Analyze,
                                     !self.tasks.has("buscar-workers"),
                                 )
                                 .clicked()
