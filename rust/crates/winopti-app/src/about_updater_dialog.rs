@@ -1,6 +1,6 @@
 //! Dialogo Acerca de WinOptiAI v1.0.0 y Auto-Actualizador GitHub Releases SHA-256.
 
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use egui::{Align2, Rounding, Stroke};
@@ -11,10 +11,20 @@ use winopti_core::updater::{
 };
 use winopti_win32::open_uri_or_tool;
 
+use crate::error_report;
 use crate::help::WithHelp;
 use crate::markdown_view::show_blocks;
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
-use crate::widgets::RaiseRequest;
+use crate::widgets::{draw_semaphore_dot, RaiseRequest};
+
+/// Donde paso cada error de Acerca de (crash.log y boton «Reportar»).
+const PLACE_CHECK: &str = "Acerca de: buscar actualizaciones";
+const PLACE_DOWNLOAD: &str = "Acerca de: descargar e instalar";
+
+/// Pagina de la ultima version publicada, para bajarla a mano si la app no puede.
+fn latest_release_page() -> String {
+    format!("{REPO_WEB_URL}/releases/latest")
+}
 
 enum UpdaterBgMsg {
     Progress(String),
@@ -36,6 +46,11 @@ pub struct AboutUpdaterDialogState {
     /// Notas de la version publicada, ya convertidas para dibujarlas con formato.
     release_blocks: Vec<Block>,
     bg_rx: Option<Receiver<UpdaterBgMsg>>,
+    /// Que esta haciendo el hilo de fondo (para nombrar el error si termina sin responder).
+    bg_place: &'static str,
+    /// Ultimo error al buscar o al descargar (donde y mensaje): muestra que hacer, la descarga
+    /// desde GitHub y «Reportar». Se borra al volver a intentarlo.
+    last_error: Option<(&'static str, String)>,
     should_close_app_on_install: bool,
     /// La persona pidio ver las Novedades de la version instalada.
     pub request_whats_new: bool,
@@ -53,6 +68,8 @@ impl Default for AboutUpdaterDialogState {
             release: None,
             release_blocks: Vec::new(),
             bg_rx: None,
+            bg_place: PLACE_CHECK,
+            last_error: None,
             should_close_app_on_install: false,
             request_whats_new: false,
             request_crash_report: false,
@@ -74,32 +91,53 @@ impl AboutUpdaterDialogState {
 
     pub fn poll_bg(&mut self) -> bool {
         let mut done = false;
+        let mut msgs: Vec<UpdaterBgMsg> = Vec::new();
+        let mut disconnected = false;
         if let Some(ref rx) = self.bg_rx {
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    UpdaterBgMsg::Progress(txt) => {
-                        self.status_text = txt;
-                    }
-                    UpdaterBgMsg::Checked { ok, info, msg } => {
-                        let _ = ok;
-                        self.release = info.map(|b| *b);
-                        self.release_blocks = self
-                            .release
-                            .as_ref()
-                            .map(|r| parse(&r.notes))
-                            .unwrap_or_default();
-                        self.status_text = msg;
-                        done = true;
-                    }
-                    UpdaterBgMsg::DownloadDone { ok, msg } => {
-                        self.status_text = msg;
-                        if ok {
-                            self.should_close_app_on_install = true;
-                        }
-                        done = true;
+            loop {
+                match rx.try_recv() {
+                    Ok(msg) => msgs.push(msg),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
                     }
                 }
             }
+        }
+        for msg in msgs {
+            match msg {
+                UpdaterBgMsg::Progress(txt) => {
+                    self.status_text = txt;
+                }
+                UpdaterBgMsg::Checked { ok, info, msg } => {
+                    self.set_result(ok, PLACE_CHECK, &msg);
+                    self.release = info.map(|b| *b);
+                    self.release_blocks = self
+                        .release
+                        .as_ref()
+                        .map(|r| parse(&r.notes))
+                        .unwrap_or_default();
+                    self.status_text = msg;
+                    done = true;
+                }
+                UpdaterBgMsg::DownloadDone { ok, msg } => {
+                    self.set_result(ok, PLACE_DOWNLOAD, &msg);
+                    self.status_text = msg;
+                    if ok {
+                        self.should_close_app_on_install = true;
+                    }
+                    done = true;
+                }
+            }
+        }
+        if disconnected && !done {
+            // El hilo termino sin responder (un fallo interno, que ya quedo en crash.log): sin
+            // esto la ventana seguiria "consultando" para siempre.
+            let msg = "La operación se detuvo por un fallo interno. Inténtalo de nuevo; el detalle quedó en «Informe de fallos».".to_string();
+            self.set_result(false, self.bg_place, &msg);
+            self.status_text = msg;
+            done = true;
         }
         if done {
             self.bg_rx = None;
@@ -109,10 +147,22 @@ impl AboutUpdaterDialogState {
         close_req
     }
 
+    /// Guarda el error (y lo anota en crash.log una vez por sesion) o lo borra si salio bien.
+    fn set_result(&mut self, ok: bool, place: &'static str, msg: &str) {
+        if ok {
+            self.last_error = None;
+        } else {
+            error_report::note_shown(place, msg);
+            self.last_error = Some((place, msg.to_string()));
+        }
+    }
+
     pub fn spawn_check(&mut self) {
         if self.is_busy() {
             return;
         }
+        self.last_error = None;
+        self.bg_place = PLACE_CHECK;
         self.status_text = "Consultando GitHub Releases (/releases/latest)...".to_string();
         let (tx, rx) = mpsc::channel();
         self.bg_rx = Some(rx);
@@ -130,6 +180,8 @@ impl AboutUpdaterDialogState {
         if self.is_busy() {
             return;
         }
+        self.last_error = None;
+        self.bg_place = PLACE_DOWNLOAD;
         self.status_text = format!("Iniciando descarga de {}...", info.tag);
         let (tx, rx) = mpsc::channel();
         self.bg_rx = Some(rx);
@@ -198,13 +250,51 @@ impl AboutUpdaterDialogState {
                         ui.horizontal(|ui| {
                             if busy {
                                 ui.spinner();
+                            } else if self.last_error.is_some() {
+                                draw_semaphore_dot(ui, TagTone::Risk, pal);
                             }
-                            ui.label(
-                                egui::RichText::new(&self.status_text)
-                                    .size(12.0)
-                                    .color(pal.text_primary),
+                            // El motivo completo, en varias lineas si hace falta (antes quedaba
+                            // cortado a la derecha).
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&self.status_text)
+                                        .size(12.0)
+                                        .color(pal.text_primary),
+                                )
+                                .wrap(),
                             );
                         });
+                        if let Some((place, msg)) = self.last_error.clone() {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        "Si sigue igual, revisa la conexión a internet y que el antivirus o el firewall no bloqueen WinOptiAI.exe. También puedes bajar la versión nueva desde GitHub e instalarla tú mismo.",
+                                    )
+                                    .size(11.5)
+                                    .color(pal.text_secondary),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new("Descargar desde GitHub")
+                                                .color(pal.text_primary),
+                                        )
+                                        .fill(pal.bg_active)
+                                        .rounding(Rounding::ZERO),
+                                    )
+                                    .help("Descargar desde GitHub")
+                                    .clicked()
+                                {
+                                    let _ = open_uri_or_tool(&latest_release_page());
+                                }
+                                error_report::report_button(ui, pal, place, &msg);
+                            });
+                        }
                     });
 
                 // Solo las notas de una version nueva: las de la instalada estan en Novedades, y las de
@@ -299,5 +389,53 @@ impl AboutUpdaterDialogState {
         if let Some(rel) = download_req {
             self.spawn_download(rel);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_check_offers_github_and_report_until_the_next_try() {
+        let mut st = AboutUpdaterDialogState::default();
+        let (tx, rx) = mpsc::channel();
+        st.bg_rx = Some(rx);
+        tx.send(UpdaterBgMsg::Checked {
+            ok: false,
+            info: None,
+            msg: "No se pudo conectar con GitHub: envío: no se pudo conectar con el servidor (código 12029)".into(),
+        })
+        .unwrap();
+        assert!(!st.poll_bg());
+        let (place, msg) = st.last_error.clone().expect("error guardado");
+        assert_eq!(place, PLACE_CHECK);
+        assert!(msg.ends_with("(código 12029)"));
+        assert_eq!(st.status_text, msg);
+        assert!(!st.is_busy());
+
+        // Una descarga que sale bien borra el error y pide cerrar la app para instalar.
+        let (tx, rx) = mpsc::channel();
+        st.bg_rx = Some(rx);
+        tx.send(UpdaterBgMsg::DownloadDone {
+            ok: true,
+            msg: "Instalador abierto".into(),
+        })
+        .unwrap();
+        assert!(st.poll_bg());
+        assert!(st.last_error.is_none());
+
+        // Un hilo que termina sin responder no deja la ventana ocupada para siempre.
+        let (tx, rx) = mpsc::channel::<UpdaterBgMsg>();
+        st.bg_rx = Some(rx);
+        st.bg_place = PLACE_DOWNLOAD;
+        drop(tx);
+        assert!(!st.poll_bg());
+        assert!(!st.is_busy());
+        assert_eq!(st.last_error.as_ref().map(|e| e.0), Some(PLACE_DOWNLOAD));
+        assert_eq!(
+            latest_release_page(),
+            format!("{REPO_WEB_URL}/releases/latest")
+        );
     }
 }

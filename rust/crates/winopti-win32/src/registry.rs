@@ -5,10 +5,10 @@ use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
-    KEY_SET_VALUE, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ,
-    REG_VALUE_TYPE,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER,
+    HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_BINARY, REG_DWORD, REG_EXPAND_SZ,
+    REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
 };
 
 use crate::fs::to_wide_null;
@@ -588,9 +588,122 @@ pub fn set_reg_binary_value(
     Ok(())
 }
 
+/// Escribe un valor de texto (`REG_SZ`) en `hive\subkey\value_name`; crea la clave si falta.
+/// Lo usa «Abrir con Windows» (HKCU, sin permisos de administrador).
+pub fn set_reg_string_value(
+    hive: RegHive,
+    subkey: &str,
+    value_name: &str,
+    data: &str,
+) -> Result<(), String> {
+    let mut bytes: Vec<u8> = Vec::with_capacity((data.len() + 1) * 2);
+    for unit in to_wide_null(data) {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let subkey_w = to_wide_null(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        RegCreateKeyExW(
+            hive.as_hkey(),
+            PCWSTR(subkey_w.as_ptr()),
+            0,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+    };
+    if res != ERROR_SUCCESS {
+        return Err(reg_error_text("RegCreateKeyExW", res.0));
+    }
+    let val_w = to_wide_null(value_name);
+    let w_res = unsafe { RegSetValueExW(hkey, PCWSTR(val_w.as_ptr()), 0, REG_SZ, Some(&bytes)) };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if w_res != ERROR_SUCCESS {
+        return Err(reg_error_text("RegSetValueExW", w_res.0));
+    }
+    Ok(())
+}
+
+/// Borra el valor `value_name` de `hive\subkey`. Si la clave o el valor no existen, no hay nada
+/// que borrar y cuenta como hecho.
+pub fn delete_reg_value(hive: RegHive, subkey: &str, value_name: &str) -> Result<(), String> {
+    let subkey_w = to_wide_null(subkey);
+    let mut hkey = HKEY::default();
+    let res = unsafe {
+        RegOpenKeyExW(
+            hive.as_hkey(),
+            PCWSTR(subkey_w.as_ptr()),
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if res == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    if res != ERROR_SUCCESS {
+        return Err(reg_error_text("RegOpenKeyExW", res.0));
+    }
+    let val_w = to_wide_null(value_name);
+    let d_res = unsafe { RegDeleteValueW(hkey, PCWSTR(val_w.as_ptr())) };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if d_res != ERROR_SUCCESS && d_res != ERROR_FILE_NOT_FOUND {
+        return Err(reg_error_text("RegDeleteValueW", d_res.0));
+    }
+    Ok(())
+}
+
+/// "ACCESS_DENIED" (como `set_reg_binary_value`) o "<paso> error <codigo>".
+fn reg_error_text(step: &str, code: u32) -> String {
+    if code == ERROR_ACCESS_DENIED.0 {
+        "ACCESS_DENIED".to_string()
+    } else {
+        format!("{step} error {code}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_reads_and_deletes_a_text_value_in_a_private_test_key() {
+        use windows::Win32::System::Registry::RegDeleteKeyW;
+        // Clave propia de la prueba en HKCU: se borra al final (nunca toca claves de Windows).
+        let key = format!(r"Software\WinOptiAI-pruebas-{}", std::process::id());
+        let value = r#""C:\Program Files\Prueba ñ\app.exe" --minimized"#;
+        let set = set_reg_string_value(RegHive::HKCU, &key, "Prueba", value);
+        let read = read_reg_values(RegHive::HKCU, &key)
+            .into_iter()
+            .find(|v| v.name == "Prueba")
+            .map(|v| v.value_str);
+        let deleted = delete_reg_value(RegHive::HKCU, &key, "Prueba");
+        let again = delete_reg_value(RegHive::HKCU, &key, "Prueba");
+        let left = read_reg_values(RegHive::HKCU, &key).len();
+        let key_w = to_wide_null(&key);
+        unsafe {
+            let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(key_w.as_ptr()));
+        }
+        assert_eq!(set, Ok(()));
+        assert_eq!(read.as_deref(), Some(value));
+        assert_eq!(deleted, Ok(()));
+        assert_eq!(
+            again,
+            Ok(()),
+            "borrar lo que ya no existe cuenta como hecho"
+        );
+        assert_eq!(left, 0);
+        assert!(!reg_entry_exists(RegHive::HKCU, &key, None));
+        // Una clave que no existe tampoco es un error al borrar.
+        assert_eq!(delete_reg_value(RegHive::HKCU, &key, "Prueba"), Ok(()));
+    }
 
     #[test]
     fn reads_uninstall_tokens_and_onedrive_accounts_without_panic() {

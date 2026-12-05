@@ -394,13 +394,24 @@ pub fn draw_guide_strip(
 }
 
 /// Franja resumen encima de la tabla principal con SemaphoreDot o spinner en curso.
+/// Barra de estado de cada vista. Si el resumen cuenta un error de la app, el cuadro se pone en
+/// rojo, el error queda anotado en crash.log (una vez por sesion) y aparece «Reportar» a la
+/// derecha; el texto pasa a otra linea en vez de quedar tapado. `place` es el nombre de la vista.
 pub fn draw_summary_bar(
     ui: &mut Ui,
     pal: &TrodaiPalette,
     tone: TagTone,
     summary: &str,
     busy_label: Option<&str>,
+    place: &str,
 ) {
+    let error = busy_label
+        .is_none()
+        .then(|| crate::error_report::error_segment(summary))
+        .flatten();
+    if let Some(err) = error {
+        crate::error_report::note_shown(place, err);
+    }
     egui::Frame::none()
         .fill(pal.bg_glass_elevated)
         .stroke(Stroke::new(1.0_f32, pal.border_hairline))
@@ -411,6 +422,22 @@ pub fn draw_summary_bar(
                 if let Some(busy) = busy_label {
                     ui.spinner();
                     ui.label(egui::RichText::new(busy).size(12.0).color(pal.text_primary));
+                } else if let Some(err) = error {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        crate::error_report::report_button(ui, pal, place, err);
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            draw_semaphore_dot(ui, TagTone::Risk, pal);
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(summary)
+                                        .size(12.0)
+                                        .color(pal.text_primary),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    });
                 } else {
                     draw_semaphore_dot(ui, tone, pal);
                     ui.add_space(4.0);
@@ -510,8 +537,25 @@ pub fn paint_clipped_label(
     clipped.text(pos, align, text, font, color);
 }
 
-/// "Mostrar animaciones en Windows", leido como mucho cada 2 s (las barras se pintan cada cuadro).
+/// Opcion "Animaciones de la app" de Configuracion (encendida por defecto).
+static APP_ANIMATIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Enciende o apaga las animaciones propias de la app (ventana Configuracion).
+pub fn set_app_animations(on: bool) {
+    APP_ANIMATIONS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// La persona deja las animaciones encendidas en Configuracion.
+pub fn app_animations() -> bool {
+    APP_ANIMATIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Se puede animar: la opcion de la app esta encendida y "Mostrar animaciones en Windows"
+/// tambien (esta se lee como mucho cada 2 s: las barras se pintan cada cuadro).
 pub fn windows_animations_cached() -> bool {
+    if !app_animations() {
+        return false;
+    }
     static CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> =
         std::sync::Mutex::new(None);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());

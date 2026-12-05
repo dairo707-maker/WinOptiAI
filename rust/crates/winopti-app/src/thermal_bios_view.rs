@@ -410,6 +410,7 @@ impl ThermalBiosViewState {
             TagTone::Neutral,
             &self.status_banner,
             self.busy_label().as_deref(),
+            "Térmica / BIOS",
         );
 
         match self.sub_tab {

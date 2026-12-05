@@ -6,6 +6,7 @@ mod about_updater_dialog;
 mod apps_view;
 mod charts;
 mod crash_report_dialog;
+mod error_report;
 mod floating_hud;
 mod fx;
 mod help;
@@ -17,6 +18,7 @@ mod notifications_drawer;
 mod preview;
 mod processes_view;
 mod quick_check;
+mod settings_dialog;
 mod startup_view;
 mod storage_view;
 mod table;
@@ -41,6 +43,7 @@ use egui::{
 use winopti_apps::app_manager::{
     bulk_upgrade_skip_reason, can_upgrade, check_app_updates_winget, list_installed_apps,
 };
+use winopti_apps::own_autostart::set_own_autostart;
 use winopti_core::crash_guard;
 use winopti_core::daily_watch::{
     build_digest, digest_signature, due_slot, should_send, WatchFindings, JUNK_MIN_BYTES,
@@ -53,7 +56,7 @@ use winopti_core::metrics_history::{
 };
 use winopti_core::notifications::NotificationCenter;
 use winopti_core::safety_guard::default_app_data_dir;
-use winopti_core::sre_policy::{AuditRecord, SREPolicyConfig, SREPolicyEngine};
+use winopti_core::sre_policy::{disk_alert_due, AuditRecord, SREPolicyConfig, SREPolicyEngine};
 use winopti_core::updater::{
     auto_check_wait_secs, check_for_updates, should_notify_update, ReleaseInfo, APP_VERSION,
     AUTO_CHECK_EVERY_SECS, AUTO_CHECK_RETRY_SECS,
@@ -87,6 +90,7 @@ use crate::motion::{draw_polygonal_mesh, MotionPerformanceGuard};
 use crate::notifications_drawer::NotificationsDrawerState;
 use crate::processes_view::ProcessesViewState;
 use crate::quick_check::QuickCheckReport;
+use crate::settings_dialog::{gb_text, SettingChange, SettingsContext, SettingsState};
 use crate::startup_view::StartupViewState;
 use crate::storage_view::StorageViewState;
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
@@ -248,6 +252,7 @@ struct WinOptiRustApp {
     about_updater: AboutUpdaterDialogState,
     whats_new: WhatsNewState,
     crash_report: CrashReportState,
+    settings: SettingsState,
     notifications: NotificationsDrawerState,
     tray: Option<SystemTrayHandle>,
     tray_rx: Option<Receiver<TrayCommand>>,
@@ -432,6 +437,7 @@ impl WinOptiRustApp {
             about_updater: AboutUpdaterDialogState::default(),
             whats_new,
             crash_report: CrashReportState::default(),
+            settings: SettingsState::default(),
             notifications: NotificationsDrawerState::default(),
             tray: tray_handle,
             tray_rx,
@@ -443,6 +449,9 @@ impl WinOptiRustApp {
         if let Some(report) = pending_crash {
             app.crash_report.show_after_crash(report);
         }
+        // Opciones de Configuracion que viven fuera de config.json mientras la app corre.
+        widgets::set_app_animations(app.config.animations_enabled);
+        app.processes.ecoqos_background = app.config.auto_ecoqos_background_browsers;
         app.notifications.ensure_loaded_ro();
         app.reload_history_ro();
         app.sync_tray_state();
@@ -511,6 +520,115 @@ impl WinOptiRustApp {
             self.cool_active = false;
         }
         self.sync_tray_state();
+    }
+
+    /// Guarda un cambio en config.json y lo deja vigente en la app (como los demas interruptores).
+    fn save_config_with(&mut self, change: impl FnOnce(&mut SREPolicyConfig)) {
+        if let Ok(mut eng) = SREPolicyEngine::new(None) {
+            change(&mut eng.config);
+            let _ = eng.save_config();
+            self.config = eng.config.clone();
+            self.sre_guard.config = eng.config;
+        }
+    }
+
+    /// Aplica y guarda un cambio de la ventana Configuracion.
+    fn apply_setting(&mut self, change: SettingChange) {
+        match change {
+            SettingChange::AutoCheckUpdates(on) => {
+                self.save_config_with(|c| c.auto_check_updates = on);
+                // Se vuelve a mirar enseguida: encendida, consulta si ya pasaron 12 h.
+                self.next_update_check = Instant::now();
+            }
+            SettingChange::CheckNow => {
+                self.about_updater.show();
+                self.about_updater.spawn_check();
+            }
+            SettingChange::StartWithWindows(on) => {
+                let minimized = self.config.start_minimized_to_tray;
+                let result = std::env::current_exe()
+                    .map_err(|e| e.to_string())
+                    .and_then(|exe| set_own_autostart(on, &exe, minimized));
+                self.settings.set_autostart_result(result);
+            }
+            SettingChange::StartMinimized(on) => {
+                self.save_config_with(|c| c.start_minimized_to_tray = on);
+                if self.settings.autostart_active() {
+                    let result = std::env::current_exe()
+                        .map_err(|e| e.to_string())
+                        .and_then(|exe| set_own_autostart(true, &exe, on));
+                    self.settings.set_autostart_result(result);
+                }
+            }
+            SettingChange::FloatingHud(on) => {
+                self.save_config_with(|c| c.floating_hud_enabled = on);
+                // Si la ventana ya esta cerrada junto al reloj, el widget aparece o se va ya.
+                if self.main_window_hidden {
+                    self.hud_visible = on;
+                    self.hud_applied_pos = false;
+                }
+                self.sync_tray_state();
+            }
+            SettingChange::AutoRelief(on) => {
+                self.save_config_with(|c| c.auto_ram_relief_enabled = on);
+                self.sync_tray_state();
+            }
+            SettingChange::RamThreshold(gb) => self.save_config_with(|c| c.ram_threshold_gb = gb),
+            SettingChange::EcoQos(on) => {
+                self.save_config_with(|c| c.auto_ecoqos_background_browsers = on);
+                self.processes.ecoqos_background = on;
+            }
+            SettingChange::DiskAlertGb(gb) => {
+                self.save_config_with(|c| c.storage_alert_threshold_gb = gb)
+            }
+            SettingChange::DailyWatch(on) => self.save_config_with(|c| c.daily_watch_enabled = on),
+            SettingChange::DailyWatchHours(hours) => {
+                self.save_config_with(|c| c.daily_watch_hours = hours)
+            }
+            SettingChange::DarkMode(dark) => {
+                if dark != self.dark_mode {
+                    self.toggle_theme();
+                }
+            }
+            SettingChange::Language(lang) => {
+                self.lang = lang;
+                self.save_config_with(|c| c.language = lang.code().to_string());
+            }
+            SettingChange::Animations(on) => {
+                widgets::set_app_animations(on);
+                self.save_config_with(|c| c.animations_enabled = on);
+            }
+        }
+    }
+
+    /// Avisa una vez al dia si C: queda con menos espacio libre que la alerta de Configuracion.
+    fn check_disk_alert(&mut self) {
+        let now_ts = epoch_now() as f64;
+        if !disk_alert_due(
+            self.config.storage_alert_threshold_gb,
+            self.disk_free_gb,
+            self.disk_total_gb,
+            self.config.last_disk_alert_ts,
+            now_ts,
+        ) {
+            return;
+        }
+        self.save_config_with(|c| c.last_disk_alert_ts = now_ts);
+        let detail = format!(
+            "Quedan {} libres en C: y tu alerta está en {}. Libera espacio en Almacenamiento: temporales, copias repetidas y Cuarentena.",
+            gb_text(self.disk_free_gb, 1),
+            gb_text(self.config.storage_alert_threshold_gb, 0)
+        );
+        let storage_tab = NavTab::ALL
+            .iter()
+            .position(|&t| t == NavTab::Almacenamiento);
+        if let Ok(mut nc) = NotificationCenter::new(None, 80) {
+            let _ = nc.add("AVISO", "Disco C: casi lleno", &detail, storage_tab);
+        }
+        self.notifications.reload_ro();
+        if let Some(ref tray) = self.tray {
+            tray.show_balloon("Disco C: casi lleno", &detail);
+        }
     }
 
     fn toggle_theme(&mut self) {
@@ -665,6 +783,7 @@ impl WinOptiRustApp {
         if let Some((f, t)) = disk_usage_gb("C:\\") {
             self.disk_free_gb = f;
             self.disk_total_gb = t;
+            self.check_disk_alert();
         }
         self.live = self.telemetry.sample();
         let disk_pct = if self.disk_total_gb > 0.0 {
@@ -702,8 +821,12 @@ impl WinOptiRustApp {
             && !self.processes.boost_pending()
         {
             // Regla antivirus v0.6.10: el alivio automatico solo aplica EcoQoS (nunca compacta
-            // memoria de otros programas ni crea copias). Queda en el registro de auditoria.
-            self.processes.trigger_auto_relief();
+            // memoria de otros programas ni crea copias). Queda en el registro de auditoria. Con
+            // el modo eficiencia apagado en Configuracion, la Guardia solo avisa.
+            let eco = self.config.auto_ecoqos_background_browsers;
+            if eco {
+                self.processes.trigger_auto_relief();
+            }
             // Aviso como maximo una vez por hora: antes llenaba el Centro de avisos cada 5 min
             // y desplazaba los avisos utiles del Vigia diario.
             let notice_due = self
@@ -711,17 +834,24 @@ impl WinOptiRustApp {
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(RELIEF_NOTICE_EVERY_SECS));
             if notice_due {
                 self.last_relief_notice = Some(Instant::now());
-                let detail = format!(
-                    "RAM libre bajo el umbral ({:.2} GB de {:.1} GB). Se puso en modo eficiencia (EcoQoS) a las apps de segundo plano.",
-                    self.mem.free_gb, self.config.ram_threshold_gb
-                );
+                let detail = if eco {
+                    format!(
+                        "RAM libre bajo el umbral ({:.2} GB de {:.1} GB). Se puso en modo eficiencia (EcoQoS) a las apps de segundo plano.",
+                        self.mem.free_gb, self.config.ram_threshold_gb
+                    )
+                } else {
+                    format!(
+                        "RAM libre bajo el umbral ({:.2} GB de {:.1} GB). El modo eficiencia está apagado en Configuración: cierra programas que no uses o pulsa AI Boost.",
+                        self.mem.free_gb, self.config.ram_threshold_gb
+                    )
+                };
+                let (kind, title) = if eco {
+                    ("COMPLETADO", "Guardia SRE: Alivio automático RAM")
+                } else {
+                    ("AVISO", "Guardia SRE: poca memoria libre")
+                };
                 if let Ok(mut nc) = NotificationCenter::new(None, 80) {
-                    let _ = nc.add(
-                        "COMPLETADO",
-                        "Guardia SRE: Alivio automático RAM",
-                        &detail,
-                        Some(2),
-                    );
+                    let _ = nc.add(kind, title, &detail, Some(2));
                 }
                 self.notifications.reload_ro();
                 if let Some(ref tray) = self.tray {
@@ -750,8 +880,13 @@ impl WinOptiRustApp {
     fn poll_daily_watch(&mut self) {
         if let Some(ref rx) = self.watch_rx {
             if let Ok((updated_cfg, balloon)) = rx.try_recv() {
-                self.config = updated_cfg.clone();
-                self.sre_guard.config = updated_cfg;
+                // Solo los datos del Vigia: el resto pudo cambiar en Configuracion mientras
+                // revisaba (y no debe volver al valor de antes).
+                for cfg in [&mut self.config, &mut self.sre_guard.config] {
+                    cfg.daily_watch_last_slot = updated_cfg.daily_watch_last_slot.clone();
+                    cfg.daily_watch_last_signature = updated_cfg.daily_watch_last_signature.clone();
+                    cfg.daily_watch_last_sent_ts = updated_cfg.daily_watch_last_sent_ts;
+                }
                 self.watch_rx = None;
                 self.notifications.reload_ro();
                 if let Some((title, body)) = balloon {
@@ -933,7 +1068,7 @@ impl WinOptiRustApp {
             for label in &failed {
                 let _ = nc.add(
                     "ERROR",
-                    "Una tarea se detuvo por un fallo",
+                    error_report::TASK_FAILED_TITLE,
                     &format!(
                         "«{}» se detuvo por un fallo interno y no terminó. Puedes intentarlo de nuevo; el detalle quedó en Acerca de, «Informe de fallos».",
                         label.trim_end_matches("...").trim_end()
@@ -1484,6 +1619,25 @@ impl eframe::App for WinOptiRustApp {
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         // Campana de notificaciones + contador
+                        // Configuracion (engranaje), a la derecha de todo.
+                        let gear_tid =
+                            self.icons
+                                .get(ctx, IconId::Settings, IconTint::Primary, &pal);
+                        let gear_btn = if let Some(tid) = gear_tid {
+                            egui::Button::image((tid, Vec2::splat(14.0)))
+                        } else {
+                            egui::Button::new("Configuración")
+                        }
+                        .min_size(Vec2::new(28.0, 26.0))
+                        .rounding(Rounding::same(6.0));
+                        if ui.add(gear_btn).help("Configuración").clicked() {
+                            if self.settings.open {
+                                self.settings.open = false;
+                            } else {
+                                self.settings.show();
+                            }
+                        }
+
                         let unread = self.notifications.unread_count();
                         let bell_tid = self.icons.get(ctx, IconId::Bell, IconTint::Primary, &pal);
                         let bell_btn = if let Some(tid) = bell_tid {
@@ -1701,7 +1855,35 @@ impl eframe::App for WinOptiRustApp {
             self.crash_report
                 .show_latest(crash_guard::latest_report(&default_app_data_dir()));
         }
+        // «Reportar» de un error en pantalla (barras de estado, Acerca de, Centro de avisos).
+        match error_report::take_request() {
+            Some(error_report::ReportRequest::Error { place, message }) => {
+                self.crash_report
+                    .show_error(crash_guard::error_report(&place, &message));
+            }
+            Some(error_report::ReportRequest::Latest) => {
+                self.crash_report
+                    .show_latest(crash_guard::latest_report(&default_app_data_dir()));
+            }
+            None => {}
+        }
         self.crash_report.ui(ctx, &pal);
+        let changes = self.settings.ui(
+            ctx,
+            &pal,
+            &mut self.icons,
+            &SettingsContext {
+                config: &self.config,
+                dark_mode: self.dark_mode,
+                lang: self.lang,
+                available_update: &self.available_update,
+                update_busy: self.about_updater.is_busy(),
+                disk_free_gb: self.disk_free_gb,
+            },
+        );
+        for change in changes {
+            self.apply_setting(change);
+        }
         if self.whats_new.ui(ctx, &pal, self.lang) {
             self.mark_whats_new_seen();
         }

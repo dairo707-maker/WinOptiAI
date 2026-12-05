@@ -1,6 +1,7 @@
 //! Modulo M5 de WinOptiAI: telemetria real de ultimo uso, inventario + winget y gestor de Inicio.
 
 pub mod app_manager;
+pub mod own_autostart;
 pub mod startup_manager;
 pub mod usage_telemetry;
 

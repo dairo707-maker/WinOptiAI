@@ -861,7 +861,14 @@ impl StorageViewState {
         });
         ui.add_space(6.0);
 
-        draw_summary_bar(ui, pal, TagTone::Neutral, &self.status_banner, None);
+        draw_summary_bar(
+            ui,
+            pal,
+            TagTone::Neutral,
+            &self.status_banner,
+            None,
+            "Almacenamiento",
+        );
         self.ui_task_list(ui, icons, pal);
 
         if trigger_primary {

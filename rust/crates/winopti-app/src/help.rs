@@ -248,6 +248,8 @@ const EXACT: &[(&str, &str)] = &[
     ("novedades", "Muestra las notas de cada versión en formato de lectura."),
     ("informe de fallos", "Muestra los últimos fallos que anotó la app, sin tu nombre de usuario ni el del equipo, para copiarlos o enviarlos. Nada se envía solo."),
     ("copiar informe", "Copia el informe para pegarlo donde quieras. También queda guardado en la carpeta reports de WinOptiAI."),
+    ("reportar", "Abre un informe de este error, sin tu nombre de usuario ni el del equipo, para copiarlo o enviarlo al autor. Nada se envía solo."),
+    ("descargar desde github", "Abre en el navegador la página de la última versión en GitHub, por si la descarga desde la app no funciona. Bajas e instalas WinOptiAI-Setup.exe tú mismo."),
     ("enviar por correo", "Abre un borrador de correo con el informe para el autor de WinOptiAI. Lo revisas y decides si lo envías; nada se envía solo."),
     ("enviar por github", "Abre en GitHub un reporte con el informe ya escrito. Necesitas una cuenta de GitHub y nada se publica sin que lo confirmes."),
     ("github", "Abre la página del proyecto en GitHub."),
@@ -260,6 +262,27 @@ const EXACT: &[(&str, &str)] = &[
     ("finalizar recorrido", "Termina el recorrido. Puedes repetirlo con el botón Tour."),
     ("prueba rapida", QUICK_CHECK),
     ("repetir prueba", QUICK_CHECK),
+    // Configuracion
+    ("configuracion", "Abre la configuración: actualizaciones, inicio con Windows, Guardia SRE y alertas, tema, idioma y animaciones."),
+    ("actualizaciones", "Versión instalada, búsqueda automática de versiones nuevas de WinOptiAI y un botón para buscar ahora."),
+    ("inicio y bandeja", "Si WinOptiAI abre al iniciar Windows, si abre junto al reloj sin ventana y si muestra el widget flotante al cerrar."),
+    ("guardia y alertas", "Alivio automático de memoria, modo eficiencia, alerta de disco casi lleno y Vigía diario."),
+    ("apariencia", "Tema claro u oscuro, idioma y animaciones de la app."),
+    ("buscar actualizaciones solas", "Al abrir la app y cada 12 horas consulta en GitHub si hay una versión nueva y te avisa. Nunca descarga ni instala sola."),
+    ("buscar ahora", "Abre Acerca de y consulta ya en GitHub si hay una versión nueva de WinOptiAI. Solo consulta."),
+    ("abrir winoptiai al iniciar windows", "Hace que WinOptiAI se abra solo al entrar a Windows. No pide permisos de administrador; desmárcalo para quitarlo."),
+    ("abrir en la bandeja al iniciar windows", "Al entrar a Windows la app abre junto al reloj, sin mostrar su ventana. La abres con un clic en su icono."),
+    ("mostrar el widget flotante", "Al cerrar la ventana con la X aparece un widget pequeño con la memoria, el procesador y el disco. La app sigue junto al reloj."),
+    ("alivio automatico de memoria ram", "Si la memoria libre se queda bajo el umbral unos minutos, pone en modo eficiencia los programas de segundo plano. No cierra nada."),
+    ("umbral de ram libre", "Cuánta memoria libre debe quedar para que actúe el alivio automático. Se guarda al soltar el control."),
+    ("usar recomendado", "Pone el umbral recomendado para la memoria de este equipo."),
+    ("modo eficiencia para programas de segundo plano", "Deja que AI Boost y el alivio automático pongan en modo eficiencia (EcoQoS) los programas que no usas: gastan menos energía. No cierra nada."),
+    ("alerta de disco casi lleno", "Te avisa, como mucho una vez al día, si en C: quedan menos GB libres que este número. En 0 no avisa."),
+    ("vigia diario", "A las horas elegidas revisa si hay programas por actualizar y temporales para limpiar, y te avisa. No cambia nada."),
+    ("horario del vigia", "Marca o desmarca esta hora para la revisión del Vigía diario. Siempre queda al menos una."),
+    ("tema oscuro", "Usa colores oscuros en toda la app."),
+    ("tema claro", "Usa colores claros en toda la app."),
+    ("animaciones de la app", "Enciende o apaga las transiciones y las barras que se mueven. Apagadas, la app trabaja un poco más liviana."),
 ];
 
 /// Ayudas por comienzo del texto (para etiquetas que agregan un dato: "RAM: 72 %").
@@ -509,7 +532,7 @@ mod tests {
     }
 
     /// Archivos con botones de la interfaz.
-    const SOURCES: [(&str, &str); 17] = [
+    const SOURCES: [(&str, &str); 19] = [
         ("main.rs", include_str!("main.rs")),
         ("apps_view.rs", include_str!("apps_view.rs")),
         ("storage_view.rs", include_str!("storage_view.rs")),
@@ -536,6 +559,8 @@ mod tests {
         ("fx.rs", include_str!("fx.rs")),
         ("treemap.rs", include_str!("treemap.rs")),
         ("widgets.rs", include_str!("widgets.rs")),
+        ("error_report.rs", include_str!("error_report.rs")),
+        ("settings_dialog.rs", include_str!("settings_dialog.rs")),
     ];
 
     #[test]

@@ -55,6 +55,11 @@ pub struct SREPolicyConfig {
     pub daily_watch_last_slot: String,
     pub daily_watch_last_signature: String,
     pub daily_watch_last_sent_ts: f64,
+    /// Animaciones propias de la app (transiciones y barras que se mueven). Tambien se apagan
+    /// solas si Windows las tiene apagadas o esta el ahorro de bateria (ventana Configuracion).
+    pub animations_enabled: bool,
+    /// Ultima alerta de disco C: casi lleno (segundos desde 1970): como mucho una al dia.
+    pub last_disk_alert_ts: f64,
 }
 
 impl Default for SREPolicyConfig {
@@ -84,8 +89,29 @@ impl Default for SREPolicyConfig {
             daily_watch_last_slot: String::new(),
             daily_watch_last_signature: String::new(),
             daily_watch_last_sent_ts: 0.0,
+            animations_enabled: true,
+            last_disk_alert_ts: 0.0,
         }
     }
+}
+
+/// Pausa entre dos alertas de disco casi lleno.
+pub const DISK_ALERT_EVERY_SECS: f64 = 24.0 * 3600.0;
+
+/// Toca avisar que C: esta casi lleno: la alerta esta encendida (umbral mayor que 0), hay un dato
+/// real del disco, queda menos libre que el umbral y paso un dia desde la ultima alerta (o el
+/// reloj del equipo retrocedio).
+pub fn disk_alert_due(
+    threshold_gb: f64,
+    free_gb: f64,
+    total_gb: f64,
+    last_alert_ts: f64,
+    now_ts: f64,
+) -> bool {
+    threshold_gb > 0.0
+        && total_gb > 0.0
+        && free_gb < threshold_gb
+        && (now_ts - last_alert_ts >= DISK_ALERT_EVERY_SECS || now_ts < last_alert_ts)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

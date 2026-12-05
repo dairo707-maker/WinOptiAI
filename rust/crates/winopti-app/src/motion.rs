@@ -25,7 +25,8 @@ impl Default for MotionPerformanceGuard {
 
 impl MotionPerformanceGuard {
     pub fn should_animate(&mut self, heavy_task_active: bool) -> bool {
-        if heavy_task_active {
+        // Apagadas en Configuracion, o una tarea pesada en marcha: sin animaciones.
+        if heavy_task_active || !crate::widgets::app_animations() {
             return false;
         }
         if self.last_check.elapsed().as_secs_f32() >= 2.0 {

@@ -452,6 +452,7 @@ impl MaintenanceViewState {
             TagTone::Neutral,
             &self.status_banner,
             self.busy_label().as_deref(),
+            "Mantenimiento",
         );
 
         match self.sub_tab {

@@ -111,7 +111,9 @@ fn live_sampler_process_tracker_and_focus_cycle_run_cleanly() {
 #[test]
 fn boost_trim_rules_and_agent_runtimes_follow_v0610() {
     use std::time::Duration;
-    use winopti_process::process_manager::{boost_allows_trim, BoostOrigin, TRIM_COOLDOWN_SECS};
+    use winopti_process::process_manager::{
+        boost_allows_trim, boost_applies_ecoqos, BoostOrigin, TRIM_COOLDOWN_SECS,
+    };
 
     // Solo el AI Boost manual compacta memoria, y con pausa entre compactaciones.
     assert!(boost_allows_trim(BoostOrigin::Manual, None));
@@ -125,6 +127,12 @@ fn boost_trim_rules_and_agent_runtimes_follow_v0610() {
     ));
     assert!(!boost_allows_trim(BoostOrigin::Auto, None));
     assert!(!boost_allows_trim(BoostOrigin::Cool, None));
+
+    // EcoQoS: AI Boost y el alivio automatico siguen la opcion de Configuracion; Enfriar siempre.
+    assert!(boost_applies_ecoqos(BoostOrigin::Manual, true));
+    assert!(!boost_applies_ecoqos(BoostOrigin::Manual, false));
+    assert!(!boost_applies_ecoqos(BoostOrigin::Auto, false));
+    assert!(boost_applies_ecoqos(BoostOrigin::Cool, false));
 
     // Runtimes de agentes IA y herramientas de desarrollo: nunca se cierran ni se tocan.
     for name in ["node.exe", "bash.exe", "git.exe", "agy.exe", "codex.exe"] {

@@ -145,6 +145,39 @@ fn installer_waits_for_the_app_to_close_itself_when_updating() {
 }
 
 #[test]
+fn open_with_windows_is_owned_by_the_app_after_the_first_install() {
+    let iss = ISS.replace("\r\n", "\n");
+    // La casilla del asistente solo aparece en una instalacion nueva: una actualizacion silenciosa
+    // (la de Acerca de) no vuelve a activar el inicio si la persona lo quito en Configuracion.
+    let task = iss
+        .lines()
+        .find(|l| l.starts_with("Name: \"autostart\""))
+        .expect("tarea autostart");
+    assert!(task.ends_with("Check: IsFreshInstall"), "{task}");
+    assert!(iss.contains("function IsFreshInstall(): Boolean;"));
+    // Mismo valor que escribe la app (own_autostart.rs) y limpieza al desinstalar.
+    let run_line = iss
+        .lines()
+        .find(|l| l.contains("Tasks: autostart"))
+        .expect("valor Run del instalador");
+    assert!(run_line.contains(r#"Subkey: "Software\Microsoft\Windows\CurrentVersion\Run""#));
+    assert!(run_line.contains(r#"ValueName: "{#MyAppName}""#) && run_line.contains("--minimized"));
+    for part in [
+        "procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);",
+        "RegDeleteValue(HKCU, RunKey, '{#MyAppName}');",
+        "RegDeleteValue(HKCU, ApprovedKey, '{#MyAppName}');",
+    ] {
+        assert!(iss.contains(part), "{part}");
+    }
+    let own = include_str!("../../winopti-apps/src/own_autostart.rs");
+    assert!(own.contains(
+        r#"pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";"#
+    ));
+    assert!(own.contains(r#"pub const RUN_VALUE: &str = "WinOptiAI";"#));
+    assert!(own.contains(r#"pub const MINIMIZED_ARG: &str = "--minimized";"#));
+}
+
+#[test]
 fn local_signing_is_off_without_certificate_and_uses_sha256_with_timestamp() {
     let test = ps_function("Test-LocalSigning");
     assert!(test.contains("WINOPTIAI_SIGN_PFX") && test.contains("WINOPTIAI_SIGN_SHA1"));

@@ -116,7 +116,9 @@ pt.LaunchNow=Executar {#MyAppName} agora
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"; GroupDescription: "{cm:ShortcutsGroup}"
 Name: "startmenuicon"; Description: "{cm:StartMenuIcon}"; GroupDescription: "{cm:ShortcutsGroup}"
-Name: "autostart"; Description: "{cm:AutoStartTask}"; GroupDescription: "{cm:SreGroup}"; Flags: unchecked
+; Solo en una instalacion nueva: despues lo maneja Configuracion de la app (Inicio y bandeja) y una
+; actualizacion no debe volver a activarlo si la persona lo quito.
+Name: "autostart"; Description: "{cm:AutoStartTask}"; GroupDescription: "{cm:SreGroup}"; Flags: unchecked; Check: IsFreshInstall
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\_internal"
@@ -166,6 +168,20 @@ Type: filesandordirs; Name: "{app}\docs"
 // rust/crates/winopti-app/src/main.rs (lo comprueba release_packaging.rs).
 const
   AppMutexName = 'Local\TRODAI_WinOptiAI_Rust_Instance';
+  // Clave de desinstalacion de este AppId (existe si ya hay una version instalada).
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F9D4A1C-3E2B-49A7-9C5D-7F120A98B31E}_is1';
+  // "Abrir con Windows": el mismo valor que escribe la app (winopti-apps/src/own_autostart.rs).
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  ApprovedKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
+
+// Instalacion nueva (no una actualizacion): solo entonces se ofrece abrir con Windows.
+function IsFreshInstall(): Boolean;
+var
+  S: String;
+begin
+  Result := not (RegQueryStringValue(HKCU, UninstallKey, 'UninstallString', S) or
+                 RegQueryStringValue(HKLM, UninstallKey, 'UninstallString', S));
+end;
 
 function AppIsRunning(): Boolean;
 begin
@@ -213,4 +229,22 @@ end;
 function InitializeUninstall(): Boolean;
 begin
   Result := AskUntilClosed(FmtMessage(SetupMessage(msgUninstallAppRunningError), ['{#MyAppName}']));
+end;
+
+// Al desinstalar quita "Abrir con Windows" si abre esta instalacion: lo pudo activar la ventana
+// Configuracion de la app, y el registro de desinstalacion no lo conoce. Si abre otra copia (por
+// ejemplo la portable), se respeta.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Cmd: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    if RegQueryStringValue(HKCU, RunKey, '{#MyAppName}', Cmd) and
+       (Pos(Lowercase(ExpandConstant('{app}\{#MyAppExeName}')), Lowercase(Cmd)) > 0) then
+    begin
+      RegDeleteValue(HKCU, RunKey, '{#MyAppName}');
+      RegDeleteValue(HKCU, ApprovedKey, '{#MyAppName}');
+    end;
+  end;
 end;

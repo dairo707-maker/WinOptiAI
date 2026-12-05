@@ -7,8 +7,8 @@ use winopti_process::background_apps::{
     MIN_BG_RAM_MB,
 };
 use winopti_process::process_manager::{
-    run_ai_boost_for, terminate_zombie_worker, AiBoostReport, BoostOrigin, FocusModeManager,
-    ProcessEntry, ProcessTracker, ZombieWorker,
+    boost_applies_ecoqos, run_ai_boost_for, terminate_zombie_worker, AiBoostReport, BoostOrigin,
+    FocusModeManager, ProcessEntry, ProcessTracker, ZombieWorker,
 };
 use winopti_win32::purge_standby_memory_list;
 
@@ -89,6 +89,9 @@ pub struct ProcessesViewState {
     tasks: ViewTasks<ProcBgMsg>,
     confirm_modal: Option<ConfirmCloseTarget>,
     pub audit_dirty: bool,
+    /// Opcion de Configuracion "Modo eficiencia (EcoQoS) para programas de segundo plano": la
+    /// siguen AI Boost y el alivio automatico (Enfriar siempre lo aplica).
+    pub ecoqos_background: bool,
 }
 
 impl Default for ProcessesViewState {
@@ -113,6 +116,7 @@ impl Default for ProcessesViewState {
             tasks: ViewTasks::new("Procesos"),
             confirm_modal: None,
             audit_dirty: false,
+            ecoqos_background: true,
         }
     }
 }
@@ -158,15 +162,18 @@ impl ProcessesViewState {
     }
 
     fn trigger_boost(&mut self, origin: BoostOrigin) {
+        let ecoqos = boost_applies_ecoqos(origin, self.ecoqos_background);
         let title = match origin {
-            BoostOrigin::Manual => "Aplicando AI Boost (RAM + EcoQoS)...",
+            BoostOrigin::Manual if ecoqos => "Aplicando AI Boost (RAM + EcoQoS)...",
+            BoostOrigin::Manual => "Aplicando AI Boost (RAM)...",
             BoostOrigin::Auto => "Alivio automático de RAM (EcoQoS)...",
             BoostOrigin::Cool => "Enfriar: EcoQoS en apps de segundo plano...",
         };
+        let setting = self.ecoqos_background;
         self.tasks
             .spawn("boost", title, MEMORY_LANE, false, move |tx| {
-                let rep = run_ai_boost_for(origin);
-                let msg = boost_summary(origin, &rep);
+                let rep = run_ai_boost_for(origin, setting);
+                let msg = boost_summary(origin, &rep, ecoqos);
                 let (actor, action) = match origin {
                     BoostOrigin::Manual => ("IA Boost", "ai_boost"),
                     BoostOrigin::Auto => ("SRE Auto", "sre_auto"),
@@ -490,6 +497,7 @@ impl ProcessesViewState {
                 self.status_banner
             ),
             busy_lbl.as_deref(),
+            "Procesos",
         );
 
         let needle = self.search.trim().to_ascii_lowercase();
@@ -996,8 +1004,16 @@ impl ProcessesViewState {
     }
 }
 
-fn boost_summary(origin: BoostOrigin, rep: &AiBoostReport) -> String {
+fn boost_summary(origin: BoostOrigin, rep: &AiBoostReport, ecoqos: bool) -> String {
     match origin {
+        // Con el modo eficiencia apagado en Configuracion no se menciona EcoQoS.
+        BoostOrigin::Manual if !ecoqos && rep.trim_paused => {
+            "AI Boost: compactación en pausa, la última fue hace menos de 2 min (protección antivirus). El modo eficiencia está apagado en Configuración.".to_string()
+        }
+        BoostOrigin::Manual if !ecoqos => format!(
+            "AI Boost: {:.1} MB liberados | {} compactados (modo eficiencia apagado en Configuración).",
+            rep.freed_mb, rep.trimmed_processes
+        ),
         BoostOrigin::Manual if rep.trim_paused => format!(
             "AI Boost: EcoQoS en {} apps | compactación en pausa: la última fue hace menos de 2 min (protección antivirus).",
             rep.ecoqos_applied

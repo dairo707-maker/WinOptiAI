@@ -24,6 +24,7 @@ const SVG_ALERT: &[u8] = include_bytes!("../../../../assets/icons/alert.svg");
 const SVG_CHECK: &[u8] = include_bytes!("../../../../assets/icons/check.svg");
 const SVG_CLOSE: &[u8] = include_bytes!("../../../../assets/icons/close.svg");
 const SVG_POWER: &[u8] = include_bytes!("../../../../assets/icons/power.svg");
+const SVG_SETTINGS: &[u8] = include_bytes!("../../../../assets/icons/settings.svg");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IconId {
@@ -45,11 +46,12 @@ pub enum IconId {
     Check,
     Close,
     Power,
+    Settings,
 }
 
 impl IconId {
     #[cfg(test)]
-    pub const ALL: [IconId; 18] = [
+    pub const ALL: [IconId; 19] = [
         IconId::Overview,
         IconId::Storage,
         IconId::Process,
@@ -68,6 +70,7 @@ impl IconId {
         IconId::Check,
         IconId::Close,
         IconId::Power,
+        IconId::Settings,
     ];
 
     pub fn svg_bytes(self) -> &'static [u8] {
@@ -90,6 +93,7 @@ impl IconId {
             IconId::Check => SVG_CHECK,
             IconId::Close => SVG_CLOSE,
             IconId::Power => SVG_POWER,
+            IconId::Settings => SVG_SETTINGS,
         }
     }
 
@@ -113,6 +117,7 @@ impl IconId {
             IconId::Check => "check",
             IconId::Close => "close",
             IconId::Power => "power",
+            IconId::Settings => "settings",
         }
     }
 }

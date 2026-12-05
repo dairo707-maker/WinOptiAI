@@ -13,11 +13,22 @@ use crate::help::WithHelp;
 use crate::theme::TrodaiPalette;
 use crate::widgets::RaiseRequest;
 
+/// Que informe se muestra.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ReportKind {
+    /// Desde Acerca de: los ultimos fallos anotados.
+    #[default]
+    Latest,
+    /// Se abrio sola al arrancar porque la app se cerro de golpe la vez anterior.
+    AfterCrash,
+    /// «Reportar» de un error que se vio en pantalla.
+    Error,
+}
+
 #[derive(Default)]
 pub struct CrashReportState {
     pub open: bool,
-    /// Se abrio sola al arrancar porque la app se cerro de golpe la vez anterior.
-    after_crash: bool,
+    kind: ReportKind,
     report: String,
     /// Donde quedo guardado el informe completo (se guarda la primera vez que se usa).
     saved: Option<PathBuf>,
@@ -28,17 +39,21 @@ pub struct CrashReportState {
 impl CrashReportState {
     /// Al abrir la app despues de un cierre inesperado.
     pub fn show_after_crash(&mut self, report: String) {
-        self.reset(report);
-        self.after_crash = true;
+        self.reset(ReportKind::AfterCrash, report);
     }
 
     /// Desde Acerca de: los ultimos fallos anotados, si los hay.
     pub fn show_latest(&mut self, report: Option<String>) {
-        self.reset(report.unwrap_or_default());
-        self.after_crash = false;
+        self.reset(ReportKind::Latest, report.unwrap_or_default());
     }
 
-    fn reset(&mut self, report: String) {
+    /// «Reportar» de un error en pantalla: el informe de ese error.
+    pub fn show_error(&mut self, report: String) {
+        self.reset(ReportKind::Error, report);
+    }
+
+    fn reset(&mut self, kind: ReportKind, report: String) {
+        self.kind = kind;
         self.report = report;
         self.saved = None;
         self.status.clear();
@@ -66,17 +81,16 @@ impl CrashReportState {
         let mut keep_open = true;
         let mut close_clicked = false;
         let has_report = !self.report.trim().is_empty();
-        let title = if self.after_crash {
-            "WinOptiAI se cerró de forma inesperada"
-        } else {
-            "Informe de fallos"
+        let title = match self.kind {
+            ReportKind::AfterCrash => "WinOptiAI se cerró de forma inesperada",
+            ReportKind::Error => "Reportar un error",
+            ReportKind::Latest => "Informe de fallos",
         };
-        let intro = if self.after_crash {
-            "La última vez la app se cerró por un fallo. Quedó anotado en este informe, sin tu nombre de usuario ni el del equipo. Si lo envías, ayudas a corregirlo; nada se envía solo."
-        } else if has_report {
-            "Estos son los últimos fallos que anotó la app, sin tu nombre de usuario ni el del equipo. Si los envías, ayudas a corregirlos; nada se envía solo."
-        } else {
-            "La app no ha anotado ningún fallo. Si algo no funciona bien, puedes contarlo en GitHub."
+        let intro = match self.kind {
+            ReportKind::AfterCrash => "La última vez la app se cerró por un fallo. Quedó anotado en este informe, sin tu nombre de usuario ni el del equipo. Si lo envías, ayudas a corregirlo; nada se envía solo.",
+            ReportKind::Error => "Este es el error que viste y dónde pasó, sin tu nombre de usuario ni el del equipo. Si lo envías, ayudas a corregirlo; nada se envía solo.",
+            ReportKind::Latest if has_report => "Estos son los últimos fallos y errores que anotó la app, sin tu nombre de usuario ni el del equipo. Si los envías, ayudas a corregirlos; nada se envía solo.",
+            ReportKind::Latest => "La app no ha anotado ningún fallo. Si algo no funciona bien, puedes contarlo en GitHub.",
         };
         let screen = ctx.screen_rect();
         let window_id = egui::Id::new("crash_report_window");
@@ -211,14 +225,21 @@ mod tests {
     fn opens_after_a_crash_or_from_about_without_report() {
         let mut st = CrashReportState::default();
         st.show_after_crash("Informe de fallo de WinOptiAI".into());
-        assert!(st.open && st.after_crash && st.raise.pending());
+        assert!(st.open && st.kind == ReportKind::AfterCrash && st.raise.pending());
         assert!(!st.report.is_empty());
 
         // Desde Acerca de sin fallos anotados: se abre igual y lo dice.
         st.open = false;
         st.status = "viejo".into();
         st.show_latest(None);
-        assert!(st.open && !st.after_crash);
+        assert!(st.open && st.kind == ReportKind::Latest);
         assert!(st.report.is_empty() && st.status.is_empty() && st.saved.is_none());
+
+        // «Reportar» de un error en pantalla: su propio informe, aunque la ventana ya estuviera
+        // abierta con otro.
+        st.status = "viejo".into();
+        st.show_error("Informe de error de WinOptiAI 1.0.0".into());
+        assert!(st.open && st.kind == ReportKind::Error && st.status.is_empty());
+        assert!(st.report.starts_with("Informe de error"));
     }
 }

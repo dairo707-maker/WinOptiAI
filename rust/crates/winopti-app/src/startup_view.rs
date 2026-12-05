@@ -483,7 +483,14 @@ impl StartupViewState {
             TagTone::Neutral
         };
         let busy_lbl = self.busy_label();
-        draw_summary_bar(ui, pal, sum_tone, &summary, busy_lbl.as_deref());
+        draw_summary_bar(
+            ui,
+            pal,
+            sum_tone,
+            &summary,
+            busy_lbl.as_deref(),
+            "Inicio de Windows",
+        );
 
         let q = self.search.trim().to_ascii_lowercase();
         let mut filtered_indices: Vec<usize> = self

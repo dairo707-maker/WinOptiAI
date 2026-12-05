@@ -114,14 +114,26 @@ pub fn boost_allows_trim(origin: BoostOrigin, since_last_trim: Option<Duration>)
     }
 }
 
-/// AI Boost segun su origen: aplica las reglas antivirus (v0.6.10) y la pausa entre compactaciones.
-pub fn run_ai_boost_for(origin: BoostOrigin) -> AiBoostReport {
+/// Si este AI Boost pone en modo eficiencia (EcoQoS) los programas de segundo plano. Enfriar
+/// siempre lo hace (es su razon de ser); el manual y el automatico siguen la opcion "Modo
+/// eficiencia (EcoQoS) para programas de segundo plano" de Configuracion, como en la v0.6.x.
+pub fn boost_applies_ecoqos(origin: BoostOrigin, ecoqos_setting: bool) -> bool {
+    match origin {
+        BoostOrigin::Cool => true,
+        BoostOrigin::Manual | BoostOrigin::Auto => ecoqos_setting,
+    }
+}
+
+/// AI Boost segun su origen: aplica las reglas antivirus (v0.6.10), la pausa entre compactaciones
+/// y la opcion de EcoQoS de Configuracion.
+pub fn run_ai_boost_for(origin: BoostOrigin, ecoqos_setting: bool) -> AiBoostReport {
     let since = LAST_TRIM_AT
         .lock()
         .ok()
         .and_then(|g| g.map(|t| t.elapsed()));
     let allow_trim = boost_allows_trim(origin, since);
-    let mut rep = run_ai_boost(allow_trim, true, 120.0);
+    let apply_ecoqos = boost_applies_ecoqos(origin, ecoqos_setting);
+    let mut rep = run_ai_boost(allow_trim, apply_ecoqos, 120.0);
     rep.trim_paused = origin == BoostOrigin::Manual && !allow_trim;
     if rep.trimmed_processes > 0 {
         if let Ok(mut g) = LAST_TRIM_AT.lock() {

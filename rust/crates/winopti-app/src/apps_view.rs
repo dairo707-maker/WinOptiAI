@@ -935,7 +935,14 @@ impl AppsViewState {
             TagTone::Neutral
         };
         let busy_lbl = self.busy_label();
-        draw_summary_bar(ui, pal, sum_tone, &summary, busy_lbl.as_deref());
+        draw_summary_bar(
+            ui,
+            pal,
+            sum_tone,
+            &summary,
+            busy_lbl.as_deref(),
+            "Aplicaciones",
+        );
 
         let rows: Vec<TableRow> = filtered_indices
             .iter()

@@ -46,12 +46,25 @@ pub const KIND_APP_CLOSED: &str = "la app se cerró por un fallo interno";
 /// Un fallo en una tarea en segundo plano la detiene, pero la app sigue abierta.
 pub const KIND_TASK_FAILED: &str = "fallo interno en una tarea (la app siguió abierta)";
 pub const KIND_WINDOWS_ERROR: &str = "la app se cerró por un error de Windows";
+/// Un error que la app mostró en pantalla (por ejemplo «No se pudo conectar con GitHub ... (código
+/// 12029)»): la app siguió abierta (decisión del propietario, v1.0.0).
+pub const KIND_ACTION_ERROR: &str = "error en una acción (la app siguió abierta)";
+
+/// Comienzo del título de cada clase de informe.
+const CRASH_REPORT_TITLE: &str = "Informe de fallo de WinOptiAI";
+const ERROR_REPORT_TITLE: &str = "Informe de error de WinOptiAI";
 
 const TRUNCATED_NOTE: &str = "\n\n(Informe recortado: el completo quedó copiado en el portapapeles y guardado en la carpeta reports de WinOptiAI. Pégalo aquí si puedes.)";
 
 /// Hora local con el formato de las anotaciones ("2026-12-04 10:58:03").
 fn now_text() -> String {
     Local::now().format(TIME_FORMAT).to_string()
+}
+
+/// La anotación es de un cierre de la app. Los fallos de tareas y los errores de acciones no lo
+/// son: la app siguió abierta y no se avisa al volver a abrirla.
+pub fn closes_app(kind: &str) -> bool {
+    kind == KIND_APP_CLOSED || kind == KIND_WINDOWS_ERROR
 }
 
 /// Una anotacion de crash.log: cabecera y una linea "Campo: valor" por dato.
@@ -123,6 +136,17 @@ pub fn install(dir: PathBuf, version: &'static str) {
         previous(info);
     }));
     set_native_crash_handler(on_native_crash);
+}
+
+/// Anota en crash.log un error que la app mostró en pantalla, con dónde pasó y el mensaje tal cual.
+pub fn record_error(dir: &Path, place: &str, message: &str) -> std::io::Result<()> {
+    let entry = format_entry(
+        &now_text(),
+        APP_VERSION,
+        KIND_ACTION_ERROR,
+        &[("Dónde", place), ("Mensaje", message)],
+    );
+    append_entry(dir, &entry)
 }
 
 fn on_native_crash(crash: &NativeCrash) {
@@ -277,10 +301,7 @@ pub fn pending_entries(log: &str, since_ts: f64) -> Option<Vec<CrashEntry>> {
         .into_iter()
         .filter(|e| e.when >= since)
         .collect();
-    recent
-        .iter()
-        .any(|e| e.kind != KIND_TASK_FAILED)
-        .then_some(recent)
+    recent.iter().any(|e| closes_app(&e.kind)).then_some(recent)
 }
 
 /// Informe con los ultimos fallos anotados (para enviarlo desde Acerca de). `None` si no hay.
@@ -302,13 +323,50 @@ pub fn build_report_with(
 ) -> String {
     let start = entries.len().saturating_sub(MAX_REPORT_ENTRIES);
     let mut out = format!(
-        "Informe de fallo de WinOptiAI {APP_VERSION} (sin nombre de usuario ni de equipo)\nWindows: {windows}\n\n"
+        "{CRASH_REPORT_TITLE} {APP_VERSION} (sin nombre de usuario ni de equipo)\nWindows: {windows}\n\n"
     );
     for e in &entries[start..] {
         out.push_str(&e.text);
         out.push('\n');
     }
     anonymize(out.trim_end(), names)
+}
+
+/// Informe de un solo error que se vio en pantalla (botón «Reportar»), sin datos de este equipo.
+pub fn error_report(place: &str, message: &str) -> String {
+    error_report_with(
+        &now_text(),
+        place,
+        message,
+        &windows_build(),
+        &personal_names(),
+    )
+}
+
+/// [`error_report`] con la hora, la versión de Windows y los nombres a quitar dados.
+pub fn error_report_with(
+    when: &str,
+    place: &str,
+    message: &str,
+    windows: &str,
+    names: &[(String, &'static str)],
+) -> String {
+    let message = message.replace(['\r', '\n'], " ");
+    let text = format!(
+        "{ERROR_REPORT_TITLE} {APP_VERSION} (sin nombre de usuario ni de equipo)\nWindows: {windows}\nHora: {when}\nDónde: {}\nMensaje: {}",
+        place.trim(),
+        message.trim()
+    );
+    anonymize(&text, names)
+}
+
+/// "error" para el informe de un error en pantalla y "fallo" para el de los fallos anotados.
+fn report_word(report: &str) -> &'static str {
+    if report.starts_with(ERROR_REPORT_TITLE) {
+        "error"
+    } else {
+        "fallo"
+    }
 }
 
 /// "compilación 26200.7171 (25H2)", leido del Registro (solo lectura).
@@ -440,7 +498,10 @@ fn fit_url(prefix: &str, report: &str, max: usize, crlf: bool) -> String {
 
 /// Borrador de correo con el informe, para [`REPORT_EMAIL`].
 pub fn mailto_url(report: &str) -> String {
-    let subject = format!("WinOptiAI {APP_VERSION}: informe de fallo");
+    let subject = format!(
+        "WinOptiAI {APP_VERSION}: informe de {}",
+        report_word(report)
+    );
     let prefix = format!(
         "mailto:{REPORT_EMAIL}?subject={}&body=",
         percent_encode(&subject)
@@ -450,7 +511,10 @@ pub fn mailto_url(report: &str) -> String {
 
 /// Reporte nuevo en GitHub con el informe ya escrito (la persona decide si lo publica).
 pub fn github_issue_url(report: &str) -> String {
-    let title = format!("Informe de fallo en WinOptiAI {APP_VERSION}");
+    let title = format!(
+        "Informe de {} en WinOptiAI {APP_VERSION}",
+        report_word(report)
+    );
     let prefix = format!(
         "{REPO_WEB_URL}/issues/new?title={}&body=",
         percent_encode(&title)
@@ -458,9 +522,14 @@ pub fn github_issue_url(report: &str) -> String {
     fit_url(&prefix, report, MAX_ISSUE_URL_CHARS, false)
 }
 
-/// Guarda el informe completo en `reports\informe-fallo-AAAAMMDD-HHMMSS.txt`.
+/// Guarda el informe completo en `reports\informe-fallo-AAAAMMDD-HHMMSS.txt` (o `informe-error-...`
+/// si es el de un error en pantalla).
 pub fn save_report(dir: &Path, report: &str) -> Option<PathBuf> {
-    let name = format!("informe-fallo-{}.txt", Local::now().format("%Y%m%d-%H%M%S"));
+    let name = format!(
+        "informe-{}-{}.txt",
+        report_word(report),
+        Local::now().format("%Y%m%d-%H%M%S")
+    );
     let path = dir.join(REPORTS_DIR_NAME).join(name);
     atomic_write_text(&path, report).ok().map(|_| path)
 }
@@ -604,6 +673,60 @@ mod tests {
             issue.len() > MAX_ISSUE_URL_CHARS - 200,
             "aprovecha el espacio"
         );
+    }
+
+    #[test]
+    fn errors_shown_on_screen_are_logged_but_never_count_as_a_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let msg = "No se pudo conectar con GitHub: envío: no se pudo conectar con el servidor; revise internet, el firewall o el antivirus (código 12029)";
+        record_error(dir.path(), "Acerca de: buscar actualizaciones", msg).unwrap();
+        let log = fs::read_to_string(dir.path().join(CRASH_LOG_NAME)).unwrap();
+        let entries = parse_entries(&log);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].kind, KIND_ACTION_ERROR);
+        assert!(entries[0]
+            .text
+            .contains("Dónde: Acerca de: buscar actualizaciones\n"));
+        assert!(entries[0].text.contains("(código 12029)\n"));
+        // Entra en el informe de Acerca de, pero no hace aparecer el aviso de cierre al abrir.
+        assert!(latest_report(dir.path())
+            .unwrap()
+            .contains("(código 12029)"));
+        assert_eq!(pending_entries(&log, 1.0), None);
+        assert!(!closes_app(KIND_ACTION_ERROR) && !closes_app(KIND_TASK_FAILED));
+        assert!(closes_app(KIND_APP_CLOSED) && closes_app(KIND_WINDOWS_ERROR));
+        // Con un cierre en la misma sesion, el error de antes acompana al informe.
+        let both = format!(
+            "{log}{}",
+            entry("2099-01-01 00:00:00", KIND_APP_CLOSED, "cierre")
+        );
+        assert_eq!(pending_entries(&both, 1.0).map(|e| e.len()), Some(2));
+    }
+
+    #[test]
+    fn a_single_error_report_reads_alone_and_hides_personal_names() {
+        let names = vec![("Dairo".to_string(), "<usuario>")];
+        let report = error_report_with(
+            "2026-12-05 09:10:11",
+            "Aplicaciones",
+            "No se pudo abrir C:\\Users\\Dairo\\x.log\r\n(código 5)",
+            "compilación 26200.7171 (25H2)",
+            &names,
+        );
+        assert!(report.starts_with(ERROR_REPORT_TITLE), "{report}");
+        assert!(report.contains("Hora: 2026-12-05 09:10:11\nDónde: Aplicaciones\n"));
+        assert!(
+            report.ends_with("Mensaje: No se pudo abrir C:\\Users\\<usuario>\\x.log  (código 5)")
+        );
+        assert!(!report.contains("Dairo"));
+        // Correo, GitHub y archivo dicen "error"; el informe de fallos sigue diciendo "fallo".
+        assert!(mailto_url(&report).contains("informe%20de%20error"));
+        assert!(github_issue_url(&report).contains("title=Informe%20de%20error%20en"));
+        assert!(mailto_url("Informe de fallo de WinOptiAI").contains("informe%20de%20fallo"));
+        let dir = tempfile::tempdir().unwrap();
+        let saved = save_report(dir.path(), &report).unwrap();
+        let name = saved.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("informe-error-"), "{name}");
     }
 
     #[test]

@@ -33,9 +33,10 @@ pub use process::{
     terminate_process_pid, trim_process_working_set, visible_window_pids,
 };
 pub use registry::{
-    list_reg_subkeys, multi_sz_has_text, pending_windows_reboot, read_onedrive_accounts,
-    read_reg_raw_values, read_reg_values, read_uninstall_program_tokens, reg_entry_exists,
-    set_reg_binary_value, OneDriveRegistryAccount, PendingReboot, RegHive, RegRawVal, RegVal,
+    delete_reg_value, list_reg_subkeys, multi_sz_has_text, pending_windows_reboot,
+    read_onedrive_accounts, read_reg_raw_values, read_reg_values, read_uninstall_program_tokens,
+    reg_entry_exists, set_reg_binary_value, set_reg_string_value, OneDriveRegistryAccount,
+    PendingReboot, RegHive, RegRawVal, RegVal,
 };
 pub use shell::{
     cmd_shell_line, extract_file_icon_rgba, launch_installer_visible, open_uri_or_tool,

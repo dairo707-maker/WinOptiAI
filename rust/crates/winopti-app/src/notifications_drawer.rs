@@ -6,6 +6,7 @@ use egui::{Align, Align2, FontId, Layout, Rounding, Stroke, Vec2};
 use winopti_core::i18n::{tr, Lang};
 use winopti_core::notifications::{NotificationCenter, NotificationItem};
 
+use crate::error_report;
 use crate::help::WithHelp;
 use crate::task_queue::{self, format_elapsed};
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
@@ -251,6 +252,25 @@ impl NotificationsDrawerState {
                                                         jump_tab = Some(tab);
                                                         self.open = false;
                                                     }
+                                                }
+                                                // Un error: su informe, listo para copiar o
+                                                // enviar. El de una tarea detenida muestra los
+                                                // fallos anotados, donde esta el detalle.
+                                                if it.kind == "ERROR"
+                                                    && error_report::report_button(
+                                                        ui,
+                                                        pal,
+                                                        &format!("Centro de avisos: {}", it.title),
+                                                        &it.detail,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    if it.title == error_report::TASK_FAILED_TITLE {
+                                                        error_report::request(
+                                                            error_report::ReportRequest::Latest,
+                                                        );
+                                                    }
+                                                    self.open = false;
                                                 }
                                             },
                                         );

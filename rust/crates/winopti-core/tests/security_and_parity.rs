@@ -12,7 +12,9 @@ use winopti_core::safety_guard::{
     is_protected_path, is_protected_process_name, is_safe_to_touch_file, PreOpBackupManager,
     QuarantineVault,
 };
-use winopti_core::sre_policy::{SREPolicyConfig, SREPolicyEngine};
+use winopti_core::sre_policy::{
+    disk_alert_due, SREPolicyConfig, SREPolicyEngine, DISK_ALERT_EVERY_SECS,
+};
 
 #[test]
 fn static_av_friendly_and_zero_emoji_guardrails() {
@@ -165,6 +167,38 @@ fn sre_policy_parses_v0610_config_and_enforces_hysteresis() {
         .unwrap();
     assert_eq!(eng.read_recent_audit(10).len(), 1);
     let _ = SREPolicyConfig::default();
+    // Claves nuevas de la 1.0.0 (ventana Configuracion): un config.json viejo las toma por defecto.
+    assert!(eng.config.animations_enabled);
+    assert_eq!(eng.config.last_disk_alert_ts, 0.0);
+    assert_eq!(eng.config.storage_alert_threshold_gb, 2.0);
+}
+
+#[test]
+fn disk_alert_waits_a_day_and_can_be_turned_off() {
+    let day = DISK_ALERT_EVERY_SECS;
+    // Queda 1,5 GB de 256 GB y el umbral es 2 GB: avisa la primera vez.
+    assert!(disk_alert_due(2.0, 1.5, 256.0, 0.0, 1_000_000.0));
+    // No repite antes de un dia; si despues sigue lleno, vuelve a avisar.
+    assert!(!disk_alert_due(
+        2.0,
+        1.5,
+        256.0,
+        1_000_000.0,
+        1_000_000.0 + day - 1.0
+    ));
+    assert!(disk_alert_due(
+        2.0,
+        1.5,
+        256.0,
+        1_000_000.0,
+        1_000_000.0 + day
+    ));
+    // Con espacio suficiente, umbral 0 (apagada) o sin dato del disco: no avisa.
+    assert!(!disk_alert_due(2.0, 2.5, 256.0, 0.0, 1_000_000.0));
+    assert!(!disk_alert_due(0.0, 0.1, 256.0, 0.0, 1_000_000.0));
+    assert!(!disk_alert_due(2.0, 0.0, 0.0, 0.0, 1_000_000.0));
+    // Si el reloj del equipo retrocedio, no se queda callada para siempre.
+    assert!(disk_alert_due(2.0, 1.5, 256.0, 9_000_000.0, 1_000_000.0));
 }
 
 #[test]
