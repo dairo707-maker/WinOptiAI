@@ -1,0 +1,5 @@
+Verificacion (05/12/2026, Claude Code):
+- Reproducido aqui con TMP en forma corta (SCRATC~1): falla sin el arreglo y
+  pasa con el.
+- cargo test --workspace --offline: 157 aprobadas, 0 fallidas. clippy -D
+  warnings y fmt --check sin avisos.
