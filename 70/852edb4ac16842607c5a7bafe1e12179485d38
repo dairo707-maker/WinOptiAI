@@ -5,3 +5,5 @@ Verificacion (05/12/2026, Claude Code):
 - Causa: «Buscar ahora» y Acerca de no guardaban last_update_check_ts; solo lo hacia
   la busqueda automatica (poll_auto_update), asi que «Última consulta» quedaba con la
   fecha de la ultima busqueda sola.
+
+En pantalla (05/12/2026, copia instalada): «Buscar ahora» respondio 'No hay actualizacion disponible: ya tienes la version mas reciente (v1.0.0)' y «Última consulta» paso de 04/12/2026 19:10 a 05/12/2026 01:30; config.json guardo last_update_check_ts de las 01:30:32.
