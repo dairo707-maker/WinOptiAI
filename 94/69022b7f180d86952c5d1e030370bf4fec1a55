@@ -1,0 +1,6 @@
+Verificacion (05/12/2026, Claude Code):
+- /releases/latest = v1.0.0 con Setup, Portable y SHA256SUMS; el Setup
+  descargado coincide con su SHA-256.
+- check_for_updates('0.6.10') del codigo Python real: "Nueva actualizacion
+  disponible: v1.0.0". updater_real_download (--ignored) aprobada.
+- Copia instalada actualizada al build publicado (mismo hash).
