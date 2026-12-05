@@ -1,0 +1,5 @@
+Verificacion (05/12/2026, Claude Code):
+- Caso real de este equipo: Run\WinOptiAI = "...\WinOptiAI.exe" --minimized (lo creo el
+  instalador) y config.json con start_minimized_to_tray = false.
+- cargo test -p winopti-app --offline -j 2: 55 aprobadas (incluye la prueba nueva).
+- cargo clippy -p winopti-app --all-targets -- -D warnings: sin avisos. cargo fmt --all --check.
