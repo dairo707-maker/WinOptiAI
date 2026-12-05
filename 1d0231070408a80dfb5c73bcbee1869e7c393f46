@@ -1,0 +1,10 @@
+Verificacion (05/12/2026, Claude Code):
+- cargo test -p winopti-core --test updater_real_download -- --ignored --nocapture:
+  "v0.6.10 descargado y verificado: 43542936 bytes", 5,84 s; la carpeta temporal
+  quedo borrada y el instalador no se ejecuto.
+- Causa del fallo de actualizacion reportado por el propietario ("No se pudo conectar
+  con GitHub"): una regla del cortafuegos de Bitdefender que bloqueaba
+  %LOCALAPPDATA%\Programs\WinOptiAI\WinOptiAI.exe desde el incidente ATC del 30/11.
+  Con permiso del propietario se cambio a Permitir; despues, desde la app: "No hay
+  actualizacion disponible: ya tienes la version mas reciente (v1.0.0)".
+- Suite completa (cargo test --workspace) y clippy -D warnings en verde.
