@@ -7,3 +7,5 @@ Verificacion (05/12/2026, Claude Code):
 - cargo test -p winopti-app: 57 aprobadas. cargo test -p winopti-core --lib (17) y
   --test security_and_parity (9) aprobadas. clippy -p winopti-core -p winopti-app
   --all-targets -D warnings y fmt --all --check sin avisos.
+
+En pantalla (05/12/2026, copia instalada): el pie de la barra lateral dice «Sistema listo».
