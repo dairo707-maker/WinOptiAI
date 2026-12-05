@@ -550,6 +550,9 @@ impl StartupViewState {
                 };
                 let (state_lbl, state_col) = if it.enabled {
                     ("ACTIVA", pal.tag_ok)
+                } else if it.location_kind == "SERVICE" {
+                    // Un servicio sin activar no esta pausado: Windows lo abre cuando hace falta.
+                    ("MANUAL", pal.text_muted)
                 } else {
                     ("PAUSADA", pal.text_muted)
                 };

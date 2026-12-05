@@ -232,11 +232,22 @@ pub fn classify_startup_item(
 ///
 /// Lo que ya no arranca con Windows no se vuelve a sugerir para desactivar: queda "LISTO".
 /// Si es esencial (seguridad, hardware o nube) y alguien lo desactivo, se sugiere "REACTIVAR".
+/// Un servicio esencial en inicio manual no: asi lo dejo Windows o su fabricante.
 pub fn apply_enabled_state(item: &mut StartupItem) {
     if item.enabled {
         return;
     }
-    if item.protected {
+    if item.protected && item.location_kind == "SERVICE" {
+        // Un servicio sin activar esta en inicio manual (los deshabilitados no se listan) y la
+        // app nunca pausa lo protegido. Caso real (04/12/2026): con Bitdefender como antivirus,
+        // Windows deja en manual los servicios de Microsoft Defender; sugerir REACTIVAR era una
+        // falsa alarma, tambien en la Prueba rapida.
+        item.recommendation = "MANTENER".to_string();
+        item.rec_tone = "ok".to_string();
+        item.reason =
+            "Servicio esencial con inicio manual: Windows lo abre cuando hace falta. No hay que cambiarlo"
+                .to_string();
+    } else if item.protected {
         item.recommendation = "REACTIVAR".to_string();
         item.rec_tone = "warn".to_string();
         item.reason =
@@ -245,8 +256,12 @@ pub fn apply_enabled_state(item: &mut StartupItem) {
     } else {
         item.recommendation = "LISTO".to_string();
         item.rec_tone = "ok".to_string();
-        item.reason =
-            "Ya no arranca con Windows; reactívalo solo si lo necesitas al iniciar".to_string();
+        item.reason = if item.location_kind == "SERVICE" {
+            "Inicio manual: no arranca con Windows; se abre solo si un programa lo pide"
+        } else {
+            "Ya no arranca con Windows; reactívalo solo si lo necesitas al iniciar"
+        }
+        .to_string();
     }
 }
 

@@ -333,3 +333,62 @@ fn disabled_startup_items_are_not_suggested_again() {
         ["DESACTIVAR", "REACTIVAR", "PAUSAR", "MANTENER", "LISTO"]
     );
 }
+
+/// Caso real del 04/12/2026: con Bitdefender como antivirus, Windows deja en inicio manual los
+/// servicios de Microsoft Defender. No es algo que reactivar (falsa alarma en Inicio y en la
+/// Prueba rapida); un servicio comun en manual si queda LISTO.
+#[test]
+fn essential_services_in_manual_start_are_not_flagged_to_reactivate() {
+    use winopti_apps::apply_enabled_state;
+    let now = 1_800_000_000.0;
+    let defender = r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.25110.5-0";
+    let mut svcs = classify_third_party_services(
+        &[
+            ServiceRow {
+                name: "WinDefend".into(),
+                display_name: "Servicio Antivirus de Microsoft Defender".into(),
+                path_name: format!(r#""{defender}\MsMpEng.exe""#),
+                start_mode: "Manual".into(),
+            },
+            ServiceRow {
+                name: "WdNisSvc".into(),
+                display_name: "Servicio de inspección de red de Microsoft Defender".into(),
+                path_name: format!(r#""{defender}\NisSrv.exe""#),
+                start_mode: "Manual".into(),
+            },
+            ServiceRow {
+                name: "JuegoUpdater".into(),
+                display_name: "Actualizador del juego".into(),
+                path_name: r"C:\Juegos\updater.exe".into(),
+                start_mode: "Manual".into(),
+            },
+            ServiceRow {
+                name: "bdagent-svc".into(),
+                display_name: "Bitdefender Auxiliary Service".into(),
+                path_name: r#""C:\Program Files\Bitdefender\bdservicehost.exe""#.into(),
+                start_mode: "Auto".into(),
+            },
+        ],
+        &HashMap::new(),
+        &HashMap::new(),
+        Some(now),
+    );
+    for item in &mut svcs {
+        apply_enabled_state(item);
+    }
+    let rec = |name: &str| {
+        let it = svcs.iter().find(|i| i.entry_name == name).expect(name);
+        (it.enabled, it.protected, it.recommendation.as_str())
+    };
+    assert_eq!(rec("WinDefend"), (false, true, "MANTENER"));
+    assert_eq!(rec("WdNisSvc"), (false, true, "MANTENER"));
+    assert_eq!(rec("JuegoUpdater"), (false, false, "LISTO"));
+    assert_eq!(rec("bdagent-svc"), (true, true, "MANTENER"));
+    assert!(svcs.iter().all(|i| i.recommendation != "REACTIVAR"));
+    let windefend = svcs.iter().find(|i| i.entry_name == "WinDefend").unwrap();
+    assert!(
+        windefend.reason.contains("inicio manual"),
+        "{}",
+        windefend.reason
+    );
+}
