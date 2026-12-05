@@ -1,0 +1,12 @@
+Verificacion (04/12/2026, Claude Code):
+- cargo fmt --all -- --check: sin cambios.
+- cargo test --workspace --offline -j 2 --no-fail-fast: 136 pasaron, 0 fallaron,
+  1 ignorada (consulta real a GitHub, a mano). Incluye
+  essential_services_in_manual_start_are_not_flagged_to_reactivate.
+- cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings: limpio.
+- Origen: revision en pantalla de la 1.0.0 instalada. Inicio mostraba REACTIVAR en
+  "Servicio Antivirus de Microsoft Defender" y "Servicio de inspeccion de red de
+  Microsoft Defender" (PAUSADA, servicio) y la Prueba rapida del Tour (paso 8) decia
+  "2 esenciales desactivados" con la sugerencia de reactivarlos.
+- La regla REACTIVAR entro hoy en c0693eb (lo ya desactivado queda LISTO); este
+  commit la acota a lo que de verdad alguien apago.
