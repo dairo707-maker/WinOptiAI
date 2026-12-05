@@ -70,9 +70,9 @@ use winopti_storage::junk_scanner::scan_junk_targets;
 use winopti_win32::{
     apply_window_theme_for_current_thread, center_window_in_primary_work_area, disk_usage_gb,
     get_memory_snapshot, is_user_admin, legacy_python_mutex_name, named_mutex_exists,
-    notify_existing_instance, primary_work_area, run_elevated_command, set_app_user_model_id,
-    show_info_message, MemorySnapshot, SingleInstanceGuard, SystemTrayHandle, TrayCommand,
-    TrayMenuState,
+    notify_existing_instance, park_window, primary_work_area, run_elevated_command,
+    set_app_user_model_id, show_info_message, MemorySnapshot, SingleInstanceGuard,
+    SystemTrayHandle, TrayCommand, TrayMenuState,
 };
 
 use crate::about_updater_dialog::AboutUpdaterDialogState;
@@ -261,12 +261,14 @@ struct WinOptiRustApp {
     notifications: NotificationsDrawerState,
     tray: Option<SystemTrayHandle>,
     tray_rx: Option<Receiver<TrayCommand>>,
+    /// HWND de la ventana principal (para estacionarla en la bandeja, ver `park_window`).
+    root_hwnd: isize,
 }
 
 impl WinOptiRustApp {
     /// `pending_crash`: informe del cierre inesperado de la sesion anterior, si lo hubo.
     fn new(cc: &eframe::CreationContext<'_>, pending_crash: Option<String>) -> Self {
-        center_root_window(cc);
+        let root_hwnd = center_root_window(cc);
         install_embedded_fonts(&cc.egui_ctx);
         let policy_ro = SREPolicyEngine::open_readonly(None);
         let sre_guard =
@@ -280,6 +282,11 @@ impl WinOptiRustApp {
             Lang::from_code(&config.language)
         };
         let start_minimized = std::env::args().any(|a| a == "--minimized");
+        if start_minimized {
+            // Estacionada desde el inicio: invisible, sin boton en la barra, pero viva para que
+            // el widget flotante y la vigilancia funcionen (una ventana oculta no se redibuja).
+            let _ = park_window(root_hwnd, true);
+        }
 
         // Hilo FIFO dedicado para escribir muestras en metrics.sqlite sin bloquear la UI.
         let (metrics_tx, metrics_rx) = mpsc::channel::<MetricSample>();
@@ -395,6 +402,7 @@ impl WinOptiRustApp {
             exit_after_elevation: false,
             tray_hint_shown: false,
             main_window_hidden: start_minimized,
+            root_hwnd,
             hud_visible: start_minimized && config.floating_hud_enabled,
             hud_applied_pos: false,
             hud_last_pos: None,
@@ -685,6 +693,9 @@ impl WinOptiRustApp {
     }
 
     fn restore_from_tray_or_hud(&mut self, ctx: &egui::Context) {
+        if self.main_window_hidden {
+            let _ = park_window(self.root_hwnd, false);
+        }
         self.main_window_hidden = false;
         self.hud_visible = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -1146,7 +1157,11 @@ impl eframe::App for WinOptiRustApp {
         if ctx.input(|i| i.viewport().close_requested()) && !self.force_quit && self.tray.is_some()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            // Estacionada (no oculta): asi Windows la sigue redibujando y el widget flotante y la
+            // vigilancia en segundo plano siguen vivos. Si no se puede, se oculta como antes.
+            if !park_window(self.root_hwnd, true) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
             self.main_window_hidden = true;
             if self.config.floating_hud_enabled {
                 self.hud_visible = true;
@@ -1279,8 +1294,9 @@ impl eframe::App for WinOptiRustApp {
         } else {
             0.0
         };
-        if self.hud_visible && self.main_window_hidden {
-            ctx.request_repaint_after(Duration::from_secs(1));
+        if self.main_window_hidden {
+            // Estacionada en la bandeja: 1 cuadro por segundo con el widget y 1 cada 2 s sin el.
+            ctx.request_repaint_after(Duration::from_secs(if self.hud_visible { 1 } else { 2 }));
         } else if animate {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else if heavy_task || self.about_updater.is_busy() {
@@ -1797,7 +1813,11 @@ impl eframe::App for WinOptiRustApp {
                 self.hud_last_pos.or_else(|| {
                     primary_work_area().map(|(_l, _t, r, b)| {
                         let ppp = ctx.pixels_per_point().max(1.0);
-                        [r as f32 / ppp - 306.0, b as f32 / ppp - 134.0]
+                        [
+                            r as f32 / ppp - (floating_hud::HUD_W + 14.0),
+                            b as f32 / ppp
+                                - (floating_hud::HUD_H + floating_hud::HUD_FOOTER_H + 14.0),
+                        ]
                     })
                 })
             } else {
@@ -2648,14 +2668,18 @@ fn load_viewport_icon() -> Option<egui::IconData> {
 /// Windows la colocaba en cascada (y = 78 en una pantalla de 1366x768) y los ultimos 47 px
 /// quedaban detras de la barra de tareas. Se hace al crear la app: eframe aun no la muestra
 /// (la hace visible tras el primer cuadro), asi que no hay saltos.
-fn center_root_window(cc: &eframe::CreationContext<'_>) {
+/// Devuelve el HWND de la ventana principal (0 si no se pudo obtener).
+fn center_root_window(cc: &eframe::CreationContext<'_>) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let Ok(handle) = cc.window_handle() else {
-        return;
+        return 0;
     };
     if let RawWindowHandle::Win32(win32) = handle.as_raw() {
-        let _ = center_window_in_primary_work_area(win32.hwnd.get());
+        let hwnd = win32.hwnd.get();
+        let _ = center_window_in_primary_work_area(hwnd);
+        return hwnd;
     }
+    0
 }
 
 /// Idioma de los avisos previos a la ventana (la misma regla que `WinOptiRustApp::new`).
@@ -2710,7 +2734,9 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([980.0, 650.0])
         .with_title(format!("WinOptiAI {APP_VERSION}"));
     if std::env::args().any(|a| a == "--minimized") {
-        viewport = viewport.with_visible(false);
+        // Sin activar: al arrancar con Windows queda estacionada (ver `park_window`) y eframe
+        // la "muestra" tras el primer cuadro sin quitarle el foco a lo que la persona use.
+        viewport = viewport.with_visible(false).with_active(false);
     }
     if let Some(icon) = load_viewport_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));

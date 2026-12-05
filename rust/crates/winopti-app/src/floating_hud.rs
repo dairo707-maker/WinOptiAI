@@ -7,8 +7,7 @@ use egui::{
     ViewportBuilder, ViewportCommand, ViewportId,
 };
 
-use crate::help::WithHelp;
-use crate::icons::IconAtlas;
+use crate::icons::{IconAtlas, IconId, IconTint};
 use crate::theme::TrodaiPalette;
 
 const HUD_CAPACITY: usize = 40;
@@ -125,49 +124,72 @@ fn draw_mini_sparkline(
     }
 }
 
-struct MetricColSpec<'a> {
-    title: &'a str,
-    primary_val: &'a str,
-    sub_val: &'a str,
-    data: &'a VecDeque<f32>,
+/// Tamano del widget compacto (1.0.1): cabe en una esquina sin tapar nada.
+pub const HUD_W: f32 = 196.0;
+pub const HUD_H: f32 = 58.0;
+/// Alto extra cuando hay un aviso (una linea).
+pub const HUD_FOOTER_H: f32 = 16.0;
+
+/// Una columna compacta: "RAM 87%" arriba y la minigrafica debajo. El detalle va en la ayuda.
+#[allow(clippy::too_many_arguments)]
+fn draw_metric(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    pal: &TrodaiPalette,
+    title: &str,
+    value: &str,
+    data: &VecDeque<f32>,
     color: Color32,
-    max_val: f32,
+    tip: &str,
+) {
+    let painter = ui.painter_at(rect);
+    painter.text(
+        Pos2::new(rect.left(), rect.top() + 6.0),
+        egui::Align2::LEFT_CENTER,
+        title,
+        FontId::monospace(8.5),
+        pal.text_muted,
+    );
+    painter.text(
+        Pos2::new(rect.right(), rect.top() + 6.0),
+        egui::Align2::RIGHT_CENTER,
+        value,
+        FontId::monospace(10.0),
+        color,
+    );
+    let spark = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 13.0), rect.max);
+    draw_mini_sparkline(&painter, spark, data, color, 100.0, pal);
+    // Ayuda con el detalle; la zona no captura clics para no estorbar el arrastre.
+    ui.interact(rect, ui.id().with(title), Sense::hover())
+        .on_hover_text(tip);
 }
 
-fn draw_metric_col(ui: &mut egui::Ui, pal: &TrodaiPalette, spec: &MetricColSpec<'_>) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(spec.title)
-                    .font(FontId::monospace(9.0))
-                    .color(pal.text_muted),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(spec.primary_val)
-                        .font(FontId::monospace(10.5))
-                        .strong()
-                        .color(spec.color),
-                );
-            });
-        });
-        let w = ui.available_width().max(48.0);
-        let (sp_rect, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
-        draw_mini_sparkline(
-            ui.painter(),
-            sp_rect,
-            spec.data,
-            spec.color,
-            spec.max_val,
-            pal,
+/// Boton de icono de 16 px pintado a mano (el widget es muy pequeno para botones normales).
+fn hud_icon_button(
+    ui: &mut egui::Ui,
+    icons: &mut IconAtlas,
+    pal: &TrodaiPalette,
+    rect: Rect,
+    icon: IconId,
+    tint: IconTint,
+    tip: &str,
+) -> egui::Response {
+    let resp = ui
+        .interact(rect, ui.id().with(tip), Sense::click())
+        .on_hover_text(tip);
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, Rounding::ZERO, pal.bg_hover);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if let Some(tid) = icons.get(ui.ctx(), icon, tint, pal) {
+        ui.painter().image(
+            tid,
+            rect.shrink(3.0),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
         );
-        ui.label(
-            egui::RichText::new(spec.sub_val)
-                .font(FontId::monospace(8.8))
-                .color(pal.text_secondary),
-        );
-    });
+    }
+    resp
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -182,7 +204,11 @@ pub fn draw_floating_hud(
 ) -> (HudAction, Option<[f32; 2]>) {
     let show_footer =
         snap.alert_label.is_some() || snap.ram_low_alert || snap.focus_active || snap.cool_active;
-    let hud_h = if show_footer { 120.0 } else { 96.0 };
+    let hud_h = if show_footer {
+        HUD_H + HUD_FOOTER_H
+    } else {
+        HUD_H
+    };
 
     let mut builder = ViewportBuilder::default()
         .with_title("WinOptiAI HUD")
@@ -191,7 +217,7 @@ pub fn draw_floating_hud(
         .with_always_on_top()
         .with_taskbar(false)
         .with_resizable(false)
-        .with_inner_size([292.0, hud_h]);
+        .with_inner_size([HUD_W, hud_h]);
     if let Some([x, y]) = initial_pos {
         builder = builder.with_position(Pos2::new(x, y));
     }
@@ -206,24 +232,23 @@ pub fn draw_floating_hud(
             action = HudAction::HideHud;
         }
 
-        let border_col = if snap.alert_is_risk {
-            pal.tag_risk
-        } else if snap.alert_label.is_some() || snap.ram_low_alert {
-            pal.tag_warn
-        } else {
-            pal.border_strong
-        };
+        let warn = snap.alert_label.is_some() || snap.ram_low_alert;
         let status_col = if snap.alert_is_risk {
             pal.tag_risk
-        } else if snap.alert_label.is_some() || snap.ram_low_alert {
+        } else if warn {
             pal.tag_warn
         } else {
             pal.tag_ok
         };
-        let bg_fill = if pal.is_dark {
-            Color32::from_rgba_unmultiplied(10, 15, 29, 238)
+        let border_col = if snap.alert_is_risk || warn {
+            status_col
         } else {
-            Color32::from_rgba_unmultiplied(248, 250, 252, 242)
+            pal.border_strong
+        };
+        let bg_fill = if pal.is_dark {
+            Color32::from_rgba_unmultiplied(10, 15, 29, 240)
+        } else {
+            Color32::from_rgba_unmultiplied(248, 250, 252, 244)
         };
 
         egui::CentralPanel::default()
@@ -239,7 +264,9 @@ pub fn draw_floating_hud(
                     status_col,
                 );
 
-                // Se registra primero el area de arrastre/contexto para que los botones encima tengan prioridad.
+                // Fondo: arrastrar mueve el widget, doble clic abre la app y clic derecho da el
+                // menu. Se registra primero para que los botones de encima tengan prioridad. El
+                // arrastre empieza al mover el mouse (no al presionar) para no robar los clics.
                 let bg_resp = ui.interact(
                     outer,
                     egui::Id::new("winopti_hud_drag_bg"),
@@ -247,9 +274,6 @@ pub fn draw_floating_hud(
                 );
                 if bg_resp.hovered() {
                     vctx.set_cursor_icon(CursorIcon::Grab);
-                    if vctx.input(|i| i.pointer.primary_pressed()) {
-                        vctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                    }
                 }
                 if bg_resp.drag_started_by(egui::PointerButton::Primary) {
                     vctx.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -257,231 +281,201 @@ pub fn draw_floating_hud(
                 if bg_resp.double_clicked() {
                     action = HudAction::RestoreMain;
                 }
-                bg_resp.context_menu(|menu_ui| {
-                    if crate::widgets::button(menu_ui, "Abrir WinOptiAI").clicked() {
-                        action = HudAction::RestoreMain;
-                        menu_ui.close_menu();
-                    }
-                    if crate::widgets::button(menu_ui, "Ocultar widget (solo reloj)").clicked() {
-                        action = HudAction::HideHud;
-                        menu_ui.close_menu();
-                    }
-                    menu_ui.separator();
-                    if crate::widgets::button(menu_ui, "Salir de WinOptiAI").clicked() {
-                        action = HudAction::QuitApp;
-                        menu_ui.close_menu();
-                    }
-                });
-
-                egui::Frame::none()
-                    .inner_margin(egui::Margin::symmetric(8.0, 6.0))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        ui.add_space(1.0);
-
-                        // Cabecera con titulo de estado y 3 controles: Abrir, Ocultar (-), Salir (x)
-                        ui.horizontal(|ui| {
-                            let hdr_w = (ui.available_width() - 88.0).max(96.0);
-                            let (hdr_rect, _) =
-                                ui.allocate_exact_size(Vec2::new(hdr_w, 18.0), Sense::hover());
-
-                            let mut x = hdr_rect.left();
-                            if let Some(tid) = logo_tid {
-                                let lrect = Rect::from_center_size(
-                                    Pos2::new(x + 6.0, hdr_rect.center().y),
-                                    Vec2::splat(12.0),
-                                );
-                                ui.painter().image(
-                                    tid,
-                                    lrect,
-                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                                x += 16.0;
-                            }
-                            ui.painter().text(
-                                Pos2::new(x, hdr_rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                "WinOptiAI",
-                                FontId::monospace(10.0),
-                                pal.text_primary,
-                            );
-                            x += 64.0;
-                            ui.painter().circle_filled(
-                                Pos2::new(x, hdr_rect.center().y),
-                                3.0,
-                                status_col,
-                            );
-                            let status_lbl = if snap.alert_is_risk {
-                                "ALERTA"
-                            } else if snap.alert_label.is_some() || snap.ram_low_alert {
-                                "AVISO"
-                            } else {
-                                "OK"
-                            };
-                            ui.painter().text(
-                                Pos2::new(x + 7.0, hdr_rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                status_lbl,
-                                FontId::monospace(9.0),
-                                status_col,
-                            );
-
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 3.0;
-                                    let quit_btn = egui::Button::new(
-                                        egui::RichText::new("x")
-                                            .font(FontId::monospace(9.5))
-                                            .color(pal.tag_risk),
-                                    )
-                                    .min_size(Vec2::new(18.0, 16.0))
-                                    .rounding(Rounding::ZERO);
-                                    if ui.add(quit_btn).help("Salir de WinOptiAI").clicked() {
-                                        action = HudAction::QuitApp;
-                                    }
-
-                                    let hide_btn = egui::Button::new(
-                                        egui::RichText::new("-")
-                                            .font(FontId::monospace(9.5))
-                                            .color(pal.text_secondary),
-                                    )
-                                    .min_size(Vec2::new(18.0, 16.0))
-                                    .rounding(Rounding::ZERO);
-                                    if ui
-                                        .add(hide_btn)
-                                        .help("Ocultar widget (solo reloj)")
-                                        .clicked()
-                                    {
-                                        action = HudAction::HideHud;
-                                    }
-
-                                    let open_btn = egui::Button::new(
-                                        egui::RichText::new("Abrir")
-                                            .font(FontId::monospace(9.0))
-                                            .color(pal.text_primary),
-                                    )
-                                    .min_size(Vec2::new(38.0, 16.0))
-                                    .fill(pal.bg_glass)
-                                    .rounding(Rounding::ZERO);
-                                    if ui.add(open_btn).help("Abrir WinOptiAI").clicked() {
-                                        action = HudAction::RestoreMain;
-                                    }
-                                },
-                            );
-                        });
-
-                        // 3 minigraficas simetricas
-                        let ram_col = if snap.ram_low_alert {
-                            pal.tag_risk
-                        } else {
-                            pal.accent
-                        };
-                        let cpu_col = if snap.cpu_pct >= 80.0 {
-                            pal.tag_warn
-                        } else {
-                            pal.motion_blue
-                        };
-                        let disk_col = if snap.disk_pct >= 85.0 {
-                            pal.tag_warn
-                        } else {
-                            pal.tag_ok
-                        };
-                        let cpu_sub = match snap.cpu_temp_c {
-                            Some(t) if t > 0.0 => format!("{t:.0} C"),
-                            _ => format!("C:{:.0}G", snap.disk_free_gb),
-                        };
-                        ui.columns(3, |cols| {
-                            draw_metric_col(
-                                &mut cols[0],
-                                pal,
-                                &MetricColSpec {
-                                    title: "RAM",
-                                    primary_val: &format!("{:.0}%", snap.ram_pct),
-                                    sub_val: &format!("{:.1}G lib.", snap.ram_free_gb),
-                                    data: &history.ram_pct,
-                                    color: ram_col,
-                                    max_val: 100.0,
-                                },
-                            );
-                            draw_metric_col(
-                                &mut cols[1],
-                                pal,
-                                &MetricColSpec {
-                                    title: "CPU",
-                                    primary_val: &format!("{:.0}%", snap.cpu_pct),
-                                    sub_val: &cpu_sub,
-                                    data: &history.cpu_pct,
-                                    color: cpu_col,
-                                    max_val: 100.0,
-                                },
-                            );
-                            draw_metric_col(
-                                &mut cols[2],
-                                pal,
-                                &MetricColSpec {
-                                    title: "DISCO",
-                                    primary_val: &format!("{:.0}%", snap.disk_pct),
-                                    sub_val: &format!("{:.1}M/s", snap.net_mbps),
-                                    data: &history.disk_pct,
-                                    color: disk_col,
-                                    max_val: 100.0,
-                                },
-                            );
-                        });
-
-                        // Franja sutil de alertas y modos
-                        if show_footer {
-                            let msg = if let Some(ref lbl) = snap.alert_label {
-                                lbl.clone()
-                            } else if snap.ram_low_alert {
-                                format!(
-                                    "RAM libre bajo umbral ({:.1} / {:.1} GB)",
-                                    snap.ram_free_gb, snap.ram_threshold_gb
-                                )
-                            } else if snap.focus_active && snap.cool_active {
-                                "Enfoque + Enfriar activos".to_string()
-                            } else if snap.focus_active {
-                                "Modo Enfoque activo".to_string()
-                            } else {
-                                "Modo Enfriar activo".to_string()
-                            };
-                            ui.horizontal(|ui| {
-                                ui.add_sized(
-                                    [
-                                        ui.available_width()
-                                            - if snap.ram_low_alert { 48.0 } else { 4.0 },
-                                        16.0,
-                                    ],
-                                    egui::Label::new(
-                                        egui::RichText::new(msg)
-                                            .font(FontId::monospace(9.0))
-                                            .color(status_col),
-                                    )
-                                    .truncate(),
-                                );
-                                if snap.ram_low_alert {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            let boost_btn = egui::Button::new(
-                                                egui::RichText::new("Boost")
-                                                    .font(FontId::monospace(9.0))
-                                                    .color(pal.text_primary),
-                                            )
-                                            .min_size(Vec2::new(42.0, 16.0))
-                                            .fill(pal.bg_active)
-                                            .rounding(Rounding::ZERO);
-                                            if ui.add(boost_btn).help("Boost").clicked() {
-                                                action = HudAction::TriggerAiBoost;
-                                            }
-                                        },
-                                    );
-                                }
-                            });
+                bg_resp
+                    .on_hover_text("Arrastra para moverlo | Doble clic: abrir WinOptiAI | Clic derecho: más opciones")
+                    .context_menu(|menu_ui| {
+                        if crate::widgets::button(menu_ui, "Abrir WinOptiAI").clicked() {
+                            action = HudAction::RestoreMain;
+                            menu_ui.close_menu();
+                        }
+                        if crate::widgets::button(menu_ui, "Ocultar widget (solo reloj)").clicked()
+                        {
+                            action = HudAction::HideHud;
+                            menu_ui.close_menu();
+                        }
+                        menu_ui.separator();
+                        if crate::widgets::button(menu_ui, "Salir de WinOptiAI").clicked() {
+                            action = HudAction::QuitApp;
+                            menu_ui.close_menu();
                         }
                     });
+
+                let inner = outer.shrink2(Vec2::new(7.0, 5.0));
+                // Cabecera: logo, punto de estado y dos iconos (abrir y ocultar).
+                let hdr_y = inner.top() + 8.0;
+                let mut x = inner.left();
+                if let Some(tid) = logo_tid {
+                    ui.painter().image(
+                        tid,
+                        Rect::from_center_size(Pos2::new(x + 5.5, hdr_y), Vec2::splat(11.0)),
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    x += 15.0;
+                }
+                ui.painter().circle_filled(Pos2::new(x + 3.0, hdr_y), 3.0, status_col);
+                let status_lbl = if snap.alert_is_risk {
+                    "ALERTA"
+                } else if warn {
+                    "AVISO"
+                } else {
+                    "OK"
+                };
+                ui.painter().text(
+                    Pos2::new(x + 10.0, hdr_y),
+                    egui::Align2::LEFT_CENTER,
+                    status_lbl,
+                    FontId::monospace(8.5),
+                    status_col,
+                );
+                let close_r =
+                    Rect::from_center_size(Pos2::new(inner.right() - 8.0, hdr_y), Vec2::splat(16.0));
+                let open_r = close_r.translate(Vec2::new(-18.0, 0.0));
+                if hud_icon_button(
+                    ui,
+                    icons,
+                    pal,
+                    open_r,
+                    IconId::Overview,
+                    IconTint::Open,
+                    "Abrir WinOptiAI",
+                )
+                .clicked()
+                {
+                    action = HudAction::RestoreMain;
+                }
+                if hud_icon_button(
+                    ui,
+                    icons,
+                    pal,
+                    close_r,
+                    IconId::Close,
+                    IconTint::Secondary,
+                    "Ocultar el widget (vuelve desde el icono de la bandeja). Salir: clic derecho",
+                )
+                .clicked()
+                {
+                    action = HudAction::HideHud;
+                }
+
+                // 3 metricas en una fila.
+                let ram_col = if snap.ram_low_alert {
+                    pal.tag_risk
+                } else {
+                    pal.accent
+                };
+                let cpu_col = if snap.cpu_pct >= 80.0 {
+                    pal.tag_warn
+                } else {
+                    pal.motion_blue
+                };
+                let disk_col = if snap.disk_pct >= 85.0 {
+                    pal.tag_warn
+                } else {
+                    pal.tag_ok
+                };
+                let row_top = inner.top() + 18.0;
+                let gap = 6.0;
+                let col_w = (inner.width() - gap * 2.0) / 3.0;
+                let col = |i: f32| {
+                    Rect::from_min_size(
+                        Pos2::new(inner.left() + i * (col_w + gap), row_top),
+                        Vec2::new(col_w, 30.0),
+                    )
+                };
+                let cpu_tip = match snap.cpu_temp_c {
+                    Some(t) if t > 0.0 => format!("Procesador: {:.0} % | {t:.0} °C", snap.cpu_pct),
+                    _ => format!("Procesador: {:.0} % de uso", snap.cpu_pct),
+                };
+                draw_metric(
+                    ui,
+                    col(0.0),
+                    pal,
+                    "RAM",
+                    &format!("{:.0}%", snap.ram_pct),
+                    &history.ram_pct,
+                    ram_col,
+                    &format!(
+                        "Memoria en uso: {:.0} % | {:.1} GB libres",
+                        snap.ram_pct, snap.ram_free_gb
+                    ),
+                );
+                draw_metric(
+                    ui,
+                    col(1.0),
+                    pal,
+                    "CPU",
+                    &format!("{:.0}%", snap.cpu_pct),
+                    &history.cpu_pct,
+                    cpu_col,
+                    &cpu_tip,
+                );
+                draw_metric(
+                    ui,
+                    col(2.0),
+                    pal,
+                    "C:",
+                    &format!("{:.0}%", snap.disk_pct),
+                    &history.disk_pct,
+                    disk_col,
+                    &format!(
+                        "Disco C: {:.0} % ocupado | {:.0} GB libres | Red {:.1} MB/s",
+                        snap.disk_pct, snap.disk_free_gb, snap.net_mbps
+                    ),
+                );
+
+                // Linea de aviso o modo activo.
+                if show_footer {
+                    let msg = if let Some(ref lbl) = snap.alert_label {
+                        lbl.clone()
+                    } else if snap.ram_low_alert {
+                        format!(
+                            "RAM libre baja ({:.1} / {:.1} GB)",
+                            snap.ram_free_gb, snap.ram_threshold_gb
+                        )
+                    } else if snap.focus_active && snap.cool_active {
+                        "Enfoque + Enfriar activos".to_string()
+                    } else if snap.focus_active {
+                        "Modo Enfoque activo".to_string()
+                    } else {
+                        "Modo Enfriar activo".to_string()
+                    };
+                    let line_y = inner.bottom() - 6.0;
+                    let boost_r = Rect::from_center_size(
+                        Pos2::new(inner.right() - 8.0, line_y),
+                        Vec2::splat(16.0),
+                    );
+                    let text_w = if snap.ram_low_alert {
+                        inner.width() - 22.0
+                    } else {
+                        inner.width()
+                    };
+                    let clip = Rect::from_min_size(
+                        Pos2::new(inner.left(), line_y - 7.0),
+                        Vec2::new(text_w, 14.0),
+                    );
+                    ui.painter_at(clip).text(
+                        Pos2::new(inner.left(), line_y),
+                        egui::Align2::LEFT_CENTER,
+                        msg,
+                        FontId::monospace(8.5),
+                        status_col,
+                    );
+                    if snap.ram_low_alert
+                        && hud_icon_button(
+                            ui,
+                            icons,
+                            pal,
+                            boost_r,
+                            IconId::Power,
+                            IconTint::Warn,
+                            "AI Boost: libera memoria ahora",
+                        )
+                        .clicked()
+                    {
+                        action = HudAction::TriggerAiBoost;
+                    }
+                }
             });
     });
 

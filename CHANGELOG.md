@@ -14,8 +14,11 @@ Recupera una limpieza automática de la versión 0.6 que faltaba en la 1.0.0 y h
 
 ### Mejorado
 - **El Explorador y los archivos abiertos desde la app aparecen al frente**, en lugar de quedar detrás de la ventana de WinOptiAI.
+- **Widget flotante más pequeño:** muestra RAM, procesador y disco C: con su minigráfica en una franja compacta. El detalle (GB libres, temperatura, red) aparece al pasar el mouse. Tiene dos iconos: abrir la app y ocultar el widget; para salir de WinOptiAI, clic derecho.
 
 ### Corregido
+- **El widget flotante vuelve a funcionar:** antes, al cerrar la ventana a la bandeja, quedaba congelado: los niveles no cambiaban, los botones no respondían y no se podía mover. Ahora se actualiza cada segundo, sus botones funcionan y puedes arrastrarlo a cualquier lugar de la pantalla. Mientras la app siga abierta, vuelve a aparecer donde lo dejaste.
+- **La vigilancia sigue activa en la bandeja:** con la ventana cerrada a la bandeja, la Guardia SRE, el Vigía diario y los avisos se detenían. Ahora siguen trabajando.
 - **La Bóveda vuelve a limpiarse sola, como en la versión 0.6:** unos segundos después de abrir la app se borran los lotes de Basura (temporales y cachés) que llevan más de 30 días en Cuarentena. Lo demás, como duplicados, residuos o archivos que moviste a mano, se queda hasta que lo restaures o lo borres tú. Si borra algo, lo anota en el historial del Resumen y lo dice en Almacenamiento; si no hay nada viejo, no avisa.
 
 ## [1.0.0] - 2026-12-05
