@@ -1,0 +1,1 @@
+Verificado: cargo fmt, clippy -D warnings y cargo test --workspace en verde; release en dist_rust (portable 14214144 bytes). Sin prueba manual del menu del mapa todavia.
