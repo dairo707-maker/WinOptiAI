@@ -102,6 +102,11 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "btn_about") => "About",
         (Lang::Pt, "btn_about") => "Sobre",
 
+        // Linea de estado al pie de la barra lateral cuando no hay tareas (como la v0.6)
+        (Lang::Es, "status_ready") => "Sistema listo",
+        (Lang::En, "status_ready") => "System ready",
+        (Lang::Pt, "status_ready") => "Sistema pronto",
+
         (Lang::Es, "btn_reload") => "Recargar datos",
         (Lang::En, "btn_reload") => "Reload data",
         (Lang::Pt, "btn_reload") => "Recarregar dados",

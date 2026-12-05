@@ -602,6 +602,60 @@ mod tests {
         assert!(missing.is_empty(), "botones sin ayuda: {missing:#?}");
     }
 
+    /// Cada texto pedido con `tr(idioma, "clave")` y cada pestana lateral tienen traduccion en
+    /// los tres idiomas: `tr` devuelve "" si falta la clave y la etiqueta queda en blanco (paso
+    /// con `status_ready`, el «Sistema listo» del pie de la barra lateral).
+    #[test]
+    fn every_translated_text_exists_in_all_languages() {
+        use winopti_core::i18n::{tr, Lang};
+        let langs = [Lang::Es, Lang::En, Lang::Pt];
+        let mut keys: Vec<String> = Vec::new();
+        for (_name, src) in SOURCES {
+            let mut from = 0;
+            while let Some(pos) = src[from..].find("tr(") {
+                let start = from + pos;
+                from = start + 3;
+                // Solo la funcion tr, no "attr(", "str(" ni otras que terminan en tr.
+                let prev = src[..start].chars().next_back();
+                if prev.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let args = call_args(src, start + 2);
+                if let Some(key) = args.get(1).and_then(|a| literal(a)) {
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+            }
+        }
+        assert!(
+            keys.len() >= 20,
+            "se revisaron muy pocas claves: {}",
+            keys.len()
+        );
+        // Avisos que solo se muestran fuera del espanol (las notas ya estan en espanol).
+        const NOT_IN_SPANISH: [&str; 1] = ["whats_new_spanish_only"];
+        let mut missing = Vec::new();
+        for key in &keys {
+            for lang in langs {
+                if lang == Lang::Es && NOT_IN_SPANISH.contains(&key.as_str()) {
+                    continue;
+                }
+                if tr(lang, key).is_empty() {
+                    missing.push(format!("{key} ({lang:?})"));
+                }
+            }
+        }
+        for tab in crate::NavTab::ALL {
+            for lang in langs {
+                if tab.title_i18n(lang).is_empty() {
+                    missing.push(format!("pestana {tab:?} ({lang:?})"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "textos sin traduccion: {missing:#?}");
+    }
+
     /// Controles armados a mano (no pasan por trodai_button ni widgets::button): cada uno
     /// debe llevar .help(...) antes de su .clicked() o del fin de la instruccion.
     #[test]
