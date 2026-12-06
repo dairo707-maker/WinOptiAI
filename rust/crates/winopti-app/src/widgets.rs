@@ -16,7 +16,13 @@ pub enum ActionRole {
     Restore,
     Move,
     Risk,
-    ModeTab { selected: bool },
+    /// Analizar, escanear, buscar o revisar (azul).
+    Analyze,
+    /// Abrir, ver o mostrar en el Explorador (cian).
+    Open,
+    ModeTab {
+        selected: bool,
+    },
 }
 
 /// Pedido de subir una ventana egui al frente cuando la persona la abre a proposito.
@@ -140,7 +146,11 @@ pub fn trodai_button(
 ) -> Response {
     let (pad_x, pad_y, font_size, bold) = match role {
         ActionRole::Primary => (14.0_f32, 7.0_f32, 12.0_f32, true),
-        ActionRole::Restore | ActionRole::Move | ActionRole::Risk => (11.0, 6.0, 11.5, true),
+        ActionRole::Restore
+        | ActionRole::Move
+        | ActionRole::Risk
+        | ActionRole::Analyze
+        | ActionRole::Open => (11.0, 6.0, 11.5, true),
         ActionRole::ModeTab { selected } => (12.0, 6.5, 12.0, selected),
         ActionRole::GhostSelected => (11.0, 6.0, 11.5, true),
         ActionRole::Ghost => (11.0, 6.0, 11.5, false),
@@ -154,6 +164,8 @@ pub fn trodai_button(
             ActionRole::Restore => pal.tag_ok,
             ActionRole::Move => pal.tag_warn,
             ActionRole::Risk => pal.tag_risk,
+            ActionRole::Analyze => pal.analyze,
+            ActionRole::Open => pal.open,
             ActionRole::ModeTab { selected: false } => pal.text_secondary,
             _ => pal.text_primary,
         }
@@ -216,6 +228,8 @@ pub fn trodai_button(
             ActionRole::Restore => tinted(hovered, down, pal.tag_ok_bg, pal.restore_hover),
             ActionRole::Move => tinted(hovered, down, pal.tag_warn_bg, pal.move_hover),
             ActionRole::Risk => tinted(hovered, down, pal.tag_risk_bg, pal.risk_hover),
+            ActionRole::Analyze => tinted(hovered, down, pal.analyze_bg, pal.analyze_hover),
+            ActionRole::Open => tinted(hovered, down, pal.open_bg, pal.open_hover),
         }
     };
 
@@ -245,6 +259,8 @@ pub fn trodai_button(
                 ActionRole::Restore => IconTint::Ok,
                 ActionRole::Move => IconTint::Warn,
                 ActionRole::Risk => IconTint::Risk,
+                ActionRole::Analyze => IconTint::Analyze,
+                ActionRole::Open => IconTint::Open,
                 ActionRole::ModeTab { selected: false } => IconTint::Secondary,
                 _ => IconTint::Primary,
             }
@@ -272,6 +288,113 @@ pub fn trodai_button(
         painter.galley(text_pos, galley, text_col);
     }
     crate::help::attach(resp, label)
+}
+
+/// Dos columnas con un divisor que se arrastra (decision del propietario, 1.0.1): resultados a la
+/// izquierda y detalle o vista previa a la derecha. Doble clic en el divisor vuelve a mitad y
+/// mitad. La proporcion de cada `key` se recuerda en la configuracion.
+pub fn resizable_columns<R>(
+    ui: &mut Ui,
+    pal: &TrodaiPalette,
+    key: &str,
+    add: impl FnOnce(&mut [Ui]) -> R,
+) -> R {
+    const HANDLE: f32 = 10.0;
+    const MIN_SIDE: f32 = 240.0;
+    let id = egui::Id::new(("split", key));
+    let total_w = ui.available_width();
+    let usable = (total_w - HANDLE).max(2.0);
+    let min_r = (MIN_SIDE / usable).min(0.5);
+    let mut ratio: f32 = ui
+        .data(|d| d.get_temp(id))
+        .unwrap_or_else(|| crate::table::saved_split(key).unwrap_or(0.5));
+    ratio = ratio.clamp(min_r, 1.0 - min_r);
+    let left_w = (usable * ratio).floor();
+    let top_left = ui.cursor().min;
+    let avail_h = ui.available_height();
+    let layout = Layout::top_down_justified(Align::LEFT);
+    let left_rect = Rect::from_min_size(top_left, Vec2::new(left_w, avail_h));
+    let right_rect = Rect::from_min_size(
+        Pos2::new(top_left.x + left_w + HANDLE, top_left.y),
+        Vec2::new(usable - left_w, avail_h),
+    );
+    let mut cols = [
+        ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(layout)),
+        ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(layout)),
+    ];
+    let result = add(&mut cols);
+    let bottom = cols
+        .iter()
+        .map(|c| c.min_rect().bottom())
+        .fold(top_left.y + 40.0, f32::max);
+    let h = bottom - top_left.y;
+
+    let handle_rect = Rect::from_min_size(
+        Pos2::new(top_left.x + left_w, top_left.y),
+        Vec2::new(HANDLE, h),
+    );
+    let resp = ui
+        .interact(handle_rect, id.with("handle"), Sense::click_and_drag())
+        .on_hover_text(
+            "Arrastra para cambiar el ancho de la lista y del detalle. Doble clic: mitad y mitad.",
+        );
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+    }
+    if resp.dragged() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            ratio = ((p.x - top_left.x - HANDLE * 0.5) / usable).clamp(min_r, 1.0 - min_r);
+        }
+    }
+    if resp.double_clicked() {
+        ratio = 0.5_f32.clamp(min_r, 1.0 - min_r);
+    }
+    ui.data_mut(|d| d.insert_temp(id, ratio));
+    if resp.drag_stopped() || resp.double_clicked() {
+        crate::table::remember_split(key, ratio);
+    }
+    let line_col = if resp.dragged() {
+        pal.accent
+    } else if resp.hovered() {
+        pal.border_selected
+    } else {
+        pal.border_hairline
+    };
+    let x = handle_rect.center().x;
+    let painter = ui.painter();
+    painter.line_segment(
+        [
+            Pos2::new(x, handle_rect.top()),
+            Pos2::new(x, handle_rect.bottom()),
+        ],
+        Stroke::new(1.0_f32, line_col),
+    );
+    // Asa: tres marcas cortas a media altura (visible aunque el divisor sea fino).
+    let mid = handle_rect.top() + (h * 0.5).min(160.0);
+    for dy in [-6.0_f32, 0.0, 6.0] {
+        painter.line_segment(
+            [Pos2::new(x - 2.5, mid + dy), Pos2::new(x + 2.5, mid + dy)],
+            Stroke::new(1.0_f32, line_col),
+        );
+    }
+    ui.advance_cursor_after_rect(Rect::from_min_size(top_left, Vec2::new(total_w, h)));
+    result
+}
+
+/// Boton solo con icono para acciones secundarias o repetidas (ver, abrir, Explorador, copiar,
+/// actualizar lista; decision del propietario, 1.0.1). `help_label` es el texto que antes llevaba
+/// el boton: da la ayuda al pasar el mouse (que hace y si se deshace).
+pub fn icon_button(
+    ui: &mut Ui,
+    icons: &mut IconAtlas,
+    pal: &TrodaiPalette,
+    icon: IconId,
+    help_label: &str,
+    role: ActionRole,
+    enabled: bool,
+) -> Response {
+    let resp = trodai_button(ui, icons, pal, "", Some(icon), role, enabled);
+    crate::help::attach(resp, help_label)
 }
 
 /// Fondo de los botones con efecto (restaurar, mover, riesgo): transparente en reposo, tono suave

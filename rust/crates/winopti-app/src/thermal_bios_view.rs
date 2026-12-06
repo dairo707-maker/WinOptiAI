@@ -20,7 +20,7 @@ use crate::task_queue::{TaskMessage, ViewTasks};
 use crate::theme::{draw_status_tag, TagTone, TrodaiPalette};
 use crate::treemap::format_bytes;
 use crate::widgets::{
-    draw_guide_strip, draw_summary_bar, draw_view_header, trodai_button, ActionRole,
+    draw_guide_strip, draw_summary_bar, draw_view_header, icon_button, trodai_button, ActionRole,
 };
 
 /// Estado del TPM sin falsos "NO": sin administrador Windows no deja leerlo.
@@ -458,13 +458,13 @@ impl ThermalBiosViewState {
                         {
                             self.spawn_restore_defaults();
                         }
-                        if trodai_button(
+                        if icon_button(
                             ui,
                             icons,
                             pal,
+                            IconId::Refresh,
                             "Refrescar powercfg",
-                            None,
-                            ActionRole::Ghost,
+                            ActionRole::Analyze,
                             !refresh_pending,
                         )
                         .clicked()
@@ -789,7 +789,7 @@ impl ThermalBiosViewState {
                     pal,
                     "Reiniciar a UEFI/BIOS...",
                     Some(IconId::Power),
-                    ActionRole::Ghost,
+                    ActionRole::Risk,
                     !self.tasks.has("accion:open_uefi_bios"),
                 )
                 .clicked()
@@ -825,7 +825,7 @@ impl ThermalBiosViewState {
                 pal,
                 "Abrir Actualizaciones Opcionales de Windows",
                 Some(IconId::Refresh),
-                ActionRole::Ghost,
+                ActionRole::Open,
                 true,
             )
             .clicked()

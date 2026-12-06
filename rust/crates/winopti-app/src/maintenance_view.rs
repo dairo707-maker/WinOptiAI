@@ -21,7 +21,7 @@ use crate::task_queue::{TaskMessage, ViewTasks};
 use crate::theme::{TagTone, TrodaiPalette};
 use crate::treemap::format_bytes;
 use crate::widgets::{
-    draw_guide_strip, draw_summary_bar, draw_view_header, trodai_button, ActionRole,
+    draw_guide_strip, draw_summary_bar, draw_view_header, icon_button, trodai_button, ActionRole,
 };
 
 /// Todo lo que lee o cambia el Registro va en fila: nunca dos a la vez.
@@ -907,13 +907,13 @@ impl MaintenanceViewState {
             {
                 restore_paths = selected_bs.iter().map(|b| PathBuf::from(&b.path)).collect();
             }
-            if trodai_button(
+            if icon_button(
                 ui,
                 icons,
                 pal,
+                IconId::Folder,
                 "Abrir Carpeta",
-                Some(IconId::Folder),
-                ActionRole::Ghost,
+                ActionRole::Open,
                 selected_b.is_some(),
             )
             .clicked()

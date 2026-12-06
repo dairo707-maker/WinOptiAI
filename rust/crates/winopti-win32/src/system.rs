@@ -5,7 +5,7 @@ use std::path::Path;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
@@ -18,6 +18,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, GetWindowRect, IsWindowVisible, SetWindowPos, SystemParametersInfoW,
     SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, SW_HIDE,
+    SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 use crate::fs::{is_local_disk_path, to_wide_null};
@@ -163,6 +167,63 @@ pub fn apply_window_theme(hwnd_val: isize, dark: bool) {
             size_of::<u32>() as u32,
         );
     }
+}
+
+/// Estilo extendido original de la ventana principal antes de estacionarla (0 = sin guardar).
+static PARKED_ORIGINAL_EX_STYLE: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+
+/// Estaciona (o devuelve) la ventana principal al ir a la bandeja.
+///
+/// Windows no redibuja una ventana oculta, y egui solo procesa la ventana principal (y el
+/// widget flotante, que depende de ella) cuando se redibuja: al ocultarla con `Visible(false)`
+/// el widget quedaba congelado, sin datos ni botones, y la vigilancia en segundo plano se
+/// detenia. Estacionada, la ventana sigue "visible" para Windows pero DWM no la muestra
+/// (`DWMWA_CLOAK`) y no tiene boton en la barra de tareas ni en Alt+Tab (`WS_EX_TOOLWINDOW`).
+/// Devuelve `false` si no se pudo; quien llama oculta entonces la ventana como antes.
+pub fn park_window(hwnd_val: isize, parked: bool) -> bool {
+    use std::sync::atomic::Ordering;
+    if hwnd_val == 0 {
+        return false;
+    }
+    let hwnd = HWND(hwnd_val as *mut c_void);
+    let set_cloak = |on: bool| unsafe {
+        let val = BOOL::from(on);
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            &val as *const _ as *const c_void,
+            size_of::<BOOL>() as u32,
+        )
+        .is_ok()
+    };
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if parked {
+            if !set_cloak(true) {
+                return false;
+            }
+            if PARKED_ORIGINAL_EX_STYLE.load(Ordering::SeqCst) == 0 {
+                PARKED_ORIGINAL_EX_STYLE.store(ex, Ordering::SeqCst);
+            }
+            // Ocultar y volver a mostrar es lo que hace que la barra de tareas quite el boton.
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            let tool = WS_EX_TOOLWINDOW.0 as isize;
+            let app = WS_EX_APPWINDOW.0 as isize;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | tool) & !app);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            let original = PARKED_ORIGINAL_EX_STYLE.swap(0, Ordering::SeqCst);
+            if original != 0 {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, original);
+            }
+            let _ = set_cloak(false);
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+    true
 }
 
 fn expand_env_vars(raw: &str) -> String {

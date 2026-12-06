@@ -49,7 +49,7 @@ pub use single_instance::{
 pub use system::{
     apply_window_theme, apply_window_theme_for_current_thread, center_window_in_primary_work_area,
     centered_origin, disk_usage_gb, get_memory_snapshot, is_battery_saver_active, is_user_admin,
-    play_recycle_sound, primary_work_area, recycle_sound_path, windows_animations_enabled,
-    MemorySnapshot,
+    park_window, play_recycle_sound, primary_work_area, recycle_sound_path,
+    windows_animations_enabled, MemorySnapshot,
 };
 pub use tray::{notify_existing_instance, SystemTrayHandle, TrayCommand, TrayMenuState};

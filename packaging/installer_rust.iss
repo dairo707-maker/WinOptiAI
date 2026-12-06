@@ -2,7 +2,7 @@
 ; sola y el instalador espera a que termine ([Code]); Restart Manager solo cierra la v0.6 en Python al migrar.
 ; La version llega desde rust/scripts/build_rust_release.ps1 (/DMyAppVersion=, tomada de rust/Cargo.toml).
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.0.1"
 #endif
 
 #define MyAppName "WinOptiAI"

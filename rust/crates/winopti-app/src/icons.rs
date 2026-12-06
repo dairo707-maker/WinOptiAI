@@ -25,6 +25,9 @@ const SVG_CHECK: &[u8] = include_bytes!("../../../../assets/icons/check.svg");
 const SVG_CLOSE: &[u8] = include_bytes!("../../../../assets/icons/close.svg");
 const SVG_POWER: &[u8] = include_bytes!("../../../../assets/icons/power.svg");
 const SVG_SETTINGS: &[u8] = include_bytes!("../../../../assets/icons/settings.svg");
+const SVG_EYE: &[u8] = include_bytes!("../../../../assets/icons/eye.svg");
+const SVG_SEARCH: &[u8] = include_bytes!("../../../../assets/icons/search.svg");
+const SVG_COPY: &[u8] = include_bytes!("../../../../assets/icons/copy.svg");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IconId {
@@ -47,11 +50,17 @@ pub enum IconId {
     Close,
     Power,
     Settings,
+    /// Ver o vista previa.
+    Eye,
+    /// Analizar o buscar.
+    Search,
+    /// Copiar al portapapeles.
+    Copy,
 }
 
 impl IconId {
     #[cfg(test)]
-    pub const ALL: [IconId; 19] = [
+    pub const ALL: [IconId; 22] = [
         IconId::Overview,
         IconId::Storage,
         IconId::Process,
@@ -71,6 +80,9 @@ impl IconId {
         IconId::Close,
         IconId::Power,
         IconId::Settings,
+        IconId::Eye,
+        IconId::Search,
+        IconId::Copy,
     ];
 
     pub fn svg_bytes(self) -> &'static [u8] {
@@ -94,6 +106,9 @@ impl IconId {
             IconId::Close => SVG_CLOSE,
             IconId::Power => SVG_POWER,
             IconId::Settings => SVG_SETTINGS,
+            IconId::Eye => SVG_EYE,
+            IconId::Search => SVG_SEARCH,
+            IconId::Copy => SVG_COPY,
         }
     }
 
@@ -118,6 +133,9 @@ impl IconId {
             IconId::Close => "close",
             IconId::Power => "power",
             IconId::Settings => "settings",
+            IconId::Eye => "eye",
+            IconId::Search => "search",
+            IconId::Copy => "copy",
         }
     }
 }
@@ -131,6 +149,8 @@ pub enum IconTint {
     Ok,
     Warn,
     Risk,
+    Analyze,
+    Open,
 }
 
 impl IconTint {
@@ -143,6 +163,8 @@ impl IconTint {
             IconTint::Ok => pal.tag_ok,
             IconTint::Warn => pal.tag_warn,
             IconTint::Risk => pal.tag_risk,
+            IconTint::Analyze => pal.analyze,
+            IconTint::Open => pal.open,
         }
     }
 
@@ -155,6 +177,8 @@ impl IconTint {
             IconTint::Ok => "ok",
             IconTint::Warn => "wrn",
             IconTint::Risk => "rsk",
+            IconTint::Analyze => "anl",
+            IconTint::Open => "opn",
         }
     }
 }

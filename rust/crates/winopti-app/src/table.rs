@@ -290,6 +290,27 @@ fn remember_widths(key: &str, widths: &[f32]) {
     }
 }
 
+/// Clave de un divisor redimensionable dentro de `table_column_widths` (se guarda como milesimas).
+fn split_key(key: &str) -> String {
+    format!("split:{key}")
+}
+
+/// Proporcion guardada del panel izquierdo de un divisor (0.15 a 0.85), si la hay.
+pub fn saved_split(key: &str) -> Option<f32> {
+    let guard = SAVED_WIDTHS.lock().ok()?;
+    let v = guard.as_ref()?.get(&split_key(key))?;
+    let permille = *v.first()?;
+    (150.0..=850.0)
+        .contains(&permille)
+        .then_some(permille / 1000.0)
+}
+
+/// Guarda la proporcion de un divisor; se escribe en la configuracion con los anchos de columna.
+pub fn remember_split(key: &str, ratio: f32) {
+    let permille = (ratio.clamp(0.15, 0.85) * 1000.0).round();
+    remember_widths(&split_key(key), &[permille]);
+}
+
 impl DataTableState {
     /// Tabla que arranca ordenada por una columna.
     pub fn sorted_by(col: usize, asc: bool) -> Self {

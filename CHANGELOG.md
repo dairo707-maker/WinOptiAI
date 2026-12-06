@@ -2,6 +2,27 @@
 
 Todos los cambios notables de **WinOptiAI** se documentan en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [1.0.1] - 2026-12-05
+
+Recupera una limpieza automática de la versión 0.6 que faltaba en la 1.0.0 y hace más cómodo explorar el disco. Tu configuración, el historial y la Bóveda se conservan.
+
+### Novedades
+- **Mapa jerárquico con panel al lado:** un clic en un bloque baja un nivel y el panel de al lado muestra lo que contiene esa carpeta, archivo por archivo, con tamaño y fecha. Puedes entrar en subcarpetas desde el panel y ver la vista previa de un archivo sin salir del mapa. El clic derecho sobre un bloque ofrece entrar, verlo en el Explorador, copiar la ruta, buscar duplicados o residuos ahí, analizarlo en el mapa o moverlo a Cuarentena. Los archivos que están solo en la nube se marcan y nunca se descargan.
+- **Animaciones del lateral y del encabezado:** ya no desaparecen mientras hay una tarea en marcha, como la revisión de actualizaciones al abrir; solo van más despacio para no cargar el equipo.
+- **Clic derecho en el panel del mapa:** sobre un archivo puedes verlo, abrirlo, mostrarlo en el Explorador, copiar su ruta o moverlo a Cuarentena (también con Supr). Sobre una carpeta, además, puedes buscar duplicados o residuos solo ahí, analizarla en el mapa o moverla completa a Cuarentena. Todo lo que va a Cuarentena se puede deshacer.
+- **Barra para repartir el espacio:** en Almacenamiento puedes arrastrar la línea entre la lista de resultados y la vista previa para darle más espacio a una u otra. La app recuerda la posición; doble clic sobre la barra la devuelve al centro.
+- **Botones con color según lo que hacen:** azul para analizar o buscar, verde para restaurar, ámbar para mover a Cuarentena, óxido para eliminar o cerrar y cian para abrir o ver. Son tonos apagados, sin brillos.
+- **Menos texto, más iconos:** las acciones que se repiten (abrir carpeta, ver en el Explorador, vista previa, copiar ruta, actualizar lista) ahora son iconos con ayuda al pasar el mouse. Las acciones principales y las de riesgo conservan su texto.
+
+### Mejorado
+- **El Explorador y los archivos abiertos desde la app aparecen al frente**, en lugar de quedar detrás de la ventana de WinOptiAI.
+- **Widget flotante más pequeño:** muestra RAM, procesador y disco C: con su minigráfica en una franja compacta. El detalle (GB libres, temperatura, red) aparece al pasar el mouse. Tiene dos iconos: abrir la app y ocultar el widget; para salir de WinOptiAI, clic derecho. Ya no muestra un texto de ayuda que lo tapaba; solo cada minigráfica explica su valor al pasar el mouse.
+
+### Corregido
+- **El widget flotante vuelve a funcionar:** antes, al cerrar la ventana a la bandeja, quedaba congelado: los niveles no cambiaban, los botones no respondían y no se podía mover. Ahora se actualiza cada segundo, sus botones funcionan y puedes arrastrarlo a cualquier lugar de la pantalla. Mientras la app siga abierta, vuelve a aparecer donde lo dejaste.
+- **La vigilancia sigue activa en la bandeja:** con la ventana cerrada a la bandeja, la Guardia SRE, el Vigía diario y los avisos se detenían. Ahora siguen trabajando.
+- **La Bóveda vuelve a limpiarse sola, como en la versión 0.6:** unos segundos después de abrir la app se borran los lotes de Basura (temporales y cachés) que llevan más de 30 días en Cuarentena. Lo demás, como duplicados, residuos o archivos que moviste a mano, se queda hasta que lo restaures o lo borres tú. Si borra algo, lo anota en el historial del Resumen y lo dice en Almacenamiento; si no hay nada viejo, no avisa.
+
 ## [1.0.0] - 2026-12-05
 
 WinOptiAI pasa a ser una aplicación nativa escrita en Rust: un solo ejecutable, sin Python ni archivos que se desempacan en la carpeta temporal en cada arranque. Conserva la configuración, el historial, los avisos y la Bóveda de Cuarentena de la versión 0.6.10, y mantiene todas sus reglas de seguridad.
