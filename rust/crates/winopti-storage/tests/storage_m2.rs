@@ -182,9 +182,15 @@ fn orphan_hunter_and_onedrive_respect_safety_guards() {
         f.set_times(times).unwrap();
     }
 
+    // El escaneo tambien revisa la carpeta Downloads real del equipo; se comprueba solo el
+    // candidato de la raiz temporal para que la prueba no dependa de archivos del usuario.
     let found = scan_orphan_artifacts(Some(std::slice::from_ref(&extra)), 45, None, None);
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].confidence, "SEGURO");
+    let ours: Vec<_> = found
+        .iter()
+        .filter(|c| c.path.starts_with(&extra))
+        .collect();
+    assert_eq!(ours.len(), 1);
+    assert_eq!(ours[0].confidence, "SEGURO");
 
     let (ok, _, rec) = vault.quarantine_path(&tmp, "Huerfano", false, false);
     assert!(ok);
