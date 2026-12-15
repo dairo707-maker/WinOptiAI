@@ -29,7 +29,7 @@ Creado por **Dairo (`dairo707-maker`)** · Repositorio oficial: `https://github.
 
 ### Opcion A — Instalador de Windows (Recomendado)
 1. Descarga [`WinOptiAI-Setup.exe`](https://github.com/dairo707-maker/WinOptiAI/releases/latest) (o generarlo localmente en `dist_rust\WinOptiAI-Setup.exe`). Tambien esta `WinOptiAI-Portable.exe`, un solo archivo que funciona sin instalar.
-2. **SmartScreen en PCs nuevos ("Editor desconocido"):** si aparece *"Windows protegio su PC"*, haz clic en **Mas informacion** y luego en **Ejecutar de todas formas** (o `Unblock-File .\WinOptiAI-Setup.exe` tras validar `SHA256SUMS.txt`).
+2. **SmartScreen en PCs nuevos ("Editor desconocido"):** si aparece *"Windows protegio su PC"*, haz clic en **Mas informacion** y luego en **Ejecutar de todas formas** (o `Unblock-File .\WinOptiAI-Setup.exe` tras validar `SHA256SUMS.txt`). Los binarios aun no estan firmados; ver la [Code signing policy](docs/CODE_SIGNING_POLICY.md). Si un antivirus lo bloquea, sigue [esta guia](docs/REPORTAR_FALSO_POSITIVO.md).
 3. Ejecuta `WinOptiAI-Setup.exe`: elige modo (**Solo para mi** o **Todos los usuarios**), directorio de instalacion y opciones de inicio.
 4. Al abrir WinOptiAI por primera vez, el **Tour guiado de 8 pasos** ejecuta una **Prueba rapida** segura (~3–5 s) de 6 categorias para calibrar los umbrales del equipo.
 
@@ -52,6 +52,8 @@ El ultimo comando deja en `dist_rust\` el instalador, el portable, `SHA256SUMS.t
 - [Arquitectura Tecnica](docs/ARCHITECTURE.md)
 - [Protocolos de Seguridad y Sistema Operativo](docs/SECURITY_AND_OS_PROTOCOLS.md)
 - [Guia Termica y BIOS Lenovo 82FE](docs/BIOS_AND_THERMAL_GUIDE_LENOVO_82FE.md)
+- [Code signing policy / Politica de firma de codigo](docs/CODE_SIGNING_POLICY.md) · [Firma de codigo con SignPath (guia)](docs/FIRMA_DE_CODIGO.md)
+- [Reportar un falso positivo de antivirus](docs/REPORTAR_FALSO_POSITIVO.md)
 - [Registro de Cambios (CHANGELOG)](CHANGELOG.md)
 - [Contexto Multi-Agente](AGENTS.md) · [Referencia Maestra Claude/Agentes](CLAUDE.md)
 
