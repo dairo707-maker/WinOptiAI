@@ -181,6 +181,55 @@ fn backup_pruning_keeps_last_20() {
 }
 
 #[test]
+fn sre_adaptive_backoff_grows_after_ineffective_relief() {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("config.json"),
+        r#"{
+  "auto_ram_relief_enabled": true,
+  "ram_threshold_gb": 2.0,
+  "hysteresis_seconds": 300,
+  "consecutive_breaches_required": 1
+}"#,
+    )
+    .unwrap();
+    let mut eng = SREPolicyEngine::new(Some(dir.path())).unwrap();
+
+    // Primer alivio: si no libera memoria, la pausa sigue en 5 min tras el primer fallo.
+    assert!(eng.evaluate_ram_pressure(1.0, Some(1000.0)));
+    assert_eq!(eng.current_relief_cooldown_secs(), 300);
+    eng.record_auto_relief_outcome(0.0);
+    assert_eq!(eng.current_relief_cooldown_secs(), 300);
+    assert!(!eng.evaluate_ram_pressure(1.0, Some(1299.0)));
+
+    // Segundo fallo seguido: la pausa crece a 15, 30 y 60 min, con tope en 60.
+    assert!(eng.evaluate_ram_pressure(1.0, Some(1300.0)));
+    eng.record_auto_relief_outcome(0.0);
+    assert_eq!(eng.current_relief_cooldown_secs(), 900);
+    assert!(!eng.evaluate_ram_pressure(1.0, Some(2199.0)));
+    assert!(eng.evaluate_ram_pressure(1.0, Some(2200.0)));
+    eng.record_auto_relief_outcome(0.0);
+    assert_eq!(eng.current_relief_cooldown_secs(), 1800);
+    eng.record_auto_relief_outcome(0.0);
+    assert_eq!(eng.current_relief_cooldown_secs(), 3600);
+    eng.record_auto_relief_outcome(0.0);
+    assert_eq!(eng.current_relief_cooldown_secs(), 3600);
+
+    // Un alivio efectivo devuelve la pausa normal.
+    eng.record_auto_relief_outcome(128.0);
+    assert_eq!(eng.current_relief_cooldown_secs(), 300);
+
+    // Superar el umbral por poco no borra la pausa ampliada; hacerlo con holgura si.
+    eng.record_auto_relief_outcome(0.0);
+    eng.record_auto_relief_outcome(0.0);
+    assert_eq!(eng.current_relief_cooldown_secs(), 900);
+    assert!(!eng.evaluate_ram_pressure(2.1, Some(2300.0)));
+    assert_eq!(eng.current_relief_cooldown_secs(), 900);
+    assert!(!eng.evaluate_ram_pressure(2.4, Some(2310.0)));
+    assert_eq!(eng.current_relief_cooldown_secs(), 300);
+}
+
+#[test]
 fn sre_policy_parses_v0610_config_and_enforces_hysteresis() {
     let dir = tempdir().unwrap();
     let cfg_path = dir.path().join("config.json");

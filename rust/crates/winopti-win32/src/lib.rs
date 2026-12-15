@@ -29,8 +29,9 @@ pub use preview_render::{
     WinRtThread,
 };
 pub use process::{
-    get_foreground_pid, purge_standby_memory_list, set_focus_keep_awake, set_process_ecoqos,
-    terminate_process_pid, trim_process_working_set, visible_window_pids,
+    get_foreground_pid, hung_window_pids, is_process_ecoqos, purge_standby_memory_list,
+    set_focus_keep_awake, set_process_ecoqos, terminate_process_pid, trim_process_working_set,
+    visible_window_pids,
 };
 pub use registry::{
     delete_reg_value, list_reg_subkeys, multi_sz_has_text, pending_windows_reboot,
@@ -41,7 +42,7 @@ pub use registry::{
 pub use shell::{
     cmd_shell_line, extract_file_icon_rgba, launch_installer_visible, open_uri_or_tool,
     open_with_default_app, pick_folder_dialog, reveal_in_explorer, run_elevated_command,
-    run_elevated_command_wait, set_app_user_model_id, ElevatedRun,
+    run_elevated_command_wait, set_app_user_model_id, split_icon_spec, ElevatedRun,
 };
 pub use single_instance::{
     legacy_python_mutex_name, named_mutex_exists, show_info_message, SingleInstanceGuard,

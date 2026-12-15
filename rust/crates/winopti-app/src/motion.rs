@@ -24,9 +24,9 @@ impl Default for MotionPerformanceGuard {
 }
 
 impl MotionPerformanceGuard {
-    pub fn should_animate(&mut self, heavy_task_active: bool) -> bool {
-        // Apagadas en Configuracion, o una tarea pesada en marcha: sin animaciones.
-        if heavy_task_active || !crate::widgets::app_animations() {
+    pub fn should_animate(&mut self, heavy_task_active: bool, idle: bool) -> bool {
+        // Apagadas en Configuracion, sin interaccion reciente o con una tarea pesada en marcha.
+        if heavy_task_active || idle || !crate::widgets::app_animations() {
             return false;
         }
         if self.last_check.elapsed().as_secs_f32() >= 2.0 {

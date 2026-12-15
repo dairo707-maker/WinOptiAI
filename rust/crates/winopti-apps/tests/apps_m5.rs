@@ -4,7 +4,7 @@ use winopti_apps::{
     bulk_upgrade_skip_reason, can_upgrade, classify_startup_item, classify_third_party_services,
     classify_winget_failure, decode_userassist_name, ensure_winget_direct_download,
     format_app_last_used, format_last_used, lookup_usage_ts, msi_packed_guid, parse_display_icon,
-    parse_schtasks_logon_csv, parse_userassist_blob, parse_winget_show,
+    parse_display_icon_spec, parse_schtasks_logon_csv, parse_userassist_blob, parse_winget_show,
     parse_winget_upgrade_output, retired_reason, startup_approved_payload, upgrade_block_reason,
     InstalledApp, ServiceRow,
 };
@@ -390,5 +390,40 @@ fn essential_services_in_manual_start_are_not_flagged_to_reactivate() {
         windefend.reason.contains("inicio manual"),
         "{}",
         windefend.reason
+    );
+}
+
+#[test]
+fn parses_icon_specs_preserving_index_extensionless_and_versioned_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let app_root = dir.path().join("Application");
+    std::fs::create_dir_all(&app_root).unwrap();
+    let exe = app_root.join("msedge.exe");
+    std::fs::write(&exe, b"MZ").unwrap();
+
+    // Ruta versionada vieja que ya no existe: debe resolverse a Application\msedge.exe manteniendo ,0.
+    let stale_spec = format!(
+        r#""{}\158.0.4370.61\msedge.exe",0"#,
+        app_root.to_string_lossy()
+    );
+    assert_eq!(
+        parse_display_icon_spec(&stale_spec),
+        format!("{},0", exe.to_string_lossy())
+    );
+
+    // Archivo sin extension (como ProductIcon de MSI `NodeIcon`).
+    let node_ico = dir.path().join("NodeIcon");
+    std::fs::write(&node_ico, [0u8, 0, 1, 0]).unwrap();
+    assert_eq!(
+        parse_display_icon_spec(&node_ico.to_string_lossy()),
+        node_ico.to_string_lossy()
+    );
+
+    // Indice negativo conservado en archivo existente.
+    let od = dir.path().join("OneDriveSetup.exe");
+    std::fs::write(&od, b"MZ").unwrap();
+    assert_eq!(
+        parse_display_icon_spec(&format!(r#""{},-101""#, od.to_string_lossy())),
+        format!("{},-101", od.to_string_lossy())
     );
 }

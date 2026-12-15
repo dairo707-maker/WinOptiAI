@@ -7,8 +7,9 @@ use winopti_process::background_apps::{
     MIN_BG_RAM_MB,
 };
 use winopti_process::process_manager::{
-    boost_applies_ecoqos, run_ai_boost_for, terminate_zombie_worker, AiBoostReport, BoostOrigin,
-    FocusModeManager, ProcessEntry, ProcessTracker, ZombieWorker,
+    boost_applies_ecoqos, detect_stale_processes, run_ai_boost_for, terminate_stale_tree,
+    terminate_zombie_worker, AiBoostReport, BoostOrigin, FocusModeManager, ProcessEntry,
+    ProcessTracker, StaleKind, StaleProcess, ZombieWorker,
 };
 use winopti_win32::purge_standby_memory_list;
 
@@ -25,12 +26,14 @@ use crate::widgets::{
 enum BottomSubTab {
     BgApps,
     Zombies,
+    Stales,
 }
 
 #[derive(Debug, Clone)]
 enum ConfirmCloseTarget {
     BgApps(Vec<BackgroundApp>),
     Zombies(Vec<ZombieWorker>),
+    Stales(Vec<StaleProcess>),
 }
 
 /// EcoQoS y compactacion de memoria: un AI Boost a la vez.
@@ -40,11 +43,17 @@ const MEMORY_LANE: Option<&str> = Some("memoria");
 impl TaskMessage for ProcBgMsg {}
 
 enum ProcBgMsg {
-    AiBoostDone(String),
+    AiBoostDone {
+        msg: String,
+        origin: BoostOrigin,
+        freed_mb: f64,
+    },
     BgAppsScanned(Vec<BackgroundApp>),
     BgAppClosed(String),
     ZombiesScanned(Vec<ZombieWorker>),
     ZombieClosed(String),
+    StalesScanned(Vec<StaleProcess>),
+    StaleClosed(String),
 }
 
 const PROC_COLUMNS: &[TableColumn] = &[
@@ -72,6 +81,14 @@ const ZOMBIE_COLUMNS: &[TableColumn] = &[
     TableColumn::new("COMANDO", 480.0, CellAlign::Left).min_width(180.0),
 ];
 
+const STALE_COLUMNS: &[TableColumn] = &[
+    TableColumn::new("PID", 76.0, CellAlign::Right).min_width(58.0),
+    TableColumn::new("PROCESO", 190.0, CellAlign::Left).min_width(100.0),
+    TableColumn::new("TIPO", 150.0, CellAlign::Center).min_width(92.0),
+    TableColumn::new("RAM (MB)", 92.0, CellAlign::Right).min_width(66.0),
+    TableColumn::new("DETALLE", 470.0, CellAlign::Left).min_width(160.0),
+];
+
 pub struct ProcessesViewState {
     tracker: ProcessTracker,
     focus: FocusModeManager,
@@ -79,15 +96,19 @@ pub struct ProcessesViewState {
     proc_table: DataTableState,
     bg_table: DataTableState,
     zombie_table: DataTableState,
+    stale_table: DataTableState,
     search: String,
     loaded_once: bool,
     guide_expanded: bool,
     bottom_tab: BottomSubTab,
     bg_apps: Vec<BackgroundApp>,
     zombies: Vec<ZombieWorker>,
+    stales: Vec<StaleProcess>,
     status_banner: String,
     tasks: ViewTasks<ProcBgMsg>,
     confirm_modal: Option<ConfirmCloseTarget>,
+    /// RAM libre que reporto el ultimo alivio automatico SRE, para retroalimentar la pausa.
+    auto_relief_outcome: Option<f64>,
     pub audit_dirty: bool,
     /// Opcion de Configuracion "Modo eficiencia (EcoQoS) para programas de segundo plano": la
     /// siguen AI Boost y el alivio automatico (Enfriar siempre lo aplica).
@@ -105,16 +126,19 @@ impl Default for ProcessesViewState {
             proc_table,
             bg_table: DataTableState::default(),
             zombie_table: DataTableState::default(),
+            stale_table: DataTableState::default(),
             search: String::new(),
             loaded_once: false,
             guide_expanded: false,
             bottom_tab: BottomSubTab::BgApps,
             bg_apps: Vec::new(),
             zombies: Vec::new(),
+            stales: Vec::new(),
             status_banner: "Telemetría PDH de procesos activa (EcoQoS, Standby y Cazador MCP)."
                 .to_string(),
             tasks: ViewTasks::new("Procesos"),
             confirm_modal: None,
+            auto_relief_outcome: None,
             audit_dirty: false,
             ecoqos_background: true,
         }
@@ -133,6 +157,11 @@ impl ProcessesViewState {
 
     pub fn focus_active(&self) -> bool {
         self.focus.active
+    }
+
+    /// MB liberados por el ultimo alivio automatico SRE terminado, si aun no se consumieron.
+    pub fn take_auto_relief_outcome(&mut self) -> Option<f64> {
+        self.auto_relief_outcome.take()
     }
 
     pub fn cleanup_on_exit(&mut self) {
@@ -180,7 +209,11 @@ impl ProcessesViewState {
                     BoostOrigin::Cool => ("Enfriar", "cool_ecoqos"),
                 };
                 record_proc_audit(actor, action, &msg, rep.freed_mb);
-                let _ = tx.send(ProcBgMsg::AiBoostDone(msg));
+                let _ = tx.send(ProcBgMsg::AiBoostDone {
+                    msg,
+                    origin,
+                    freed_mb: rep.freed_mb,
+                });
             });
     }
 
@@ -213,8 +246,15 @@ impl ProcessesViewState {
         let mut need_proc_refresh = false;
         for msg in self.tasks.drain() {
             match msg {
-                ProcBgMsg::AiBoostDone(m) => {
-                    self.status_banner = m;
+                ProcBgMsg::AiBoostDone {
+                    msg,
+                    origin,
+                    freed_mb,
+                } => {
+                    if origin == BoostOrigin::Auto {
+                        self.auto_relief_outcome = Some(freed_mb);
+                    }
+                    self.status_banner = msg;
                     self.audit_dirty = true;
                     need_proc_refresh = true;
                 }
@@ -237,6 +277,19 @@ impl ProcessesViewState {
                     self.zombies = list;
                 }
                 ProcBgMsg::ZombieClosed(m) => {
+                    self.status_banner = m;
+                    self.audit_dirty = true;
+                    need_proc_refresh = true;
+                }
+                ProcBgMsg::StalesScanned(list) => {
+                    self.status_banner = format!(
+                        "Huérfanos, ventanas colgadas o restos detectados: {}.",
+                        list.len()
+                    );
+                    self.stales = list;
+                    self.stale_table.clear_selection();
+                }
+                ProcBgMsg::StaleClosed(m) => {
                     self.status_banner = m;
                     self.audit_dirty = true;
                     need_proc_refresh = true;
@@ -328,6 +381,48 @@ impl ProcessesViewState {
         });
     }
 
+    /// Finaliza varios procesos residuales, cada uno con todo su arbol de hijos.
+    fn spawn_close_stales(&mut self, items: Vec<StaleProcess>) {
+        if items.is_empty() {
+            return;
+        }
+        let pids: Vec<u32> = items.iter().map(|s| s.pid).collect();
+        self.stales.retain(|s| !pids.contains(&s.pid));
+        self.stale_table.clear_selection();
+        let key = format!(
+            "cerrar-arbol:{}",
+            pids.iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join("|")
+        );
+        let label = match items.as_slice() {
+            [one] => format!("Cerrando el árbol de {} (PID {})...", one.name, one.pid),
+            many => format!("Cerrando {} árboles de procesos...", many.len()),
+        };
+        self.tasks.spawn(key, label, None, false, move |tx| {
+            let mut ok_n = 0usize;
+            let mut last = String::new();
+            for s in &items {
+                let (ok, msg) = terminate_stale_tree(s.pid);
+                if ok {
+                    ok_n += 1;
+                    record_proc_audit("Procesos", "terminate_stale", &msg, s.ram_mb);
+                }
+                last = msg;
+            }
+            let summary = if items.len() == 1 {
+                last
+            } else {
+                format!(
+                    "{ok_n} de {} árboles de procesos residuales cerrados.",
+                    items.len()
+                )
+            };
+            let _ = tx.send(ProcBgMsg::StaleClosed(summary));
+        });
+    }
+
     pub fn ui(
         &mut self,
         ctx: &egui::Context,
@@ -369,7 +464,7 @@ impl ProcessesViewState {
             &[
                 "Aplica Modo Eficiencia Windows 11 (EcoQoS) y compresión segura sin tocar ventanas activas ni agentes en curso.",
                 "Modo Enfoque suspende temporalmente procesos secundarios en segundo plano y mantiene el equipo despierto de forma reversible.",
-                "Detecta aplicaciones en segundo plano sin ventana y workers Node/Python/uv huérfanos (PPID muerto).",
+                "Detecta apps sin ventana, workers Node/Python/uv huérfanos, ventanas colgadas y restos de instaladores; los cierra solo con confirmación.",
             ],
             &mut self.guide_expanded,
         );
@@ -699,6 +794,7 @@ impl ProcessesViewState {
                     for (tab, lbl) in [
                         (BottomSubTab::BgApps, "Apps en segundo plano"),
                         (BottomSubTab::Zombies, "Workers IA huérfanos (MCP)"),
+                        (BottomSubTab::Stales, "Huérfanos y colgados"),
                     ] {
                         let role = ActionRole::ModeTab {
                             selected: self.bottom_tab == tab,
@@ -756,6 +852,55 @@ impl ProcessesViewState {
                                                 MIN_BG_CPU_PCT,
                                             );
                                             let _ = tx.send(ProcBgMsg::BgAppsScanned(apps));
+                                        },
+                                    );
+                                }
+                            }
+                            BottomSubTab::Stales => {
+                                let sel_s: Vec<StaleProcess> = self
+                                    .stale_table
+                                    .selected_ids()
+                                    .into_iter()
+                                    .filter_map(|pid| {
+                                        self.stales.iter().find(|s| s.pid as usize == pid).cloned()
+                                    })
+                                    .collect();
+                                let fin_lbl = match sel_s.len() {
+                                    0 | 1 => "Finalizar Árbol Sel.".to_string(),
+                                    n => format!("Finalizar Árboles ({n})"),
+                                };
+                                if trodai_button(
+                                    ui,
+                                    icons,
+                                    pal,
+                                    &fin_lbl,
+                                    Some(IconId::Close),
+                                    ActionRole::Risk,
+                                    !sel_s.is_empty(),
+                                )
+                                .clicked()
+                                {
+                                    self.confirm_modal = Some(ConfirmCloseTarget::Stales(sel_s));
+                                }
+                                if trodai_button(
+                                    ui,
+                                    icons,
+                                    pal,
+                                    "Buscar Huérfanos",
+                                    Some(IconId::Search),
+                                    ActionRole::Analyze,
+                                    !self.tasks.has("buscar-huerfanos"),
+                                )
+                                .clicked()
+                                {
+                                    self.tasks.spawn(
+                                        "buscar-huerfanos",
+                                        "Buscando huérfanos, ventanas colgadas y restos...",
+                                        None,
+                                        false,
+                                        |tx| {
+                                            let list = detect_stale_processes();
+                                            let _ = tx.send(ProcBgMsg::StalesScanned(list));
                                         },
                                     );
                                 }
@@ -915,6 +1060,66 @@ impl ProcessesViewState {
                             self.confirm_modal = Some(ConfirmCloseTarget::Zombies(ctx_z));
                         }
                     }
+                    BottomSubTab::Stales => {
+                        let s_rows: Vec<TableRow> = self
+                            .stales
+                            .iter()
+                            .map(|s| {
+                                let tone = match s.kind {
+                                    StaleKind::HungWindow => TagTone::Risk,
+                                    StaleKind::Orphan => TagTone::Warn,
+                                    StaleKind::InstallerLeftover => TagTone::Neutral,
+                                };
+                                TableRow {
+                                    id: s.pid as usize,
+                                    cells: vec![
+                                        TableCell::mono(s.pid.to_string()),
+                                        TableCell::text(&s.name),
+                                        TableCell::badge(s.kind.label(), tone),
+                                        TableCell::mono(format!("{:.1} MB", s.ram_mb)),
+                                        TableCell::text(&s.detail)
+                                            .with_color(pal.text_secondary)
+                                            .with_tooltip(&s.detail),
+                                    ],
+                                }
+                            })
+                            .collect();
+                        let mut ctx_s: Vec<StaleProcess> = Vec::new();
+                        draw_data_table(
+                            ui,
+                            "proc_stale_table",
+                            pal,
+                            STALE_COLUMNS,
+                            &s_rows,
+                            &mut self.stale_table,
+                            88.0,
+                            Some(bottom_tbl_h),
+                            "Sin huérfanos, ventanas colgadas ni restos de instaladores detectados.",
+                            |menu_ui, _row_id, sel: &[usize]| {
+                                let picked: Vec<StaleProcess> = sel
+                                    .iter()
+                                    .filter_map(|pid| {
+                                        self.stales
+                                            .iter()
+                                            .find(|s| s.pid as usize == *pid)
+                                            .cloned()
+                                    })
+                                    .collect();
+                                let lbl = match picked.len() {
+                                    0 => return,
+                                    1 => "Finalizar árbol...".to_string(),
+                                    n => format!("Finalizar {n} árboles..."),
+                                };
+                                if crate::widgets::button(menu_ui, lbl).clicked() {
+                                    ctx_s = picked;
+                                    menu_ui.close_menu();
+                                }
+                            },
+                        );
+                        if !ctx_s.is_empty() {
+                            self.confirm_modal = Some(ConfirmCloseTarget::Stales(ctx_s));
+                        }
+                    }
                 }
             });
 
@@ -964,6 +1169,21 @@ impl ProcessesViewState {
                             )
                         }
                     },
+                    ConfirmCloseTarget::Stales(list) => match list.as_slice() {
+                        [s] => format!(
+                            "Se cerrará el árbol de '{}' (PID {}, {:.1} MB).\n{}\nTambién se cerrarán sus procesos hijos.",
+                            s.name, s.pid, s.ram_mb, s.detail
+                        ),
+                        many => {
+                            let ram: f64 = many.iter().map(|s| s.ram_mb).sum();
+                            let names: Vec<&str> = many.iter().map(|s| s.name.as_str()).collect();
+                            format!(
+                                "Se cerrarán {} árboles de procesos (~{ram:.0} MB):\n{}",
+                                many.len(),
+                                names.join(", ")
+                            )
+                        }
+                    },
                 };
                 ui.label(egui::RichText::new(text).color(pal.text_primary));
                 ui.add_space(10.0);
@@ -985,6 +1205,9 @@ impl ProcessesViewState {
                             }
                             ConfirmCloseTarget::Zombies(list) => {
                                 self.spawn_close_zombies(list.clone());
+                            }
+                            ConfirmCloseTarget::Stales(list) => {
+                                self.spawn_close_stales(list.clone());
                             }
                         }
                         close = true;
@@ -1015,21 +1238,35 @@ fn boost_summary(origin: BoostOrigin, rep: &AiBoostReport, ecoqos: bool) -> Stri
             rep.freed_mb, rep.trimmed_processes
         ),
         BoostOrigin::Manual if rep.trim_paused => format!(
-            "AI Boost: EcoQoS en {} apps | compactación en pausa: la última fue hace menos de 2 min (protección antivirus).",
-            rep.ecoqos_applied
+            "AI Boost: EcoQoS en {} apps nuevas ({} ya estaban) | compactación en pausa: la última fue hace menos de 2 min (protección antivirus).",
+            rep.ecoqos_applied, rep.ecoqos_already
         ),
         BoostOrigin::Manual => format!(
-            "AI Boost: {:.1} MB liberados | EcoQoS en {} apps | {} compactados.",
-            rep.freed_mb, rep.ecoqos_applied, rep.trimmed_processes
+            "AI Boost: {:.1} MB liberados | EcoQoS en {} apps nuevas ({} ya estaban) | {} compactados.",
+            rep.freed_mb, rep.ecoqos_applied, rep.ecoqos_already, rep.trimmed_processes
         ),
-        BoostOrigin::Auto => format!(
-            "Alivio automático: EcoQoS en {} apps de segundo plano (sin compactar memoria).",
-            rep.ecoqos_applied
-        ),
-        BoostOrigin::Cool => format!(
-            "Enfriar: EcoQoS en {} apps de segundo plano (sin compactar memoria).",
-            rep.ecoqos_applied
-        ),
+        BoostOrigin::Auto => {
+            let effect = if rep.freed_mb < 1.0 {
+                "sin efecto medible en RAM".to_string()
+            } else {
+                format!("{:.1} MB liberados", rep.freed_mb)
+            };
+            format!(
+                "Alivio automático: EcoQoS en {} apps nuevas ({} ya estaban) | {}.",
+                rep.ecoqos_applied, rep.ecoqos_already, effect
+            )
+        }
+        BoostOrigin::Cool => {
+            let effect = if rep.freed_mb < 1.0 {
+                "sin efecto medible en RAM".to_string()
+            } else {
+                format!("{:.1} MB liberados", rep.freed_mb)
+            };
+            format!(
+                "Enfriar: EcoQoS en {} apps nuevas ({} ya estaban) | {}.",
+                rep.ecoqos_applied, rep.ecoqos_already, effect
+            )
+        }
     }
 }
 

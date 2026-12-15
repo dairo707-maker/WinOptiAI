@@ -62,6 +62,7 @@ use winopti_core::updater::{
     auto_check_wait_secs, check_for_updates, should_notify_update, ReleaseInfo, APP_VERSION,
     AUTO_CHECK_EVERY_SECS, AUTO_CHECK_RETRY_SECS,
 };
+use winopti_process::process_manager::detect_stale_processes;
 use winopti_process::telemetry::{
     diagnose_bottleneck, BottleneckDiagnosis, BottleneckTone, LiveSystemTelemetry,
     SustainedBottleneckMonitor, TelemetrySampler,
@@ -78,8 +79,8 @@ use winopti_win32::{
 use crate::about_updater_dialog::AboutUpdaterDialogState;
 use crate::apps_view::AppsViewState;
 use crate::charts::{
-    draw_freed_space_chart, draw_system_gauges, draw_time_series_chart, GaugeItem,
-    TimeSeriesChartArgs,
+    draw_freed_space_chart, draw_system_gauges, draw_time_series_chart, sample_ram_used_pct,
+    GaugeItem, TimeSeriesChartArgs,
 };
 use crate::crash_report_dialog::CrashReportState;
 use crate::floating_hud::{draw_floating_hud, HudAction, HudRingHistory, HudSnapshot};
@@ -177,6 +178,13 @@ type WatchResult = (SREPolicyConfig, Option<(String, String)>);
 
 /// Minimo entre avisos del alivio automatico de RAM (la accion se registra igual en auditoria).
 const RELIEF_NOTICE_EVERY_SECS: u64 = 3600;
+/// Sin teclado ni puntero durante este tiempo, las animaciones se pausan y el repintado baja.
+const IDLE_ANIMATION_PAUSE_SECS: u64 = 5;
+/// Intervalo de repintado visible cuando no hay animaciones activas (~4 cuadros por segundo).
+const IDLE_REPAINT_MILLIS: u64 = 250;
+/// Muestreo de telemetria y repintado en la bandeja: 5 s con el widget y 2 s sin el.
+const TRAY_HUD_SAMPLE_SECS: u64 = 5;
+const TRAY_SAMPLE_SECS: u64 = 2;
 /// Segundos tras abrir antes de la retencion automatica de la Boveda (Basura de mas de 30 dias).
 const VAULT_RETENTION_DELAY_SECS: u64 = 10;
 /// Nombre del mutex de instancia unica (debe coincidir con `AppMutexName` del [Code] de
@@ -235,6 +243,8 @@ struct WinOptiRustApp {
 
     last_sample: Instant,
     last_db_reload: Instant,
+    /// Ultima entrada real de teclado o puntero; tras unos segundos sin usarla se pausa el adorno.
+    last_interaction: Instant,
     motion_guard: MotionPerformanceGuard,
     anim_start: Instant,
     /// Retencion de la Boveda (Basura de mas de 30 dias) aun por lanzar en esta sesion.
@@ -431,6 +441,7 @@ impl WinOptiRustApp {
             available_update: String::new(),
             last_sample: Instant::now() - Duration::from_secs(5),
             last_db_reload: Instant::now() - Duration::from_secs(60),
+            last_interaction: Instant::now(),
             motion_guard: MotionPerformanceGuard::default(),
             anim_start: Instant::now(),
             vault_retention_pending: true,
@@ -698,6 +709,7 @@ impl WinOptiRustApp {
         }
         self.main_window_hidden = false;
         self.hud_visible = false;
+        self.last_interaction = Instant::now();
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -961,6 +973,11 @@ impl WinOptiRustApp {
                     }
                 }
             }
+            for stale in detect_stale_processes() {
+                findings
+                    .stale_processes
+                    .push(format!("{} (PID {})", stale.name, stale.pid));
+            }
 
             let digest = build_digest(&findings, JUNK_MIN_BYTES);
             let sig = digest_signature(&digest);
@@ -1196,6 +1213,10 @@ impl eframe::App for WinOptiRustApp {
             self.undo_toast.show(msg, ids);
         }
         self.processes.poll_bg();
+        if let Some(freed_mb) = self.processes.take_auto_relief_outcome() {
+            // Retroalimenta la Guardia SRE: si el alivio no libero memoria util, la pausa crece.
+            self.sre_guard.record_auto_relief_outcome(freed_mb);
+        }
         self.thermal_bios.poll_bg();
         self.apps.poll_bg();
         self.startup.poll_bg();
@@ -1274,8 +1295,12 @@ impl eframe::App for WinOptiRustApp {
             apply_window_theme_for_current_thread(self.dark_mode);
             self.dwm_theme_applied = Some(self.dark_mode);
         }
-        let sample_secs = if self.main_window_hidden && self.hud_visible {
-            1
+        let sample_secs = if self.main_window_hidden {
+            if self.hud_visible {
+                TRAY_HUD_SAMPLE_SECS
+            } else {
+                TRAY_SAMPLE_SECS
+            }
         } else {
             2
         };
@@ -1287,24 +1312,36 @@ impl eframe::App for WinOptiRustApp {
             self.reload_history_ro();
         }
 
+        // Cualquier tecla, clic, rueda o movimiento del puntero reinicia la ventana de animacion.
+        if ctx.input(|i| !i.events.is_empty()) {
+            self.last_interaction = Instant::now();
+        }
+        let idle =
+            self.last_interaction.elapsed() >= Duration::from_secs(IDLE_ANIMATION_PAUSE_SECS);
         let heavy_task = self.current_task_summary().is_some();
         // Las animaciones siguen con tareas en marcha (antes se apagaban con cualquier tarea,
         // incluida la revision de actualizaciones al abrir); solo bajan a ~15 cuadros/s.
-        let animate = self.motion_guard.should_animate(false);
+        let animate = !self.main_window_hidden && self.motion_guard.should_animate(false, idle);
         let phase = if animate {
             self.anim_start.elapsed().as_secs_f32() * 0.75
         } else {
             0.0
         };
         if self.main_window_hidden {
-            // Estacionada en la bandeja: 1 cuadro por segundo con el widget y 1 cada 2 s sin el.
-            ctx.request_repaint_after(Duration::from_secs(if self.hud_visible { 1 } else { 2 }));
+            // Estacionada en la bandeja: un cuadro por muestreo (5 s con el widget, 2 s sin el).
+            ctx.request_repaint_after(Duration::from_secs(if self.hud_visible {
+                TRAY_HUD_SAMPLE_SECS
+            } else {
+                TRAY_SAMPLE_SECS
+            }));
         } else if animate {
             ctx.request_repaint_after(Duration::from_millis(if heavy_task { 66 } else { 33 }));
         } else if heavy_task || self.about_updater.is_busy() {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else {
-            ctx.request_repaint_after(Duration::from_secs(2));
+            // Visible pero quieta o sin animaciones: ~4 cuadros por segundo, suficiente para las
+            // cifras y mucho mas liviano que 30.
+            ctx.request_repaint_after(Duration::from_millis(IDLE_REPAINT_MILLIS));
         }
 
         let pal = get_palette(self.dark_mode);
@@ -2426,28 +2463,45 @@ impl WinOptiRustApp {
                                 }
                             }
 
-                            let mode_lbl = if self.secondary_io {
-                                "Disco/Commit"
-                            } else {
-                                "CPU"
-                            };
                             if trodai_button(
                                 ui,
                                 &mut self.icons,
                                 pal,
-                                mode_lbl,
+                                "CPU",
                                 None,
-                                ActionRole::Ghost,
+                                ActionRole::ModeTab {
+                                    selected: !self.secondary_io,
+                                },
                                 true,
                             )
                             .clicked()
                             {
-                                self.secondary_io = !self.secondary_io;
+                                self.secondary_io = false;
+                            }
+                            if trodai_button(
+                                ui,
+                                &mut self.icons,
+                                pal,
+                                "Disco / Virtual",
+                                None,
+                                ActionRole::ModeTab {
+                                    selected: self.secondary_io,
+                                },
+                                true,
+                            )
+                            .clicked()
+                            {
+                                self.secondary_io = true;
                             }
 
                             let summary = if self.samples.is_empty() {
                                 "Sin muestras en este rango".to_string()
                             } else {
+                                let peak_ram_pct = self
+                                    .samples
+                                    .iter()
+                                    .map(|s| sample_ram_used_pct(s, self.mem.total_gb))
+                                    .fold(0.0_f64, f64::max);
                                 let min_ram = self
                                     .samples
                                     .iter()
@@ -2456,9 +2510,7 @@ impl WinOptiRustApp {
                                 let avg_cpu = self.samples.iter().map(|s| s.cpu_pct).sum::<f64>()
                                     / self.samples.len() as f64;
                                 format!(
-                                    "RAM libre min {:.2} GB | CPU prom {:.0}% | {} puntos",
-                                    min_ram,
-                                    avg_cpu,
+                                    "RAM pico {peak_ram_pct:.0}% (mín. {min_ram:.2} GB lib.) · CPU prom. {avg_cpu:.0}% · {} puntos",
                                     self.samples.len()
                                 )
                             };
@@ -2486,6 +2538,7 @@ impl WinOptiRustApp {
                                     now_ts: epoch_now(),
                                     range_s: self.chart_range,
                                     threshold_gb: self.config.ram_threshold_gb,
+                                    total_ram_gb: self.mem.total_gb,
                                     secondary_io: self.secondary_io,
                                     pal,
                                 },
@@ -2518,6 +2571,13 @@ impl WinOptiRustApp {
                                     value_text: format!("{:.0}%", self.mem.used_pct),
                                     detail: format!("{:.1} GB lib.", self.mem.free_gb),
                                     color: ram_tone.colors(pal).2,
+                                    tooltip: format!(
+                                        "Memoria RAM en uso: {:.1} de {:.1} GB ({:.1} GB libres). Si baja de {:.1} GB libres actúa la Guardia SRE.",
+                                        self.mem.used_gb,
+                                        self.mem.total_gb,
+                                        self.mem.free_gb,
+                                        self.config.ram_threshold_gb
+                                    ),
                                 },
                                 GaugeItem {
                                     label: "DISCO C:",
@@ -2525,6 +2585,10 @@ impl WinOptiRustApp {
                                     value_text: format!("{disk_pct:.0}%"),
                                     detail: format!("{:.0} GB lib.", self.disk_free_gb),
                                     color: disk_tone.colors(pal).2,
+                                    tooltip: format!(
+                                        "Ocupación del disco C:: {:.0} GB libres de {:.0} GB totales.",
+                                        self.disk_free_gb, self.disk_total_gb
+                                    ),
                                 },
                                 GaugeItem {
                                     label: "CPU",
@@ -2532,12 +2596,19 @@ impl WinOptiRustApp {
                                     value_text: format!("{cpu_pct:.0}%"),
                                     detail: format!("{:.0} MHz", self.live.cpu_freq_mhz),
                                     color: cpu_tone.colors(pal).2,
+                                    tooltip: format!(
+                                        "Uso del procesador: {cpu_pct:.0}% a {:.0} MHz.",
+                                        self.live.cpu_freq_mhz
+                                    ),
                                 },
                                 GaugeItem {
-                                    label: "COMMIT",
+                                    label: "MEM. VIRTUAL",
                                     pct: self.live.commit_pct as f32,
                                     value_text: format!("{:.0}%", self.live.commit_pct),
-                                    detail: format!("{} hnd", self.live.handles_count),
+                                    detail: format!(
+                                        "{:.1}/{:.0} GB",
+                                        self.live.commit_used_gb, self.live.commit_limit_gb
+                                    ),
                                     color: if self.live.commit_pct >= 88.0 {
                                         pal.tag_risk
                                     } else if self.live.commit_pct >= 75.0 {
@@ -2545,6 +2616,12 @@ impl WinOptiRustApp {
                                     } else {
                                         pal.tag_ok
                                     },
+                                    tooltip: format!(
+                                        "Memoria total comprometida (RAM + archivo de paginación): {:.1} de {:.0} GB ({} identificadores).",
+                                        self.live.commit_used_gb,
+                                        self.live.commit_limit_gb,
+                                        self.live.handles_count
+                                    ),
                                 },
                             ];
                             draw_system_gauges(ui, g_rect, health_lbl, worst_col, &gauges, pal);

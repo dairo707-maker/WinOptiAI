@@ -2,6 +2,23 @@
 
 Todos los cambios notables de **WinOptiAI** se documentan en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [Semantic Versioning](https://semver.org/lang/es/).
 
+## [1.0.2] - 2026-12-15
+
+La Guardia SRE deja de repetir un alivio que no servía, el EcoQoS cuenta solo procesos nuevos y la app gasta menos cuando está quieta. Tu configuración, el historial y la Bóveda se conservan.
+
+### Novedades
+- **Detección de huérfanos y ventanas colgadas:** la vista Procesos estrena la pestaña «Huérfanos y colgados». Encuentra programas que quedaron sin ventana ni proceso padre (como el caso de Lenovo Service Bridge), ventanas que Windows marca como no respondientes (como Configuración colgada) y restos de instaladores. Puedes cerrar cada caso con todo su árbol de procesos, siempre con confirmación y sin tocar programas protegidos ni agentes de IA.
+- **Aviso en el Vigía diario:** si encuentra alguno de esos casos, lo resume en un solo aviso con acceso directo a la pestaña nueva.
+
+### Mejorado
+- **Alivio de RAM con memoria de resultados:** cada alivio automático mide cuánta memoria liberó. Si dos intentos seguidos no logran nada, la pausa pasa de 5 a 15, 30 y 60 minutos para no repetir el ciclo; vuelve a 5 minutos cuando un alivio funciona o la RAM libre supera el umbral con holgura. El registro dice si hubo efecto o no.
+- **EcoQoS idempotente:** antes de aplicar el modo eficiencia, la app consulta el estado real de Windows y no vuelve a tocar los procesos que ya lo tenían. El resumen separa los procesos nuevos de los que ya estaban.
+- **Ventana activa protegida por completo:** ya no se pone en EcoQoS ni se compacta solo el proceso principal del navegador o app en primer plano; también quedan fuera todos sus procesos hijos, como los renderizadores del navegador que estás usando.
+- **Menos consumo cuando no la usas:** tras 5 segundos sin teclado ni puntero se pausan las animaciones y la ventana visible baja su repintado a unos 250 milisegundos. En la bandeja se muestrea cada 5 segundos con el widget flotante y cada 2 sin él.
+
+### Corregido
+- **Prueba de residuos estable:** la prueba de Almacenamiento ya no depende de los archivos que haya en la carpeta Descargas real del equipo.
+
 ## [1.0.1] - 2026-12-05
 
 Recupera una limpieza automática de la versión 0.6 que faltaba en la 1.0.0 y hace más cómodo explorar el disco. Tu configuración, el historial y la Bóveda se conservan.

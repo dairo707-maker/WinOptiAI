@@ -10,6 +10,7 @@ pub const JUNK_MIN_BYTES: u64 = 300 * 1024 * 1024;
 pub const REPEAT_AFTER_SECS: f64 = 20.0 * 3600.0;
 
 pub const TAB_STORAGE: usize = 1;
+pub const TAB_PROCESSES: usize = 2;
 pub const TAB_APPS: usize = 4;
 
 #[derive(Debug, Clone, Default)]
@@ -18,6 +19,8 @@ pub struct WatchFindings {
     pub manual_updates: usize,
     pub junk_bytes: u64,
     pub junk_files: usize,
+    /// "nombre (PID n)" de huerfanos, ventanas colgadas y restos de instaladores.
+    pub stale_processes: Vec<String>,
     pub errors: Vec<String>,
 }
 
@@ -114,6 +117,28 @@ pub fn build_digest(findings: &WatchFindings, junk_min_bytes: u64) -> Vec<Digest
                 findings.junk_files
             ),
             action_tab: TAB_STORAGE,
+        });
+    }
+
+    let n_stale = findings.stale_processes.len();
+    if n_stale > 0 {
+        let mut sample = findings
+            .stale_processes
+            .iter()
+            .take(4)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if n_stale > 4 {
+            sample.push_str("...");
+        }
+        items.push(DigestItem {
+            key: "stale",
+            title: format!("{n_stale} proceso(s) huérfano(s) o colgado(s)"),
+            detail: format!(
+                "{sample}. Abre Procesos, pestaña Huérfanos y colgados, para revisarlos; se cierran con confirmación."
+            ),
+            action_tab: TAB_PROCESSES,
         });
     }
     items

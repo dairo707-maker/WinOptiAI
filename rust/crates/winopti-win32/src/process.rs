@@ -12,16 +12,17 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
 use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, ProcessPowerThrottling, SetPriorityClass,
-    SetProcessInformation, TerminateProcess, WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS,
-    NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
-    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
-    PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROCESS_VM_READ,
+    GetCurrentProcess, GetProcessInformation, OpenProcess, OpenProcessToken,
+    ProcessPowerThrottling, SetPriorityClass, SetProcessInformation, TerminateProcess,
+    WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    PROCESS_VM_READ,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindowLongW, GetWindowTextLengthW,
-    GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
 };
 
 use crate::system::is_user_admin;
@@ -72,6 +73,62 @@ pub fn visible_window_pids() -> HashSet<u32> {
         let _ = EnumWindows(Some(enum_visible_cb), LPARAM(ptr));
     }
     pids
+}
+
+unsafe extern "system" fn enum_hung_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // Solo ventanas visibles: una ventana oculta que no responde no le importa a nadie.
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() || !unsafe { IsHungAppWindow(hwnd) }.as_bool() {
+        return BOOL(1);
+    }
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid > 4 {
+        let set = unsafe { &mut *(lparam.0 as *mut HashSet<u32>) };
+        set.insert(pid);
+    }
+    BOOL(1)
+}
+
+/// Enumera los PIDs con alguna ventana visible que Windows marca como no respondiendo
+/// (`IsHungAppWindow`). Es la senal del caso real de Configuracion colgada.
+pub fn hung_window_pids() -> HashSet<u32> {
+    let mut pids = HashSet::new();
+    let ptr = (&mut pids as *mut HashSet<u32>) as isize;
+    unsafe {
+        let _ = EnumWindows(Some(enum_hung_cb), LPARAM(ptr));
+    }
+    pids
+}
+
+/// Consulta si el PID ya esta en EcoQoS (Modo Eficiencia) leido de Windows, no de memoria local.
+/// Sirve para no volver a aplicar el modo eficiencia sobre procesos que ya lo tienen.
+pub fn is_process_ecoqos(pid: u32) -> bool {
+    if pid <= 4 {
+        return false;
+    }
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let mut state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: 0,
+        StateMask: 0,
+    };
+    let ok = unsafe {
+        GetProcessInformation(
+            handle,
+            ProcessPowerThrottling,
+            &mut state as *mut _ as *mut c_void,
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+    }
+    .is_ok();
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    ok && (state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0
 }
 
 /// Activa o desactiva EcoQoS (Modo Eficiencia) de Windows 11 sobre un PID especifico.
@@ -255,7 +312,11 @@ mod tests {
     #[test]
     fn enumerates_visible_windows_and_focus_keep_awake_cleanly() {
         let _vis = visible_window_pids();
+        let _hung = hung_window_pids();
         let _fg = get_foreground_pid();
         assert!(set_focus_keep_awake(false));
+        // Un PID propio vivo responde la consulta sin panic; los invalidos devuelven false.
+        assert!(!is_process_ecoqos(0));
+        let _self_state = is_process_ecoqos(std::process::id());
     }
 }

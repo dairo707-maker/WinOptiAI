@@ -20,7 +20,7 @@ use winopti_core::task_control::TaskControl;
 use winopti_win32::{extract_file_icon_rgba, open_uri_or_tool, reveal_in_explorer};
 
 use crate::help::WithHelp;
-use crate::icons::{IconAtlas, IconId};
+use crate::icons::{IconAtlas, IconId, IconTint};
 use crate::table::{draw_data_table, CellAlign, DataTableState, TableCell, TableColumn, TableRow};
 use crate::task_queue::{Progress, TaskMessage, ViewTasks};
 use crate::theme::{TagTone, TrodaiPalette};
@@ -182,16 +182,6 @@ fn clean_icon_candidate(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_matches('"');
     if trimmed.is_empty() {
         return None;
-    }
-    if let Some((left, right)) = trimmed.rsplit_once(',') {
-        if right
-            .trim()
-            .trim_start_matches('-')
-            .chars()
-            .all(|c| c.is_ascii_digit())
-        {
-            return Some(left.trim().trim_matches('"').to_string());
-        }
     }
     Some(trimmed.to_string())
 }
@@ -394,21 +384,38 @@ impl AppsViewState {
             for (id, ico, loc) in jobs {
                 let candidate = clean_icon_candidate(&ico).or_else(|| {
                     let p = PathBuf::from(loc.trim().trim_matches('"'));
-                    if p.is_dir() {
-                        std::fs::read_dir(&p)
-                            .ok()
-                            .and_then(|rd| {
-                                rd.filter_map(|e| e.ok()).map(|e| e.path()).find(|f| {
-                                    f.extension()
-                                        .and_then(|x| x.to_str())
-                                        .map(|x| x.eq_ignore_ascii_case("exe"))
-                                        .unwrap_or(false)
-                                })
-                            })
-                            .map(|f| f.to_string_lossy().into_owned())
-                    } else {
-                        None
+                    if !p.is_dir() {
+                        return None;
                     }
+                    let mut exes: Vec<PathBuf> = std::fs::read_dir(&p)
+                        .ok()?
+                        .filter_map(|e| e.ok())
+                        .map(|e| e.path())
+                        .filter(|f| {
+                            f.is_file()
+                                && f.extension()
+                                    .and_then(|x| x.to_str())
+                                    .map(|x| x.eq_ignore_ascii_case("exe"))
+                                    .unwrap_or(false)
+                        })
+                        .take(32)
+                        .collect();
+                    exes.sort();
+                    let preferred = exes
+                        .iter()
+                        .find(|f| {
+                            let stem = f
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                            !stem.starts_with("unins")
+                                && !stem.contains("uninstall")
+                                && stem != "setup"
+                                && stem != "update"
+                        })
+                        .or_else(|| exes.first());
+                    preferred.map(|f| f.to_string_lossy().into_owned())
                 });
                 if let Some(path) = candidate {
                     if let Some((px, w, h)) = extract_file_icon_rgba(&path, false) {
@@ -944,6 +951,7 @@ impl AppsViewState {
             "Aplicaciones",
         );
 
+        let fallback_ico = icons.get(ui.ctx(), IconId::Apps, IconTint::Muted, pal);
         let rows: Vec<TableRow> = filtered_indices
             .iter()
             .map(|&idx| {
@@ -999,7 +1007,11 @@ impl AppsViewState {
                 } else {
                     app.name.clone()
                 };
-                let ico_tid = self.app_icons.get(&app.app_id).map(|t| t.id());
+                let ico_tid = self
+                    .app_icons
+                    .get(&app.app_id)
+                    .map(|t| t.id())
+                    .or(fallback_ico);
 
                 TableRow {
                     id: idx,

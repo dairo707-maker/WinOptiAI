@@ -1,4 +1,6 @@
 use std::ffi::c_void;
+use std::fs::File;
+use std::io::Read;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 
@@ -14,15 +16,17 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SHGetFileInfoW,
-    SetCurrentProcessExplicitAppUserModelID, ShellExecuteW, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
-    FOS_PICKFOLDERS, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SIGDN_FILESYSPATH,
+    ExtractIconExW, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+    SHGetFileInfoW, SetCurrentProcessExplicitAppUserModelID, ShellExecuteW, FOS_FORCEFILESYSTEM,
+    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON,
+    SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, DestroyIcon, GetIconInfo, ASFW_ANY, ICONINFO, SW_SHOWNORMAL,
+    AllowSetForegroundWindow, DestroyIcon, GetIconInfo, LoadImageW, ASFW_ANY, HICON, ICONINFO,
+    IMAGE_ICON, LR_LOADFROMFILE, SW_SHOWNORMAL,
 };
 
-use crate::fs::{is_local_disk_path, to_wide_null};
+use crate::fs::{is_cloud_only_file, is_local_disk_path, to_wide_null};
 
 /// Permite que la ventana que abre Windows (Explorador, el programa del archivo, el navegador)
 /// pase al frente. Sin esto, si el Explorador ya estaba abierto, su ventana nueva podia quedar
@@ -341,17 +345,103 @@ pub fn launch_installer_visible(setup_path: &Path, args: &str, work_dir: &Path) 
     (res.0 as usize) > 32
 }
 
-/// Extrae el icono local de un ejecutable o archivo `.ico` en formato RGBA8888 (solo disco local).
-pub fn extract_file_icon_rgba(path: &str, large: bool) -> Option<(Vec<u8>, u32, u32)> {
-    let clean = path.trim().trim_matches('"');
-    if clean.is_empty() || !is_local_disk_path(clean) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IconHeaderKind {
+    Ico,
+    Pe,
+    Other,
+}
+
+/// Separa `"ruta,indice"` (p. ej. `DisplayIcon` del Registro) en `(ruta_limpia, Option<i32>)`.
+pub fn split_icon_spec(raw: &str) -> (String, Option<i32>) {
+    let s = raw.trim().trim_matches('"').trim();
+    if let Some((left, right)) = s.rsplit_once(',') {
+        let idx_s = right.trim().trim_matches('"').trim();
+        if !idx_s.is_empty() {
+            if let Ok(idx) = idx_s.parse::<i32>() {
+                let path_part = left.trim().trim_matches('"').trim();
+                return (path_part.to_string(), Some(idx));
+            }
+        }
+    }
+    (s.to_string(), None)
+}
+
+fn sniff_icon_header(path: &Path) -> IconHeaderKind {
+    let Ok(mut f) = File::open(path) else {
+        return IconHeaderKind::Other;
+    };
+    let mut hdr = [0u8; 4];
+    let Ok(n) = f.read(&mut hdr) else {
+        return IconHeaderKind::Other;
+    };
+    if n >= 4 && hdr[0] == 0 && hdr[1] == 0 && (hdr[2] == 1 || hdr[2] == 2) && hdr[3] == 0 {
+        return IconHeaderKind::Ico;
+    }
+    if n >= 2 && hdr[0] == b'M' && hdr[1] == b'Z' {
+        return IconHeaderKind::Pe;
+    }
+    IconHeaderKind::Other
+}
+
+fn extract_via_load_image(wide: &[u16], large: bool) -> Option<HICON> {
+    let dim = if large { 32 } else { 16 };
+    let handle = unsafe {
+        LoadImageW(
+            None,
+            PCWSTR(wide.as_ptr()),
+            IMAGE_ICON,
+            dim,
+            dim,
+            LR_LOADFROMFILE,
+        )
+    }
+    .ok()?;
+    if handle.0.is_null() {
+        None
+    } else {
+        Some(HICON(handle.0))
+    }
+}
+
+fn extract_via_extract_icon_ex(wide: &[u16], index: i32, large: bool) -> Option<HICON> {
+    let mut large_arr = [HICON::default(); 1];
+    let mut small_arr = [HICON::default(); 1];
+    let count = unsafe {
+        ExtractIconExW(
+            PCWSTR(wide.as_ptr()),
+            index,
+            if large {
+                Some(large_arr.as_mut_ptr())
+            } else {
+                None
+            },
+            if large {
+                None
+            } else {
+                Some(small_arr.as_mut_ptr())
+            },
+            1,
+        )
+    };
+    if count == 0 || count == u32::MAX {
         return None;
     }
-    let clean_path = Path::new(clean);
-    if !clean_path.is_file() {
-        return None;
+    let chosen = if large { large_arr[0] } else { small_arr[0] };
+    let unused = if large { small_arr[0] } else { large_arr[0] };
+    if !unused.0.is_null() && unused.0 != chosen.0 {
+        unsafe {
+            let _ = DestroyIcon(unused);
+        }
     }
-    let wide = to_wide_null(clean);
+    if chosen.0.is_null() {
+        None
+    } else {
+        Some(chosen)
+    }
+}
+
+fn extract_via_shgetfileinfo(wide: &[u16], large: bool) -> Option<HICON> {
     let mut shfi = SHFILEINFOW::default();
     let flags = SHGFI_ICON
         | if large {
@@ -369,9 +459,55 @@ pub fn extract_file_icon_rgba(path: &str, large: bool) -> Option<(Vec<u8>, u32, 
         )
     };
     if ok == 0 || shfi.hIcon.0.is_null() {
+        None
+    } else {
+        Some(shfi.hIcon)
+    }
+}
+
+/// Extrae el icono local de un ejecutable, DLL, `.ico` o archivo sin extension (como `ProductIcon`
+/// de MSI) en formato RGBA8888 (solo disco local, nunca archivos en la nube).
+pub fn extract_file_icon_rgba(spec: &str, large: bool) -> Option<(Vec<u8>, u32, u32)> {
+    let (clean, idx) = split_icon_spec(spec);
+    if clean.is_empty() || !is_local_disk_path(&clean) {
         return None;
     }
-    let hicon = shfi.hIcon;
+    let clean_path = Path::new(&clean);
+    if !clean_path.is_file() || is_cloud_only_file(clean_path) {
+        return None;
+    }
+    let ext = clean_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let kind = sniff_icon_header(clean_path);
+    let wide = to_wide_null(&clean);
+
+    let hicon = if matches!(kind, IconHeaderKind::Ico) || ext == "ico" {
+        extract_via_load_image(&wide, large).or_else(|| extract_via_shgetfileinfo(&wide, large))
+    } else if let Some(icon_idx) = idx {
+        extract_via_extract_icon_ex(&wide, icon_idx, large)
+            .or_else(|| {
+                if icon_idx != 0 {
+                    extract_via_extract_icon_ex(&wide, 0, large)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| extract_via_shgetfileinfo(&wide, large))
+    } else if matches!(kind, IconHeaderKind::Pe) {
+        extract_via_extract_icon_ex(&wide, 0, large)
+            .or_else(|| extract_via_shgetfileinfo(&wide, large))
+    } else if ext.is_empty() {
+        extract_via_load_image(&wide, large)
+            .or_else(|| extract_via_extract_icon_ex(&wide, 0, large))
+            .or_else(|| extract_via_shgetfileinfo(&wide, large))
+    } else {
+        extract_via_shgetfileinfo(&wide, large)
+            .or_else(|| extract_via_extract_icon_ex(&wide, 0, large))
+    }?;
+
     let rgba = hicon_to_rgba(hicon);
     unsafe {
         let _ = DestroyIcon(hicon);
@@ -436,12 +572,6 @@ fn hicon_to_rgba(
                 DIB_RGB_COLORS,
             )
         };
-        unsafe {
-            let _ = DeleteDC(hdc);
-        }
-        if scan == 0 {
-            return None;
-        }
         let mut any_alpha = false;
         let mut rgba = vec![0u8; bgra.len()];
         for (dst, src) in rgba
@@ -457,6 +587,59 @@ fn hicon_to_rgba(
             if src[3] != 0 {
                 any_alpha = true;
             }
+        }
+        if scan != 0 && !any_alpha && !mask_bmp.0.is_null() {
+            let mut mask_info = BITMAP::default();
+            let got_mask = unsafe {
+                GetObjectW(
+                    mask_bmp,
+                    size_of::<BITMAP>() as i32,
+                    Some(&mut mask_info as *mut _ as *mut c_void),
+                )
+            } != 0;
+            if got_mask && mask_info.bmWidth == w as i32 && mask_info.bmHeight.abs() == h as i32 {
+                let mut mask_bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w as i32,
+                        biHeight: -(h as i32),
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mut mask_bgra = vec![0u8; bgra.len()];
+                let m_scan = unsafe {
+                    GetDIBits(
+                        hdc,
+                        mask_bmp,
+                        0,
+                        h,
+                        Some(mask_bgra.as_mut_ptr() as *mut c_void),
+                        &mut mask_bmi,
+                        DIB_RGB_COLORS,
+                    )
+                };
+                if m_scan != 0 && mask_bgra.as_chunks::<4>().0.iter().any(|m| m[0] == 0) {
+                    for (px, m) in rgba
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(mask_bgra.as_chunks::<4>().0.iter())
+                    {
+                        px[3] = if m[0] == 0 { 255 } else { 0 };
+                    }
+                    any_alpha = true;
+                }
+            }
+        }
+        unsafe {
+            let _ = DeleteDC(hdc);
+        }
+        if scan == 0 {
+            return None;
         }
         if !any_alpha {
             for px in rgba.as_chunks_mut::<4>().0.iter_mut() {
@@ -503,5 +686,49 @@ mod tests {
         assert!(np.is_some());
         let (px, w, h) = np.unwrap();
         assert_eq!(px.len(), (w as usize) * (h as usize) * 4);
+    }
+
+    #[test]
+    fn splits_icon_specs_and_extracts_extensionless_ico_file() {
+        assert_eq!(
+            split_icon_spec(r#""C:\Program Files\OneDrive\OneDriveSetup.exe",-101"#),
+            (
+                r"C:\Program Files\OneDrive\OneDriveSetup.exe".to_string(),
+                Some(-101)
+            )
+        );
+        assert_eq!(
+            split_icon_spec(r"C:\Windows\System32\shell32.dll,3"),
+            (r"C:\Windows\System32\shell32.dll".to_string(), Some(3))
+        );
+        assert_eq!(
+            split_icon_spec(r"C:\Temp\app,icon.ico"),
+            (r"C:\Temp\app,icon.ico".to_string(), None)
+        );
+
+        // ICO 1x1x32bpp sin extension (similar a ProductIcon de MSI como NodeIcon).
+        let dir = tempfile::tempdir().unwrap();
+        let ico_path = dir.path().join("NodeIcon");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&[0, 0, 1, 0, 1, 0]); // ICONDIR
+        bytes.extend_from_slice(&[1, 1, 0, 0, 1, 0, 32, 0]); // 1x1, 32bpp
+        let bmp_size: u32 = 40 + 4 + 4;
+        bytes.extend_from_slice(&bmp_size.to_le_bytes());
+        bytes.extend_from_slice(&22u32.to_le_bytes()); // offset
+        bytes.extend_from_slice(&40u32.to_le_bytes()); // BITMAPINFOHEADER size
+        bytes.extend_from_slice(&1i32.to_le_bytes()); // width
+        bytes.extend_from_slice(&2i32.to_le_bytes()); // height * 2
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // planes
+        bytes.extend_from_slice(&32u16.to_le_bytes()); // bpp
+        bytes.extend_from_slice(&[0u8; 24]); // rest of BITMAPINFOHEADER
+        bytes.extend_from_slice(&[0x11, 0x22, 0x33, 0xFF]); // BGRA pixel
+        bytes.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // AND mask
+        std::fs::write(&ico_path, bytes).unwrap();
+
+        let extracted = extract_file_icon_rgba(&ico_path.to_string_lossy(), false);
+        assert!(extracted.is_some());
+        let (px, w, h) = extracted.unwrap();
+        assert_eq!(px.len(), (w as usize) * (h as usize) * 4);
+        assert!(px.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
     }
 }
