@@ -37,6 +37,7 @@ const EXACT: &[(&str, &str)] = &[
     ("espacio liberado", "Cuánto espacio recuperó la app cada día."),
     ("registro", "Historial de lo que hizo la app: qué, cuándo y con qué resultado."),
     ("disco commit", CHART_BAND),
+    ("disco virtual", CHART_BAND),
     ("cpu", CHART_BAND),
     ("copiar fila", "Copia al portapapeles el texto de esta fila."),
     ("copiar filas", "Copia al portapapeles el texto de las filas elegidas."),

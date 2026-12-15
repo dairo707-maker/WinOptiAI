@@ -78,8 +78,8 @@ use winopti_win32::{
 use crate::about_updater_dialog::AboutUpdaterDialogState;
 use crate::apps_view::AppsViewState;
 use crate::charts::{
-    draw_freed_space_chart, draw_system_gauges, draw_time_series_chart, GaugeItem,
-    TimeSeriesChartArgs,
+    draw_freed_space_chart, draw_system_gauges, draw_time_series_chart, sample_ram_used_pct,
+    GaugeItem, TimeSeriesChartArgs,
 };
 use crate::crash_report_dialog::CrashReportState;
 use crate::floating_hud::{draw_floating_hud, HudAction, HudRingHistory, HudSnapshot};
@@ -2426,28 +2426,45 @@ impl WinOptiRustApp {
                                 }
                             }
 
-                            let mode_lbl = if self.secondary_io {
-                                "Disco/Commit"
-                            } else {
-                                "CPU"
-                            };
                             if trodai_button(
                                 ui,
                                 &mut self.icons,
                                 pal,
-                                mode_lbl,
+                                "CPU",
                                 None,
-                                ActionRole::Ghost,
+                                ActionRole::ModeTab {
+                                    selected: !self.secondary_io,
+                                },
                                 true,
                             )
                             .clicked()
                             {
-                                self.secondary_io = !self.secondary_io;
+                                self.secondary_io = false;
+                            }
+                            if trodai_button(
+                                ui,
+                                &mut self.icons,
+                                pal,
+                                "Disco / Virtual",
+                                None,
+                                ActionRole::ModeTab {
+                                    selected: self.secondary_io,
+                                },
+                                true,
+                            )
+                            .clicked()
+                            {
+                                self.secondary_io = true;
                             }
 
                             let summary = if self.samples.is_empty() {
                                 "Sin muestras en este rango".to_string()
                             } else {
+                                let peak_ram_pct = self
+                                    .samples
+                                    .iter()
+                                    .map(|s| sample_ram_used_pct(s, self.mem.total_gb))
+                                    .fold(0.0_f64, f64::max);
                                 let min_ram = self
                                     .samples
                                     .iter()
@@ -2456,9 +2473,7 @@ impl WinOptiRustApp {
                                 let avg_cpu = self.samples.iter().map(|s| s.cpu_pct).sum::<f64>()
                                     / self.samples.len() as f64;
                                 format!(
-                                    "RAM libre min {:.2} GB | CPU prom {:.0}% | {} puntos",
-                                    min_ram,
-                                    avg_cpu,
+                                    "RAM pico {peak_ram_pct:.0}% (mín. {min_ram:.2} GB lib.) · CPU prom. {avg_cpu:.0}% · {} puntos",
                                     self.samples.len()
                                 )
                             };
@@ -2486,6 +2501,7 @@ impl WinOptiRustApp {
                                     now_ts: epoch_now(),
                                     range_s: self.chart_range,
                                     threshold_gb: self.config.ram_threshold_gb,
+                                    total_ram_gb: self.mem.total_gb,
                                     secondary_io: self.secondary_io,
                                     pal,
                                 },
@@ -2518,6 +2534,13 @@ impl WinOptiRustApp {
                                     value_text: format!("{:.0}%", self.mem.used_pct),
                                     detail: format!("{:.1} GB lib.", self.mem.free_gb),
                                     color: ram_tone.colors(pal).2,
+                                    tooltip: format!(
+                                        "Memoria RAM en uso: {:.1} de {:.1} GB ({:.1} GB libres). Si baja de {:.1} GB libres actúa la Guardia SRE.",
+                                        self.mem.used_gb,
+                                        self.mem.total_gb,
+                                        self.mem.free_gb,
+                                        self.config.ram_threshold_gb
+                                    ),
                                 },
                                 GaugeItem {
                                     label: "DISCO C:",
@@ -2525,6 +2548,10 @@ impl WinOptiRustApp {
                                     value_text: format!("{disk_pct:.0}%"),
                                     detail: format!("{:.0} GB lib.", self.disk_free_gb),
                                     color: disk_tone.colors(pal).2,
+                                    tooltip: format!(
+                                        "Ocupación del disco C:: {:.0} GB libres de {:.0} GB totales.",
+                                        self.disk_free_gb, self.disk_total_gb
+                                    ),
                                 },
                                 GaugeItem {
                                     label: "CPU",
@@ -2532,12 +2559,19 @@ impl WinOptiRustApp {
                                     value_text: format!("{cpu_pct:.0}%"),
                                     detail: format!("{:.0} MHz", self.live.cpu_freq_mhz),
                                     color: cpu_tone.colors(pal).2,
+                                    tooltip: format!(
+                                        "Uso del procesador: {cpu_pct:.0}% a {:.0} MHz.",
+                                        self.live.cpu_freq_mhz
+                                    ),
                                 },
                                 GaugeItem {
-                                    label: "COMMIT",
+                                    label: "MEM. VIRTUAL",
                                     pct: self.live.commit_pct as f32,
                                     value_text: format!("{:.0}%", self.live.commit_pct),
-                                    detail: format!("{} hnd", self.live.handles_count),
+                                    detail: format!(
+                                        "{:.1}/{:.0} GB",
+                                        self.live.commit_used_gb, self.live.commit_limit_gb
+                                    ),
                                     color: if self.live.commit_pct >= 88.0 {
                                         pal.tag_risk
                                     } else if self.live.commit_pct >= 75.0 {
@@ -2545,6 +2579,12 @@ impl WinOptiRustApp {
                                     } else {
                                         pal.tag_ok
                                     },
+                                    tooltip: format!(
+                                        "Memoria total comprometida (RAM + archivo de paginación): {:.1} de {:.0} GB ({} identificadores).",
+                                        self.live.commit_used_gb,
+                                        self.live.commit_limit_gb,
+                                        self.live.handles_count
+                                    ),
                                 },
                             ];
                             draw_system_gauges(ui, g_rect, health_lbl, worst_col, &gauges, pal);

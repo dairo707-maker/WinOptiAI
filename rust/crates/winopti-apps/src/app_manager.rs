@@ -19,11 +19,13 @@ use winopti_core::sre_policy::SREPolicyEngine;
 use winopti_core::task_control::TaskControl;
 pub use winopti_win32::cmd_shell_line;
 use winopti_win32::{
-    is_local_disk_path, is_user_admin, list_reg_subkeys, read_reg_values,
-    run_elevated_command_wait, ElevatedRun, RegHive,
+    is_cloud_only_file, is_local_disk_path, is_user_admin, list_reg_subkeys, read_reg_values,
+    run_elevated_command_wait, split_icon_spec, ElevatedRun, RegHive,
 };
 
-use crate::usage_telemetry::{lookup_usage_ts, norm_alnum, read_windows_app_usage_map};
+use crate::usage_telemetry::{
+    lookup_usage_ts, norm_alnum, read_windows_app_usage_map, resolve_lnk_target,
+};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const CREATE_NEW_CONSOLE: u32 = 0x00000010;
@@ -260,6 +262,360 @@ pub fn parse_display_icon(display_icon: &str) -> String {
     clean
 }
 
+fn split_quoted_or_indexed_icon(raw: &str) -> (String, Option<i32>) {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        if let Some((inside, after)) = rest.split_once('"') {
+            let after_idx = after
+                .trim()
+                .strip_prefix(',')
+                .and_then(|n| n.trim().parse::<i32>().ok());
+            if after_idx.is_some() {
+                let clean_path = inside.trim().trim_matches('\'').to_string();
+                return (clean_path, after_idx);
+            }
+            let (path, idx) = split_icon_spec(inside);
+            return (path.trim().trim_matches('\'').to_string(), idx);
+        }
+    }
+    let (path, idx) = split_icon_spec(trimmed);
+    (path.trim().trim_matches('\'').to_string(), idx)
+}
+
+fn repair_icon_file_path(clean_path: &str) -> Option<String> {
+    if clean_path.is_empty() || !is_local_disk_path(clean_path) {
+        return None;
+    }
+    let p = Path::new(clean_path);
+    if p.is_file() && !is_cloud_only_file(p) {
+        return Some(clean_path.to_string());
+    }
+    // Repara rutas versionadas desactualizadas (p. ej. Edge `...\Application\158.0...\msedge.exe`
+    // o OneDrive `...\Microsoft OneDrive\26.213...\OneDriveSetup.exe`).
+    let file_name = p.file_name()?;
+    let parent = p.parent()?;
+    let parent_name = parent.file_name()?.to_str()?;
+    let looks_versioned =
+        parent_name.contains('.') && parent_name.chars().any(|c| c.is_ascii_digit());
+    if !looks_versioned {
+        return None;
+    }
+    let grandparent = parent.parent()?;
+    let direct = grandparent.join(file_name);
+    if direct.is_file() && !is_cloud_only_file(&direct) {
+        return Some(direct.to_string_lossy().into_owned());
+    }
+    if let Ok(rd) = fs::read_dir(grandparent) {
+        for entry in rd.flatten().take(24) {
+            let sub = entry.path();
+            if sub.is_dir() {
+                let cand = sub.join(file_name);
+                if cand.is_file() && !is_cloud_only_file(&cand) {
+                    return Some(cand.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parsea un `DisplayIcon` o `ProductIcon` local existente (reparando carpetas versionadas y
+/// conservando el indice `,N` y archivos sin extension como `NodeIcon`).
+pub fn parse_display_icon_spec(display_icon: &str) -> String {
+    let expanded = expand_env_vars(display_icon.trim());
+    if expanded.is_empty() {
+        return String::new();
+    }
+    let (raw_path, idx) = split_quoted_or_indexed_icon(&expanded);
+    let Some(existing) = repair_icon_file_path(&raw_path) else {
+        return String::new();
+    };
+    let ext = Path::new(&existing)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !(ext.is_empty() || matches!(ext.as_str(), "exe" | "ico" | "dll" | "cpl")) {
+        return String::new();
+    }
+    match idx {
+        Some(n) => format!("{existing},{n}"),
+        None => existing,
+    }
+}
+
+fn is_uninstaller_exe_name(path: &str) -> bool {
+    let stem = Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        stem.as_str(),
+        "uninstall" | "unins000" | "uninst" | "setup" | "update"
+    ) || stem.starts_with("unins")
+        || stem.contains("uninstall")
+        || stem.contains("desinstalar")
+        || stem.contains("crashhandler")
+}
+
+fn extract_msi_guid(sub: &str, uninstall_cmd: &str) -> Option<String> {
+    for src in [sub, uninstall_cmd] {
+        let mut rest = src;
+        while let Some(start) = rest.find('{') {
+            let after = &rest[start..];
+            if after.len() >= 38 {
+                let candidate = &after[..38];
+                if candidate.ends_with('}') && !msi_packed_guid(candidate).is_empty() {
+                    return Some(candidate.to_string());
+                }
+            }
+            rest = &after[1..];
+        }
+    }
+    None
+}
+
+fn find_msi_product_icon(sub: &str, uninstall_cmd: &str) -> String {
+    let Some(guid) = extract_msi_guid(sub, uninstall_cmd) else {
+        return String::new();
+    };
+    let packed = msi_packed_guid(&guid);
+    if packed.is_empty() {
+        return String::new();
+    }
+    let locations = [
+        (
+            RegHive::HKLM,
+            format!(r"SOFTWARE\Classes\Installer\Products\{packed}"),
+        ),
+        (
+            RegHive::HKCU,
+            format!(r"Software\Microsoft\Installer\Products\{packed}"),
+        ),
+        (
+            RegHive::HKCU,
+            format!(r"Software\Installer\Products\{packed}"),
+        ),
+    ];
+    for (hive, key) in locations {
+        for v in read_reg_values(hive, &key) {
+            if v.name.eq_ignore_ascii_case("ProductIcon") {
+                let resolved = parse_display_icon_spec(&v.value_str);
+                if !resolved.is_empty() {
+                    return resolved;
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn build_app_paths_index() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let roots = [
+        (
+            RegHive::HKLM,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+        ),
+        (
+            RegHive::HKLM,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths",
+        ),
+        (
+            RegHive::HKCU,
+            r"Software\Microsoft\Windows\CurrentVersion\App Paths",
+        ),
+    ];
+    for (hive, base) in roots {
+        for sub in list_reg_subkeys(hive, base) {
+            let stem = Path::new(&sub)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&sub);
+            let key = norm_alnum(stem);
+            if key.is_empty() || map.contains_key(&key) {
+                continue;
+            }
+            let full = format!("{base}\\{sub}");
+            for v in read_reg_values(hive, &full) {
+                if v.name.is_empty() {
+                    let resolved = parse_display_icon_spec(&v.value_str);
+                    if !resolved.is_empty() {
+                        map.insert(key, resolved);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+fn build_start_menu_icon_index() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(pd) = std::env::var("ProgramData") {
+        roots.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Ok(ad) = std::env::var("APPDATA") {
+        roots.push(PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    let mut stack: Vec<(PathBuf, u8)> = roots
+        .into_iter()
+        .filter(|p| p.is_dir() && is_local_disk_path(&p.to_string_lossy()))
+        .map(|p| (p, 0))
+        .collect();
+    let mut visited_dirs = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        if visited_dirs >= 120 {
+            break;
+        }
+        visited_dirs += 1;
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if depth < 2 && !is_cloud_only_file(&p) {
+                    stack.push((p, depth + 1));
+                }
+                continue;
+            }
+            let is_lnk = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("lnk"))
+                .unwrap_or(false);
+            if !is_lnk || is_cloud_only_file(&p) {
+                continue;
+            }
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let key = norm_alnum(stem);
+            if key.is_empty()
+                || map.contains_key(&key)
+                || stem.to_ascii_lowercase().contains("uninstall")
+                || stem.to_ascii_lowercase().contains("desinstalar")
+            {
+                continue;
+            }
+            let target = resolve_lnk_target(&p);
+            if target.is_empty() || !is_local_disk_path(&target) || is_uninstaller_exe_name(&target)
+            {
+                continue;
+            }
+            let tp = Path::new(&target);
+            if tp.is_file() && !is_cloud_only_file(tp) {
+                map.insert(key, target);
+            }
+        }
+    }
+    map
+}
+
+fn find_best_exe_in_dir(dir: &Path, app_name: &str) -> Option<String> {
+    let dir_str = dir.to_string_lossy();
+    if !is_local_disk_path(&dir_str) || !dir.is_dir() || is_cloud_only_file(dir) {
+        return None;
+    }
+    let norm_app = norm_alnum(app_name);
+    let Ok(rd) = fs::read_dir(dir) else {
+        return None;
+    };
+    let mut candidates: Vec<(u8, String)> = Vec::new();
+    for entry in rd.flatten().take(48) {
+        let p = entry.path();
+        if !p.is_file() || is_cloud_only_file(&p) {
+            continue;
+        }
+        let is_exe = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false);
+        if !is_exe {
+            continue;
+        }
+        let path_s = p.to_string_lossy().into_owned();
+        if is_uninstaller_exe_name(&path_s) {
+            continue;
+        }
+        let stem_norm = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(norm_alnum)
+            .unwrap_or_default();
+        let rank = if !stem_norm.is_empty() && !norm_app.is_empty() && norm_app == stem_norm {
+            0
+        } else if stem_norm.len() >= 4
+            && !norm_app.is_empty()
+            && (norm_app.contains(&stem_norm) || stem_norm.contains(&norm_app))
+        {
+            1
+        } else {
+            2
+        };
+        candidates.push((rank, path_s));
+    }
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    candidates.into_iter().next().map(|(_, p)| p)
+}
+
+fn resolve_app_icon_path(
+    name: &str,
+    sub: &str,
+    icon_raw: &str,
+    loc: &str,
+    uninstall_cmd: &str,
+    app_paths: &HashMap<String, String>,
+    start_menu_icons: &HashMap<String, String>,
+) -> String {
+    if !icon_raw.is_empty() {
+        let spec = parse_display_icon_spec(icon_raw);
+        if !spec.is_empty() {
+            return spec;
+        }
+    }
+    let msi = find_msi_product_icon(sub, uninstall_cmd);
+    if !msi.is_empty() {
+        return msi;
+    }
+    let norm_name = norm_alnum(name);
+    if !norm_name.is_empty() {
+        if let Some(p) = app_paths.get(&norm_name) {
+            return p.clone();
+        }
+        if let Some((_, p)) = app_paths
+            .iter()
+            .filter(|(k, _)| k.len() >= 5 && norm_name.contains(k.as_str()))
+            .max_by_key(|(k, _)| k.len())
+        {
+            return p.clone();
+        }
+    }
+    if !loc.is_empty() {
+        if let Some(p) = find_best_exe_in_dir(Path::new(loc), name) {
+            return p;
+        }
+    }
+    if !norm_name.is_empty() {
+        if let Some(p) = start_menu_icons.get(&norm_name) {
+            return p.clone();
+        }
+        if let Some((_, p)) = start_menu_icons
+            .iter()
+            .filter(|(k, _)| {
+                k.len() >= 6 && (norm_name.starts_with(k.as_str()) || k.starts_with(&norm_name))
+            })
+            .max_by_key(|(k, _)| k.len())
+        {
+            return p.clone();
+        }
+    }
+    String::new()
+}
+
 /// Convierte un GUID MSI (`{XXXXXXXX-XXXX-...}`) al formato empaquetado de `Installer\Products`.
 pub fn msi_packed_guid(guid: &str) -> String {
     let clean: String = guid
@@ -362,6 +718,8 @@ where
 {
     progress_cb(12, "Leyendo registro de aplicaciones instaladas...");
     let usage_map = read_windows_app_usage_map();
+    let app_paths = build_app_paths_index();
+    let start_menu_icons = build_start_menu_icon_index();
     let roots = [
         (
             RegHive::HKCU,
@@ -433,6 +791,15 @@ where
             let ts = lookup_usage_ts(&usage_map, &name, &icon_raw, &loc);
             let install_ts = parse_install_date(&get_str("InstallDate"));
             let prot = is_protected_application(&name, &publisher, &loc);
+            let icon_path = resolve_app_icon_path(
+                &name,
+                &sub,
+                &icon_raw,
+                &loc,
+                &uninstall_cmd,
+                &app_paths,
+                &start_menu_icons,
+            );
             let candidate = InstalledApp {
                 app_id: format!("{scope}:{sub}"),
                 name: name.clone(),
@@ -448,7 +815,7 @@ where
                 protected_reason: prot,
                 scope: scope.to_string(),
                 install_date_ts: install_ts,
-                icon_path: parse_display_icon(&icon_raw),
+                icon_path,
                 upgrade_status: String::new(),
                 upgrade_note: String::new(),
                 upgrade_url: String::new(),

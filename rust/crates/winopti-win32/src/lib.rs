@@ -41,7 +41,7 @@ pub use registry::{
 pub use shell::{
     cmd_shell_line, extract_file_icon_rgba, launch_installer_visible, open_uri_or_tool,
     open_with_default_app, pick_folder_dialog, reveal_in_explorer, run_elevated_command,
-    run_elevated_command_wait, set_app_user_model_id, ElevatedRun,
+    run_elevated_command_wait, set_app_user_model_id, split_icon_spec, ElevatedRun,
 };
 pub use single_instance::{
     legacy_python_mutex_name, named_mutex_exists, show_info_message, SingleInstanceGuard,
