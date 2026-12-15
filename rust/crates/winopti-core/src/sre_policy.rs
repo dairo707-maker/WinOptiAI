@@ -12,6 +12,18 @@ use crate::safety_guard::{atomic_write_text, default_app_data_dir, SafetyError};
 
 pub const DUPLICATE_WINDOW_SECONDS: f64 = 2.0;
 
+/// MB libres que debe reportar un alivio automatico para considerarlo efectivo. Por debajo,
+/// la pausa antes del siguiente intento se alarga para no repetir el ciclo cada 5 minutos.
+pub const RELIEF_EFFECTIVE_MIN_MB: f64 = 64.0;
+
+/// GB por encima del umbral que deben quedar libres para reiniciar la pausa adaptativa: si solo
+/// se roza el umbral, el siguiente episodio seguira midiendo contra la misma presion.
+pub const RELIEF_RECOVERY_MARGIN_GB: f64 = 0.25;
+
+/// Multiplicadores de la pausa normal (hysteresis_seconds) segun alivios seguidos sin efecto:
+/// el primero y el segundo mantienen 5 min; desde el segundo consecutivo crece a 15, 30 y 60 min.
+const RELIEF_BACKOFF_FACTORS: [u64; 5] = [1, 1, 3, 6, 12];
+
 pub fn recommended_ram_threshold_gb() -> f64 {
     let mem = get_memory_snapshot();
     if mem.total_gb > 0.5 {
@@ -130,6 +142,7 @@ pub struct SREPolicyEngine {
     pub audit_path: PathBuf,
     pub config: SREPolicyConfig,
     breach_streak: u32,
+    relief_misses: u32,
     last_auto_relief_ts: f64,
     epoch_ref: Instant,
 }
@@ -149,6 +162,7 @@ impl SREPolicyEngine {
             audit_path,
             config,
             breach_streak: 0,
+            relief_misses: 0,
             last_auto_relief_ts: 0.0,
             epoch_ref: Instant::now(),
         })
@@ -168,6 +182,7 @@ impl SREPolicyEngine {
             audit_path,
             config,
             breach_streak: 0,
+            relief_misses: 0,
             last_auto_relief_ts: 0.0,
             epoch_ref: Instant::now(),
         }
@@ -201,13 +216,18 @@ impl SREPolicyEngine {
             self.breach_streak += 1;
         } else {
             self.breach_streak = 0;
+            // La presion de RAM se despejo con holgura: el proximo episodio vuelve a probar con la
+            // pausa normal. Si solo se supera el umbral por poco, se conserva la pausa ampliada.
+            if free_ram_gb >= self.config.ram_threshold_gb + RELIEF_RECOVERY_MARGIN_GB {
+                self.relief_misses = 0;
+            }
             return false;
         }
         if self.breach_streak < self.config.consecutive_breaches_required {
             return false;
         }
         if self.last_auto_relief_ts > 0.0
-            && (ts - self.last_auto_relief_ts) < (self.config.hysteresis_seconds as f64)
+            && (ts - self.last_auto_relief_ts) < (self.current_relief_cooldown_secs() as f64)
         {
             self.breach_streak = 0;
             return false;
@@ -215,6 +235,25 @@ impl SREPolicyEngine {
         self.last_auto_relief_ts = ts;
         self.breach_streak = 0;
         true
+    }
+
+    /// Pausa actual antes del proximo alivio automatico: crece con cada intento seguido que no
+    /// libero memoria util y vuelve a la normal cuando uno funciona o la presion desaparece.
+    pub fn current_relief_cooldown_secs(&self) -> u64 {
+        let idx = (self.relief_misses as usize).min(RELIEF_BACKOFF_FACTORS.len() - 1);
+        self.config
+            .hysteresis_seconds
+            .saturating_mul(RELIEF_BACKOFF_FACTORS[idx])
+    }
+
+    /// Retroalimentacion tras terminar un alivio automatico: si libero menos de
+    /// RELIEF_EFFECTIVE_MIN_MB se cuenta como intento sin efecto; si libero mas, reinicia la pausa.
+    pub fn record_auto_relief_outcome(&mut self, freed_mb: f64) {
+        if freed_mb >= RELIEF_EFFECTIVE_MIN_MB {
+            self.relief_misses = 0;
+        } else {
+            self.relief_misses = self.relief_misses.saturating_add(1);
+        }
     }
 
     pub fn record_audit_event(

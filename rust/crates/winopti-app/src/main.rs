@@ -1196,6 +1196,10 @@ impl eframe::App for WinOptiRustApp {
             self.undo_toast.show(msg, ids);
         }
         self.processes.poll_bg();
+        if let Some(freed_mb) = self.processes.take_auto_relief_outcome() {
+            // Retroalimenta la Guardia SRE: si el alivio no libero memoria util, la pausa crece.
+            self.sre_guard.record_auto_relief_outcome(freed_mb);
+        }
         self.thermal_bios.poll_bg();
         self.apps.poll_bg();
         self.startup.poll_bg();

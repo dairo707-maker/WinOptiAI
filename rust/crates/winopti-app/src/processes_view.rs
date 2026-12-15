@@ -40,7 +40,11 @@ const MEMORY_LANE: Option<&str> = Some("memoria");
 impl TaskMessage for ProcBgMsg {}
 
 enum ProcBgMsg {
-    AiBoostDone(String),
+    AiBoostDone {
+        msg: String,
+        origin: BoostOrigin,
+        freed_mb: f64,
+    },
     BgAppsScanned(Vec<BackgroundApp>),
     BgAppClosed(String),
     ZombiesScanned(Vec<ZombieWorker>),
@@ -88,6 +92,8 @@ pub struct ProcessesViewState {
     status_banner: String,
     tasks: ViewTasks<ProcBgMsg>,
     confirm_modal: Option<ConfirmCloseTarget>,
+    /// RAM libre que reporto el ultimo alivio automatico SRE, para retroalimentar la pausa.
+    auto_relief_outcome: Option<f64>,
     pub audit_dirty: bool,
     /// Opcion de Configuracion "Modo eficiencia (EcoQoS) para programas de segundo plano": la
     /// siguen AI Boost y el alivio automatico (Enfriar siempre lo aplica).
@@ -115,6 +121,7 @@ impl Default for ProcessesViewState {
                 .to_string(),
             tasks: ViewTasks::new("Procesos"),
             confirm_modal: None,
+            auto_relief_outcome: None,
             audit_dirty: false,
             ecoqos_background: true,
         }
@@ -133,6 +140,11 @@ impl ProcessesViewState {
 
     pub fn focus_active(&self) -> bool {
         self.focus.active
+    }
+
+    /// MB liberados por el ultimo alivio automatico SRE terminado, si aun no se consumieron.
+    pub fn take_auto_relief_outcome(&mut self) -> Option<f64> {
+        self.auto_relief_outcome.take()
     }
 
     pub fn cleanup_on_exit(&mut self) {
@@ -180,7 +192,11 @@ impl ProcessesViewState {
                     BoostOrigin::Cool => ("Enfriar", "cool_ecoqos"),
                 };
                 record_proc_audit(actor, action, &msg, rep.freed_mb);
-                let _ = tx.send(ProcBgMsg::AiBoostDone(msg));
+                let _ = tx.send(ProcBgMsg::AiBoostDone {
+                    msg,
+                    origin,
+                    freed_mb: rep.freed_mb,
+                });
             });
     }
 
@@ -213,8 +229,15 @@ impl ProcessesViewState {
         let mut need_proc_refresh = false;
         for msg in self.tasks.drain() {
             match msg {
-                ProcBgMsg::AiBoostDone(m) => {
-                    self.status_banner = m;
+                ProcBgMsg::AiBoostDone {
+                    msg,
+                    origin,
+                    freed_mb,
+                } => {
+                    if origin == BoostOrigin::Auto {
+                        self.auto_relief_outcome = Some(freed_mb);
+                    }
+                    self.status_banner = msg;
                     self.audit_dirty = true;
                     need_proc_refresh = true;
                 }
@@ -1015,21 +1038,35 @@ fn boost_summary(origin: BoostOrigin, rep: &AiBoostReport, ecoqos: bool) -> Stri
             rep.freed_mb, rep.trimmed_processes
         ),
         BoostOrigin::Manual if rep.trim_paused => format!(
-            "AI Boost: EcoQoS en {} apps | compactación en pausa: la última fue hace menos de 2 min (protección antivirus).",
-            rep.ecoqos_applied
+            "AI Boost: EcoQoS en {} apps nuevas ({} ya estaban) | compactación en pausa: la última fue hace menos de 2 min (protección antivirus).",
+            rep.ecoqos_applied, rep.ecoqos_already
         ),
         BoostOrigin::Manual => format!(
-            "AI Boost: {:.1} MB liberados | EcoQoS en {} apps | {} compactados.",
-            rep.freed_mb, rep.ecoqos_applied, rep.trimmed_processes
+            "AI Boost: {:.1} MB liberados | EcoQoS en {} apps nuevas ({} ya estaban) | {} compactados.",
+            rep.freed_mb, rep.ecoqos_applied, rep.ecoqos_already, rep.trimmed_processes
         ),
-        BoostOrigin::Auto => format!(
-            "Alivio automático: EcoQoS en {} apps de segundo plano (sin compactar memoria).",
-            rep.ecoqos_applied
-        ),
-        BoostOrigin::Cool => format!(
-            "Enfriar: EcoQoS en {} apps de segundo plano (sin compactar memoria).",
-            rep.ecoqos_applied
-        ),
+        BoostOrigin::Auto => {
+            let effect = if rep.freed_mb < 1.0 {
+                "sin efecto medible en RAM".to_string()
+            } else {
+                format!("{:.1} MB liberados", rep.freed_mb)
+            };
+            format!(
+                "Alivio automático: EcoQoS en {} apps nuevas ({} ya estaban) | {}.",
+                rep.ecoqos_applied, rep.ecoqos_already, effect
+            )
+        }
+        BoostOrigin::Cool => {
+            let effect = if rep.freed_mb < 1.0 {
+                "sin efecto medible en RAM".to_string()
+            } else {
+                format!("{:.1} MB liberados", rep.freed_mb)
+            };
+            format!(
+                "Enfriar: EcoQoS en {} apps nuevas ({} ya estaban) | {}.",
+                rep.ecoqos_applied, rep.ecoqos_already, effect
+            )
+        }
     }
 }
 
