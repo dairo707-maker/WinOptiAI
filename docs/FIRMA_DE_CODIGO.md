@@ -2,7 +2,7 @@
 
 Guía para Dairo. Explica por qué firmar, qué pide SignPath Foundation, qué te toca hacer a ti y cómo se conecta el workflow `.github/workflows/release.yml` cuando llegue la aprobación. Corresponde a la versión 1.0 en adelante (Rust).
 
-> Requisitos revisados el 02/12/2026 en <https://signpath.org/terms>, <https://signpath.org/apply> y <https://docs.signpath.io/trusted-build-systems/github>. SignPath puede cambiarlos. Antes de enviar la solicitud, vuelve a leer la página de condiciones.
+> Requisitos revisados el 15/12/2026 en <https://signpath.org/terms>, <https://signpath.org/apply> y <https://docs.signpath.io/trusted-build-systems/github>. SignPath puede cambiarlos. Antes de enviar la solicitud, vuelve a leer la página de condiciones.
 
 ## 1. Por qué firmar
 
@@ -16,7 +16,7 @@ La firma Authenticode demuestra dos cosas: quién publica el archivo y que nadie
 
 | Requisito de SignPath Foundation | Situación de WinOptiAI |
 |---|---|
-| Licencia aprobada por la OSI, sin licencia dual comercial, para **todos** los componentes | Cumple. La app es MIT. El exe lleva dentro 201 bibliotecas de Rust (lista exacta con `cargo tree -e normal -p winopti-app`), todas con licencia aprobada por la OSI. La mayoría son MIT o Apache-2.0; las demás usan Unicode-3.0 (las bibliotecas ICU de Unicode), Zlib, BSD, ISC, BSL-1.0 o MPL-2.0 (resvg, que dibuja los iconos SVG). Las fuentes Space Grotesk y JetBrains Mono son OFL-1.1. Las fuentes que egui trae por defecto, entre ellas Ubuntu Light (su licencia no está aprobada por la OSI), ya no entran al exe: `rust/Cargo.toml` desactiva la opción `default_fonts` de egui y eframe, y la prueba `egui_default_fonts_stay_out_of_the_exe` falla si vuelven. |
+| Licencia aprobada por la OSI, sin licencia dual comercial, para **todos** los componentes | Cumple. La app es MIT. El exe lleva dentro sus bibliotecas de Rust (lista exacta con `cargo tree -e normal -p winopti-app`), todas con licencia aprobada por la OSI. La mayoría son MIT o Apache-2.0; las demás usan Unicode-3.0 (las bibliotecas ICU de Unicode), Zlib, BSD, ISC, BSL-1.0 o MPL-2.0 (resvg, que dibuja los iconos SVG). Las fuentes Space Grotesk y JetBrains Mono son OFL-1.1. Las fuentes que egui trae por defecto, entre ellas Ubuntu Light (su licencia no está aprobada por la OSI), ya no entran al exe: `rust/Cargo.toml` desactiva la opción `default_fonts` de egui y eframe, y la prueba `egui_default_fonts_stay_out_of_the_exe` falla si vuelven. |
 | Sin código propietario, ni siquiera del propio autor | Cumple: todo el código está en el repositorio público. |
 | Sin malware ni programas potencialmente no deseados (PUP) y sin herramientas de hacking | Cumple. Ojo: un optimizador que cierra procesos o borra archivos puede parecer PUP. Por eso cuentan las reglas antivirus de la v0.6.10, que la 1.0 mantiene, y que todo pida confirmación. |
 | Mantenido activamente | Cumple: hay releases frecuentes (v0.6.3 a v0.6.10 en noviembre de 2026). |
@@ -40,7 +40,7 @@ Nadie puede hacer estos pasos por ti: son cuentas, verificaciones y aceptación 
 
 ### 3.1 Antes de la solicitud
 1. **Activa la verificación en dos pasos en GitHub:** en *Settings*, entra a *Password and authentication* y luego a *Two-factor authentication*. Usa una app autenticadora o una llave de seguridad.
-2. **Fusiona en `main`** la versión 1.0 y este cambio, para que la política de firma y el workflow queden en la rama principal. SignPath revisa el repositorio público.
+2. **Fusiona en `main`** la versión actual (1.0.2) y este cambio, para que la política de firma y el workflow queden en la rama principal. SignPath revisa el repositorio público.
 3. **Ejecuta una vez el workflow sin firma:** en la pestaña *Actions* de GitHub, elige «Release (firma SignPath)», pulsa *Run workflow* y deja `sign` desmarcado. Comprueba que termina en verde y que el artefacto `WinOptiAI-<versión>-Windows-x64-sin-firma` trae el instalador y el portable. Así demuestras que la compilación en CI funciona.
 4. Revisa [`docs/CODE_SIGNING_POLICY.md`](CODE_SIGNING_POLICY.md). Si alguien más llega a tener permiso de escritura en el repositorio, agrégalo a la tabla de roles.
 

@@ -3,9 +3,9 @@
 **Project:** WinOptiAI · by TRODAI, an open-source PC and storage optimizer for Windows 11, written in Rust.
 **Repository:** <https://github.com/dairo707-maker/WinOptiAI> · **License:** MIT · **Downloads:** <https://github.com/dairo707-maker/WinOptiAI/releases>
 
-> **Status (04/12/2026):** an application for free code signing through SignPath Foundation is in preparation. Until it is approved, the published binaries are **not signed**. Verify them with `SHA256SUMS.txt`, which is attached to every release.
+> **Status (15/12/2026):** an application for free code signing through SignPath Foundation is in preparation. Until it is approved, the published binaries are **not signed**. Verify them with `SHA256SUMS.txt`, which is attached to every release.
 >
-> *Estado: la solicitud de firma gratuita a SignPath Foundation está en trámite. Mientras tanto, los binarios publicados no están firmados; verifícalos con `SHA256SUMS.txt`.*
+> *Estado: la solicitud de firma gratuita a SignPath Foundation está en preparación. Mientras tanto, los binarios publicados no están firmados; verifícalos con `SHA256SUMS.txt`.*
 
 ## What is signed
 
