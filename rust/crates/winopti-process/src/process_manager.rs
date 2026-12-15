@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use winopti_core::safety_guard::is_protected_process_name;
 use winopti_win32::{
-    get_foreground_pid, get_memory_snapshot, set_focus_keep_awake, set_process_ecoqos,
-    terminate_process_pid, trim_process_working_set,
+    get_foreground_pid, get_memory_snapshot, is_process_ecoqos, set_focus_keep_awake,
+    set_process_ecoqos, terminate_process_pid, trim_process_working_set,
 };
 
 pub const AI_FOREGROUND_AGENTS: &[&str] = &[
@@ -209,7 +209,10 @@ pub struct AiBoostReport {
     pub free_before_gb: f64,
     pub free_after_gb: f64,
     pub freed_mb: f64,
+    /// Procesos a los que se les puso EcoQoS en esta pasada (no lo tenian).
     pub ecoqos_applied: usize,
+    /// Procesos elegibles que ya estaban en EcoQoS y no se volvieron a tocar.
+    pub ecoqos_already: usize,
     pub trimmed_processes: usize,
     /// El AI Boost manual no compacto porque la ultima compactacion fue hace menos de 2 min.
     pub trim_paused: bool,
@@ -441,7 +444,19 @@ pub fn run_ai_boost(
         ProcessRefreshKind::nothing().with_memory(),
     );
 
+    // El arbol completo de la ventana activa queda protegido: el navegador en primer plano tiene
+    // decenas de renderizadores hijos y bajarles la velocidad afecta justo lo que se esta usando.
+    let parents: HashMap<u32, u32> = sys
+        .processes()
+        .iter()
+        .map(|(pid, p)| (pid.as_u32(), p.parent().map(|pp| pp.as_u32()).unwrap_or(0)))
+        .collect();
+    let foreground_tree = fg_pid
+        .map(|root| process_tree_pids(root, &parents))
+        .unwrap_or_default();
+
     let mut ecoqos_applied = 0usize;
+    let mut ecoqos_already = 0usize;
     let mut trimmed_processes = 0usize;
 
     for (pid_obj, proc_ref) in sys.processes() {
@@ -454,7 +469,7 @@ pub fn run_ai_boost(
         if name.is_empty()
             || pid <= 4
             || pid == self_pid
-            || fg_pid == Some(pid)
+            || foreground_tree.contains(&pid)
             || is_protected_process_name(&name)
             || AI_FOREGROUND_AGENTS.contains(&name.as_str())
             || is_installer_process_name(&name)
@@ -463,11 +478,12 @@ pub fn run_ai_boost(
         }
 
         let ram_mb = (proc_ref.memory() as f64) / (1024.0 * 1024.0);
-        if apply_ecoqos
-            && ECOQOS_ELIGIBLE_NAMES.contains(&name.as_str())
-            && set_process_ecoqos(pid, true)
-        {
-            ecoqos_applied += 1;
+        if apply_ecoqos && ECOQOS_ELIGIBLE_NAMES.contains(&name.as_str()) {
+            if is_process_ecoqos(pid) {
+                ecoqos_already += 1;
+            } else if set_process_ecoqos(pid, true) {
+                ecoqos_applied += 1;
+            }
         }
         if trim_heavy_apps
             && ram_mb >= min_ram_mb_to_trim
@@ -486,9 +502,31 @@ pub fn run_ai_boost(
         free_after_gb: after,
         freed_mb,
         ecoqos_applied,
+        ecoqos_already,
         trimmed_processes,
         trim_paused: false,
     }
+}
+
+/// Devuelve el PID raiz y todos sus descendientes (hijos, nietos, etc.) segun el mapa
+/// PID a PID padre. Un proceso sin padre o con padre inexistente no arrastra a nadie mas.
+pub fn process_tree_pids(root: u32, parents: &HashMap<u32, u32>) -> HashSet<u32> {
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (&pid, &ppid) in parents {
+        if ppid > 0 && ppid != pid {
+            children.entry(ppid).or_default().push(pid);
+        }
+    }
+    let mut tree = HashSet::new();
+    let mut stack = vec![root];
+    while let Some(pid) = stack.pop() {
+        if tree.insert(pid) {
+            if let Some(kids) = children.get(&pid) {
+                stack.extend(kids.iter().copied());
+            }
+        }
+    }
+    tree
 }
 
 pub fn terminate_zombie_worker(pid: u32) -> (bool, String) {

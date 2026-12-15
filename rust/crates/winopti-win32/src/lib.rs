@@ -29,8 +29,8 @@ pub use preview_render::{
     WinRtThread,
 };
 pub use process::{
-    get_foreground_pid, purge_standby_memory_list, set_focus_keep_awake, set_process_ecoqos,
-    terminate_process_pid, trim_process_working_set, visible_window_pids,
+    get_foreground_pid, is_process_ecoqos, purge_standby_memory_list, set_focus_keep_awake,
+    set_process_ecoqos, terminate_process_pid, trim_process_working_set, visible_window_pids,
 };
 pub use registry::{
     delete_reg_value, list_reg_subkeys, multi_sz_has_text, pending_windows_reboot,

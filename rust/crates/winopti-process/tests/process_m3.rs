@@ -109,6 +109,27 @@ fn live_sampler_process_tracker_and_focus_cycle_run_cleanly() {
 }
 
 #[test]
+fn foreground_process_tree_includes_all_descendants() {
+    use std::collections::{HashMap, HashSet};
+    use winopti_process::process_manager::process_tree_pids;
+
+    let mut parents = HashMap::new();
+    parents.insert(100, 1);
+    parents.insert(200, 100);
+    parents.insert(201, 200);
+    parents.insert(202, 100);
+    parents.insert(300, 1);
+    parents.insert(301, 300);
+
+    let tree = process_tree_pids(100, &parents);
+    assert_eq!(tree, HashSet::from([100, 200, 201, 202]));
+    assert!(!tree.contains(&300));
+    assert!(!tree.contains(&301));
+    // Un PID sin procesos vivos no arrastra a nadie mas.
+    assert_eq!(process_tree_pids(999, &parents), HashSet::from([999]));
+}
+
+#[test]
 fn boost_trim_rules_and_agent_runtimes_follow_v0610() {
     use std::time::Duration;
     use winopti_process::process_manager::{
