@@ -177,6 +177,13 @@ type WatchResult = (SREPolicyConfig, Option<(String, String)>);
 
 /// Minimo entre avisos del alivio automatico de RAM (la accion se registra igual en auditoria).
 const RELIEF_NOTICE_EVERY_SECS: u64 = 3600;
+/// Sin teclado ni puntero durante este tiempo, las animaciones se pausan y el repintado baja.
+const IDLE_ANIMATION_PAUSE_SECS: u64 = 5;
+/// Intervalo de repintado visible cuando no hay animaciones activas (~4 cuadros por segundo).
+const IDLE_REPAINT_MILLIS: u64 = 250;
+/// Muestreo de telemetria y repintado en la bandeja: 5 s con el widget y 2 s sin el.
+const TRAY_HUD_SAMPLE_SECS: u64 = 5;
+const TRAY_SAMPLE_SECS: u64 = 2;
 /// Segundos tras abrir antes de la retencion automatica de la Boveda (Basura de mas de 30 dias).
 const VAULT_RETENTION_DELAY_SECS: u64 = 10;
 /// Nombre del mutex de instancia unica (debe coincidir con `AppMutexName` del [Code] de
@@ -235,6 +242,8 @@ struct WinOptiRustApp {
 
     last_sample: Instant,
     last_db_reload: Instant,
+    /// Ultima entrada real de teclado o puntero; tras unos segundos sin usarla se pausa el adorno.
+    last_interaction: Instant,
     motion_guard: MotionPerformanceGuard,
     anim_start: Instant,
     /// Retencion de la Boveda (Basura de mas de 30 dias) aun por lanzar en esta sesion.
@@ -431,6 +440,7 @@ impl WinOptiRustApp {
             available_update: String::new(),
             last_sample: Instant::now() - Duration::from_secs(5),
             last_db_reload: Instant::now() - Duration::from_secs(60),
+            last_interaction: Instant::now(),
             motion_guard: MotionPerformanceGuard::default(),
             anim_start: Instant::now(),
             vault_retention_pending: true,
@@ -698,6 +708,7 @@ impl WinOptiRustApp {
         }
         self.main_window_hidden = false;
         self.hud_visible = false;
+        self.last_interaction = Instant::now();
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -1278,8 +1289,12 @@ impl eframe::App for WinOptiRustApp {
             apply_window_theme_for_current_thread(self.dark_mode);
             self.dwm_theme_applied = Some(self.dark_mode);
         }
-        let sample_secs = if self.main_window_hidden && self.hud_visible {
-            1
+        let sample_secs = if self.main_window_hidden {
+            if self.hud_visible {
+                TRAY_HUD_SAMPLE_SECS
+            } else {
+                TRAY_SAMPLE_SECS
+            }
         } else {
             2
         };
@@ -1291,24 +1306,36 @@ impl eframe::App for WinOptiRustApp {
             self.reload_history_ro();
         }
 
+        // Cualquier tecla, clic, rueda o movimiento del puntero reinicia la ventana de animacion.
+        if ctx.input(|i| !i.events.is_empty()) {
+            self.last_interaction = Instant::now();
+        }
+        let idle =
+            self.last_interaction.elapsed() >= Duration::from_secs(IDLE_ANIMATION_PAUSE_SECS);
         let heavy_task = self.current_task_summary().is_some();
         // Las animaciones siguen con tareas en marcha (antes se apagaban con cualquier tarea,
         // incluida la revision de actualizaciones al abrir); solo bajan a ~15 cuadros/s.
-        let animate = self.motion_guard.should_animate(false);
+        let animate = !self.main_window_hidden && self.motion_guard.should_animate(false, idle);
         let phase = if animate {
             self.anim_start.elapsed().as_secs_f32() * 0.75
         } else {
             0.0
         };
         if self.main_window_hidden {
-            // Estacionada en la bandeja: 1 cuadro por segundo con el widget y 1 cada 2 s sin el.
-            ctx.request_repaint_after(Duration::from_secs(if self.hud_visible { 1 } else { 2 }));
+            // Estacionada en la bandeja: un cuadro por muestreo (5 s con el widget, 2 s sin el).
+            ctx.request_repaint_after(Duration::from_secs(if self.hud_visible {
+                TRAY_HUD_SAMPLE_SECS
+            } else {
+                TRAY_SAMPLE_SECS
+            }));
         } else if animate {
             ctx.request_repaint_after(Duration::from_millis(if heavy_task { 66 } else { 33 }));
         } else if heavy_task || self.about_updater.is_busy() {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else {
-            ctx.request_repaint_after(Duration::from_secs(2));
+            // Visible pero quieta o sin animaciones: ~4 cuadros por segundo, suficiente para las
+            // cifras y mucho mas liviano que 30.
+            ctx.request_repaint_after(Duration::from_millis(IDLE_REPAINT_MILLIS));
         }
 
         let pal = get_palette(self.dark_mode);
