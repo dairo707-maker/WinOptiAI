@@ -130,6 +130,74 @@ fn foreground_process_tree_includes_all_descendants() {
 }
 
 #[test]
+fn live_stale_detector_runs_without_panicking() {
+    use winopti_process::process_manager::detect_stale_processes;
+
+    let found = detect_stale_processes();
+    for stale in found {
+        assert!(stale.pid > 4);
+        assert!(!stale.name.trim().is_empty());
+        assert!(!stale.detail.trim().is_empty());
+    }
+}
+
+#[test]
+fn stale_process_classifier_covers_orphans_hung_windows_and_installers() {
+    use std::collections::{HashMap, HashSet};
+    use winopti_process::process_manager::{classify_stale_processes, StaleCandidate, StaleKind};
+
+    let cand = |pid: u32,
+                ppid: u32,
+                name: &str,
+                start_time: u64,
+                age_secs: u64,
+                has_visible_window: bool,
+                hung_window: bool| StaleCandidate {
+        pid,
+        ppid,
+        name: name.to_string(),
+        ram_mb: 100.0,
+        start_time,
+        age_secs,
+        has_visible_window,
+        hung_window,
+    };
+
+    let candidates = vec![
+        // Huerfano real (caso Lenovo LSB): padre desaparecido, sin ventana ni hijos, +1 h.
+        cand(10, 9, "LSB.exe", 1000, 7200, false, false),
+        // Ventana visible colgada (caso Configuracion).
+        cand(11, 20, "SystemSettings.exe", 2000, 600, true, true),
+        // Resto de instalador con el padre muerto.
+        cand(12, 9, "setup.tmp", 3000, 1200, false, false),
+        // App normal con ventana y padre vivo: no se reporta.
+        cand(13, 20, "notepad.exe", 4000, 7200, true, false),
+        // Host normal de consola: lista blanca.
+        cand(14, 9, "conhost.exe", 1500, 7200, false, false),
+        // Proceso con hijo vivo: no es huerfano.
+        cand(15, 9, "parent.exe", 1600, 7200, false, false),
+        cand(16, 15, "child.exe", 1700, 7000, false, false),
+        // PID del padre reutilizado por un proceso mas nuevo: el hijo si es huerfano.
+        cand(17, 18, "old.exe", 1000, 7200, false, false),
+        cand(18, 1, "explorer.exe", 5000, 3000, false, false),
+        // Proceso protegido aunque cumpla la forma de huerfano.
+        cand(19, 9, "lsass.exe", 1000, 7200, false, false),
+    ];
+
+    let found = classify_stale_processes(&candidates);
+    let by_pid: HashMap<u32, StaleKind> = found.iter().map(|s| (s.pid, s.kind)).collect();
+    assert_eq!(
+        found.iter().map(|s| s.pid).collect::<HashSet<_>>(),
+        HashSet::from([10, 11, 12, 17])
+    );
+    assert_eq!(by_pid[&10], StaleKind::Orphan);
+    assert_eq!(by_pid[&11], StaleKind::HungWindow);
+    assert_eq!(by_pid[&12], StaleKind::InstallerLeftover);
+    assert_eq!(by_pid[&17], StaleKind::Orphan);
+    assert!(found.iter().all(|s| !s.detail.is_empty()));
+}
+
+#[test]
 fn boost_trim_rules_and_agent_runtimes_follow_v0610() {
     use std::time::Duration;
     use winopti_process::process_manager::{

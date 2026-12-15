@@ -71,6 +71,7 @@ fn daily_watch_slot_digest_and_repeat_window_work() {
         manual_updates: 1,
         junk_bytes: JUNK_MIN_BYTES + 1024,
         junk_files: 42,
+        stale_processes: vec![],
         errors: vec![],
     };
     let digest = build_digest(&findings, JUNK_MIN_BYTES);
@@ -80,6 +81,19 @@ fn daily_watch_slot_digest_and_repeat_window_work() {
     assert!(should_send(&sig, "", 0.0, 100.0));
     assert!(!should_send(&sig, &sig, 100.0, 200.0));
     assert!(should_send(&sig, &sig, 100.0, 100.0 + 21.0 * 3600.0));
+
+    // Los procesos residuales llegan como un solo aviso del Vigia, con acceso a su pestaña.
+    let with_stale = WatchFindings {
+        stale_processes: vec![
+            "LSB.exe (PID 10)".into(),
+            "SystemSettings.exe (PID 11)".into(),
+        ],
+        ..findings.clone()
+    };
+    let digest = build_digest(&with_stale, JUNK_MIN_BYTES);
+    let stale = digest.iter().find(|it| it.key == "stale").unwrap();
+    assert_eq!(stale.action_tab, 2);
+    assert!(stale.title.contains("2 proceso(s)"));
 }
 
 #[test]

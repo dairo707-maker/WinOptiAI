@@ -2,13 +2,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use winopti_core::safety_guard::is_protected_process_name;
 use winopti_win32::{
-    get_foreground_pid, get_memory_snapshot, is_process_ecoqos, set_focus_keep_awake,
-    set_process_ecoqos, terminate_process_pid, trim_process_working_set,
+    get_foreground_pid, get_memory_snapshot, hung_window_pids, is_process_ecoqos,
+    set_focus_keep_awake, set_process_ecoqos, terminate_process_pid, trim_process_working_set,
+    visible_window_pids,
 };
 
 pub const AI_FOREGROUND_AGENTS: &[&str] = &[
@@ -58,6 +59,51 @@ pub const ECOQOS_ELIGIBLE_NAMES: &[&str] = &[
     "lenovovantage.exe",
     "onedrive.standaloneupdater.exe",
 ];
+
+/// Procesos normales que viven sin ventana ni padre vivo (arranque de Windows, hosts de
+/// navegador en segundo plano y apps Electron). No se reportan como huerfanos.
+pub const STALE_ALLOWLIST_NAMES: &[&str] = &[
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "msedgewebview2.exe",
+    "webviewhost.exe",
+    "teams.exe",
+    "ms-teams.exe",
+    "slack.exe",
+    "discord.exe",
+    "spotify.exe",
+    "whatsapp.exe",
+    "whatsapp.root.exe",
+    "telegram.exe",
+    "zoom.exe",
+    "explorer.exe",
+    "runtimebroker.exe",
+    "dllhost.exe",
+    "conhost.exe",
+    "searchhost.exe",
+    "searchindexer.exe",
+    "widgets.exe",
+    "widgetservice.exe",
+    "applicationframehost.exe",
+    "textinputhost.exe",
+    "lockapp.exe",
+    // Actualizadores persistentes conocidos: viven solos sin que sea un resto huerfano.
+    "onedrive.standaloneupdater.exe",
+    "googleupdate.exe",
+    "microsoftedgeupdate.exe",
+    "adobeupdater.exe",
+    "ccxprocess.exe",
+    "adobeipcbroker.exe",
+];
+
+/// Edad minima de un proceso sin ventana ni padre vivo para reportarlo como huerfano.
+pub const ORPHAN_MIN_AGE_SECS: u64 = 3600;
+/// Edad minima de un resto de instalador para no marcar instalaciones que acaban de empezar.
+pub const INSTALLER_LEFTOVER_MIN_AGE_SECS: u64 = 600;
 
 const INSTALLER_MARKERS: &[&str] = &["setup", "install", "update", "upgrade", "unins"];
 const INSTALLER_EXACT_NAMES: &[&str] = &[
@@ -202,6 +248,50 @@ pub struct ZombieWorker {
     pub ppid: u32,
     pub ram_mb: f64,
     pub cmdline: String,
+}
+
+/// Clase de proceso residual que encontro el detector generico.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StaleKind {
+    /// Sin ventana, sin hijos vivos y con el padre muerto durante al menos una hora.
+    Orphan,
+    /// Ventana visible que Windows marca como no respondiendo.
+    HungWindow,
+    /// Resto de instalador o actualizador cuyo proceso padre ya no existe.
+    InstallerLeftover,
+}
+
+impl StaleKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            StaleKind::Orphan => "HUERFANO",
+            StaleKind::HungWindow => "VENTANA COLGADA",
+            StaleKind::InstallerLeftover => "RESTO DE INSTALADOR",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StaleProcess {
+    pub pid: u32,
+    pub name: String,
+    pub ppid: u32,
+    pub ram_mb: f64,
+    pub kind: StaleKind,
+    pub detail: String,
+}
+
+/// Datos minimos de un proceso para clasificarlo sin tocar el sistema (pruebas incluidas).
+#[derive(Debug, Clone)]
+pub struct StaleCandidate {
+    pub pid: u32,
+    pub ppid: u32,
+    pub name: String,
+    pub ram_mb: f64,
+    pub start_time: u64,
+    pub age_secs: u64,
+    pub has_visible_window: bool,
+    pub hung_window: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -527,6 +617,181 @@ pub fn process_tree_pids(root: u32, parents: &HashMap<u32, u32>) -> HashSet<u32>
         }
     }
     tree
+}
+
+/// Un padre solo cuenta como vivo si su PID existe y su hora de creacion es anterior (o casi
+/// igual) a la del hijo. Windows reutiliza PID: si el padre actual nacio despues, es un falso vivo.
+fn parent_is_alive(c: &StaleCandidate, starts: &HashMap<u32, u64>) -> bool {
+    c.ppid > 4
+        && starts
+            .get(&c.ppid)
+            .is_some_and(|parent_start| *parent_start <= c.start_time.saturating_add(2))
+}
+
+/// Clasifica una lista de procesos vivos en huerfanos, ventanas colgadas y restos de instaladores.
+/// No toca el sistema: recibe la foto y devuelve solo los casos con accion posible.
+pub fn classify_stale_processes(candidates: &[StaleCandidate]) -> Vec<StaleProcess> {
+    let starts: HashMap<u32, u64> = candidates.iter().map(|c| (c.pid, c.start_time)).collect();
+    let mut child_count: HashMap<u32, usize> = HashMap::new();
+    for c in candidates {
+        if parent_is_alive(c, &starts) {
+            *child_count.entry(c.ppid).or_default() += 1;
+        }
+    }
+    let self_pid = std::process::id();
+    let mut out = Vec::new();
+    for c in candidates {
+        if c.pid <= 4 || c.pid == self_pid {
+            continue;
+        }
+        let lname = c.name.trim().to_ascii_lowercase();
+        if lname.is_empty()
+            || is_protected_process_name(&lname)
+            || AI_FOREGROUND_AGENTS.contains(&lname.as_str())
+            || STALE_ALLOWLIST_NAMES.contains(&lname.as_str())
+        {
+            continue;
+        }
+        let parent_alive = parent_is_alive(c, &starts);
+        let has_children = child_count.get(&c.pid).copied().unwrap_or(0) > 0;
+
+        let (kind, detail) = if c.hung_window && c.has_visible_window {
+            (
+                StaleKind::HungWindow,
+                "La ventana visible no responde a Windows; el programa puede estar bloqueado."
+                    .to_string(),
+            )
+        } else if is_installer_process_name(&lname)
+            && !parent_alive
+            && c.age_secs >= INSTALLER_LEFTOVER_MIN_AGE_SECS
+        {
+            (
+                StaleKind::InstallerLeftover,
+                "Instalador o actualizador que quedo abierto sin su proceso padre.".to_string(),
+            )
+        } else if !c.has_visible_window
+            && !parent_alive
+            && !has_children
+            && c.age_secs >= ORPHAN_MIN_AGE_SECS
+        {
+            let h = c.age_secs / 3600;
+            (
+                StaleKind::Orphan,
+                format!(
+                    "Sin ventana ni procesos hijos; su padre ya no existe (abierto hace {h} h)."
+                ),
+            )
+        } else {
+            continue;
+        };
+        out.push(StaleProcess {
+            pid: c.pid,
+            name: c.name.trim().to_string(),
+            ppid: c.ppid,
+            ram_mb: c.ram_mb,
+            kind,
+            detail,
+        });
+    }
+    out.sort_by(|a, b| b.ram_mb.total_cmp(&a.ram_mb));
+    out
+}
+
+/// Foto real del sistema: cruza procesos vivos, ventana visible, ventana colgada y edad.
+pub fn detect_stale_processes() -> Vec<StaleProcess> {
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_memory(),
+    );
+    let visible = visible_window_pids();
+    let hung = hung_window_pids();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let candidates: Vec<StaleCandidate> = sys
+        .processes()
+        .iter()
+        .map(|(pid_obj, p)| {
+            let pid = pid_obj.as_u32();
+            let start = p.start_time();
+            let ram_mb = ((p.memory() as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0;
+            StaleCandidate {
+                pid,
+                ppid: p.parent().map(|pp| pp.as_u32()).unwrap_or(0),
+                name: p.name().to_string_lossy().trim().to_string(),
+                ram_mb,
+                start_time: start,
+                age_secs: now.saturating_sub(start),
+                has_visible_window: visible.contains(&pid),
+                hung_window: hung.contains(&pid),
+            }
+        })
+        .collect();
+    classify_stale_processes(&candidates)
+}
+
+/// Cierra un proceso residual y todos sus descendientes. Rechaza el arbol completo si incluye
+/// procesos del sistema, agentes IA o el propio WinOptiAI. La vista siempre pide confirmacion.
+pub fn terminate_stale_tree(pid: u32) -> (bool, String) {
+    if pid <= 4 || pid == std::process::id() {
+        return (false, "Proceso propio o del nucleo protegido.".to_string());
+    }
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let Some(root) = sys.process(Pid::from_u32(pid)) else {
+        return (false, format!("PID {pid} ya no existe."));
+    };
+    let root_name = root.name().to_string_lossy().trim().to_string();
+    let parents: HashMap<u32, u32> = sys
+        .processes()
+        .iter()
+        .map(|(p, r)| (p.as_u32(), r.parent().map(|pp| pp.as_u32()).unwrap_or(0)))
+        .collect();
+    let tree = process_tree_pids(pid, &parents);
+    for p in &tree {
+        if *p == std::process::id() {
+            return (
+                false,
+                "El arbol incluye a WinOptiAI; no se cierra.".to_string(),
+            );
+        }
+        if let Some(r) = sys.process(Pid::from_u32(*p)) {
+            let lname = r.name().to_string_lossy().trim().to_ascii_lowercase();
+            if is_protected_process_name(&lname) || AI_FOREGROUND_AGENTS.contains(&lname.as_str()) {
+                return (
+                    false,
+                    format!("El arbol incluye un proceso protegido ({lname}); no se cierra."),
+                );
+            }
+        }
+    }
+    let total = tree.len();
+    let mut failed = 0usize;
+    for p in tree.iter().filter(|p| **p != pid) {
+        if !terminate_process_pid(*p, 1500) {
+            failed += 1;
+        }
+    }
+    let root_ok = terminate_process_pid(pid, 3000);
+    if root_ok {
+        let closed = total.saturating_sub(failed);
+        if total == 1 {
+            (true, format!("Proceso {root_name} (PID {pid}) finalizado."))
+        } else {
+            (
+                true,
+                format!("Árbol de {root_name} cerrado: {closed} de {total} procesos finalizados."),
+            )
+        }
+    } else {
+        (
+            false,
+            format!("No se pudo finalizar {root_name} (PID {pid}); {failed} hijos fallaron."),
+        )
+    }
 }
 
 pub fn terminate_zombie_worker(pid: u32) -> (bool, String) {

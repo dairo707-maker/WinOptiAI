@@ -62,6 +62,7 @@ use winopti_core::updater::{
     auto_check_wait_secs, check_for_updates, should_notify_update, ReleaseInfo, APP_VERSION,
     AUTO_CHECK_EVERY_SECS, AUTO_CHECK_RETRY_SECS,
 };
+use winopti_process::process_manager::detect_stale_processes;
 use winopti_process::telemetry::{
     diagnose_bottleneck, BottleneckDiagnosis, BottleneckTone, LiveSystemTelemetry,
     SustainedBottleneckMonitor, TelemetrySampler,
@@ -971,6 +972,11 @@ impl WinOptiRustApp {
                         findings.manual_updates += 1;
                     }
                 }
+            }
+            for stale in detect_stale_processes() {
+                findings
+                    .stale_processes
+                    .push(format!("{} (PID {})", stale.name, stale.pid));
             }
 
             let digest = build_digest(&findings, JUNK_MIN_BYTES);

@@ -22,7 +22,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindowLongW, GetWindowTextLengthW,
-    GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
 };
 
 use crate::system::is_user_admin;
@@ -71,6 +71,33 @@ pub fn visible_window_pids() -> HashSet<u32> {
     let ptr = (&mut pids as *mut HashSet<u32>) as isize;
     unsafe {
         let _ = EnumWindows(Some(enum_visible_cb), LPARAM(ptr));
+    }
+    pids
+}
+
+unsafe extern "system" fn enum_hung_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // Solo ventanas visibles: una ventana oculta que no responde no le importa a nadie.
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() || !unsafe { IsHungAppWindow(hwnd) }.as_bool() {
+        return BOOL(1);
+    }
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid > 4 {
+        let set = unsafe { &mut *(lparam.0 as *mut HashSet<u32>) };
+        set.insert(pid);
+    }
+    BOOL(1)
+}
+
+/// Enumera los PIDs con alguna ventana visible que Windows marca como no respondiendo
+/// (`IsHungAppWindow`). Es la senal del caso real de Configuracion colgada.
+pub fn hung_window_pids() -> HashSet<u32> {
+    let mut pids = HashSet::new();
+    let ptr = (&mut pids as *mut HashSet<u32>) as isize;
+    unsafe {
+        let _ = EnumWindows(Some(enum_hung_cb), LPARAM(ptr));
     }
     pids
 }
@@ -285,6 +312,7 @@ mod tests {
     #[test]
     fn enumerates_visible_windows_and_focus_keep_awake_cleanly() {
         let _vis = visible_window_pids();
+        let _hung = hung_window_pids();
         let _fg = get_foreground_pid();
         assert!(set_focus_keep_awake(false));
         // Un PID propio vivo responde la consulta sin panic; los invalidos devuelven false.
